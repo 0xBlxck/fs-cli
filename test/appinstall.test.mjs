@@ -66,6 +66,19 @@ test('raccourcis : passerelle dans le dossier Démarrage, rafraîchissement dans
   assert.match(s, /\$s\.WindowStyle = 7/);
   const d = A.shortcutDirs({ APPDATA: 'C:\\Users\\x\\AppData\\Roaming' });
   assert.equal(d.startupDir, path.join('C:\\Users\\x\\AppData\\Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'));
+  assert.doesNotMatch(s, /Revenir à Claude officiel/, 'sans restore : pas de raccourci de retour');
+});
+
+test('raccourci « Revenir à Claude officiel » : dans le menu Démarrer, fenêtre visible, fs-cli app-uninstall --pause', () => {
+  const p = A.planInstall({ fsHome: path.join(tmp, 'fshome-r'), node: 'C:\\Program Files\\nodejs\\node.exe', cliJs: 'C:\\fs\\cli.js', token: 't', version: '1',
+    claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' } });
+  assert.deepEqual(p.restore, { target: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\fs\\cli.js', 'app-uninstall', '--pause'] });
+  const s = A.shortcutsScript({ startupDir: 'C:\\S', programsDir: 'C:\\P', workDir: 'C:\\Users\\x', gateway: p.gateway, refresh: p.refresh, restore: p.restore });
+  const block = s.slice(s.indexOf('Revenir à Claude officiel'));
+  assert.ok(s.includes("CreateShortcut('C:\\P\\Revenir à Claude officiel (FS-CLI).lnk')"));
+  assert.ok(block.includes("$s.Arguments = 'C:\\fs\\cli.js app-uninstall --pause'"));
+  assert.ok(block.includes('$s.WindowStyle = 1'), 'fenêtre visible : l\'accord administrateur et le résultat se voient');
+  assert.ok(block.includes("tes conversations Claude d''avant"));
 });
 
 test('installation relancée : les modèles ajoutés par l\'utilisateur (son fichier d\'alias local) sont gardés, pas les autres', () => {

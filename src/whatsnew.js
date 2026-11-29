@@ -1,6 +1,10 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.58.1', items: [
+    'App Claude : tes conversations France Student arrivent toutes seules, même sur un PC où l’app n’en a encore aucune (plus besoin de `fs-cli app-sync`)',
+    'App Claude : « Revenir à Claude officiel (FS-CLI) » dans le menu Démarrer remet l’app officielle en un clic, avec tes conversations Claude d’avant (jamais mélangées)',
+  ] },
   { version: '3.58.0', items: [
     'App Claude : les plugins officiels d’Anthropic dans Répertoire › Plugins (relance `fs-cli app-install` une fois pour les avoir)',
     'App Claude : les images générées par GPT s’affichent dans la conversation (avant : « aucune réponse »)',

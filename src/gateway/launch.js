@@ -776,6 +776,8 @@ export async function runGatewayCmd(argv, io = {}) {
           { thirdParty, fsHome: HOME_DIR, log: o2 => file.line(o2), onChange: () => refresher.markDirty() });
         stopSync = () => { stopLoop(); refresher.stop(); };
         file.line({ event: 'app-sync', démarrée: true });
+        // retour à l'app officielle en un clic (menu Démarrer), pour ceux qui ont installé avant ce raccourci
+        pend.ensureRestoreShortcut().then(made => { if (made) file.line({ event: 'raccourci', retour: 'créé' }); }).catch(() => {});
       }
     } catch (e) { try { file.line({ event: 'app-sync', erreur: `démarrage : ${String(e?.message || e).slice(0, 200)}` }); } catch {} }
   }

@@ -16,6 +16,8 @@ export const APP_PORT = 8787;
 export const STARTUP_NAME = 'FS-CLI passerelle (app Claude).lnk';
 export const REFRESH_NAME = 'Rafraîchir Claude (FS-CLI).lnk';
 export const REFRESH_HOTKEY = 'CTRL+ALT+R';
+/** menu Démarrer : retour à l'app officielle en un clic (fs-cli app-uninstall, fenêtre visible qui attend Entrée) */
+export const RESTORE_NAME = 'Revenir à Claude officiel (FS-CLI).lnk';
 
 /** modèles Claude du compte France Student → liste « inferenceModels » de l'app (un par famille, avec son alias) */
 export function claudeModelsFrom(agents) {
@@ -139,14 +141,17 @@ export function gatewayCommand({ node, cliJs, port = APP_PORT }) {
 
 const quoteArg = a => (/[\s"]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a));
 
-/** script PowerShell : raccourcis (dossier Démarrage pour la passerelle, menu Démarrer pour le rafraîchissement + touche) */
-export function shortcutsScript({ startupDir, programsDir, gateway, refresh, workDir }) {
-  const one = (file, cmd, extra = '') => `
+/**
+ * script PowerShell : raccourcis (dossier Démarrage pour la passerelle, menu Démarrer pour le rafraîchissement + touche, et
+ * pour le retour à l'app officielle si `restore` est donné)
+ */
+export function shortcutsScript({ startupDir, programsDir, gateway, refresh, restore = null, workDir }) {
+  const one = (file, cmd, extra = '', style = 7) => `
 $s = $sh.CreateShortcut(${ps(file)})
 $s.TargetPath = ${ps(cmd.target)}
 $s.Arguments = ${ps(cmd.args.map(quoteArg).join(' '))}
 $s.WorkingDirectory = ${ps(workDir)}
-$s.WindowStyle = 7
+$s.WindowStyle = ${style}
 ${extra}
 $s.Save()`;
   return `
@@ -154,6 +159,23 @@ $ErrorActionPreference = 'Stop'
 $sh = New-Object -ComObject WScript.Shell
 ${one(path.win32.join(startupDir, STARTUP_NAME), gateway, "$s.Description = 'Passerelle France Student pour l''app Claude (FS-CLI)'")}
 ${one(path.win32.join(programsDir, REFRESH_NAME), refresh, `$s.Hotkey = ${ps(REFRESH_HOTKEY)}\n$s.Description = 'Synchronise tes conversations France Student et relance l''app Claude'`)}
+${restore ? one(path.win32.join(programsDir, RESTORE_NAME), restore, "$s.Description = 'Remet l''app Claude officielle, avec tes conversations Claude d''avant (FS-CLI)'", 1) : ''}
+'ok'
+`;
+}
+
+/** script PowerShell : le seul raccourci « Revenir à Claude officiel » (créé après coup pour ceux qui ont installé avant lui) */
+export function restoreShortcutScript({ programsDir, restore, workDir }) {
+  return `
+$ErrorActionPreference = 'Stop'
+$sh = New-Object -ComObject WScript.Shell
+$s = $sh.CreateShortcut(${ps(path.win32.join(programsDir, RESTORE_NAME))})
+$s.TargetPath = ${ps(restore.target)}
+$s.Arguments = ${ps(restore.args.map(quoteArg).join(' '))}
+$s.WorkingDirectory = ${ps(workDir)}
+$s.WindowStyle = 1
+$s.Description = 'Remet l''app Claude officielle, avec tes conversations Claude d''avant (FS-CLI)'
+$s.Save()
 'ok'
 `;
 }
@@ -180,5 +202,6 @@ export function planInstall({ fsHome, node, cliJs, token, version, claudeModels,
     backupFile: path.join(fsHome, 'claude-app', 'sauvegardes', 'reglages-app-avant-fs-cli.reg'),
     gateway: gatewayCommand({ node, cliJs, port }),
     refresh: { target: 'conhost.exe', args: ['--headless', node, cliJs, 'app-refresh'] },
+    restore: { target: node, args: [cliJs, 'app-uninstall', '--pause'] },
   };
 }

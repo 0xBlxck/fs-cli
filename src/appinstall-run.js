@@ -102,7 +102,7 @@ export async function runAppInstall() {
 
   // 2. passerelle au démarrage de Windows + raccourci de rafraîchissement, puis passerelle lancée tout de suite
   out('2/5 Passerelle au démarrage de Windows et raccourci Ctrl+Alt+R…');
-  const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: plan.gateway, refresh: plan.refresh, workDir: os.homedir() }));
+  const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: plan.gateway, refresh: plan.refresh, restore: plan.restore, workDir: os.homedir() }));
   if (!/ok/.test(sc.stdout)) err(`  raccourcis non créés : ${sc.stderr.trim().split('\n')[0] || 'erreur inconnue'}`);
   // lancée comme le raccourci (Start-Process) : lancée directement par Node, elle s'arrêtait avec l'installation (vu en vrai)
   let gatewayUp = await portOpen(A.APP_PORT);
@@ -154,6 +154,20 @@ export async function runAppRefresh() {
   return r?.restarted ? 0 : 1;
 }
 
+/**
+ * Raccourci « Revenir à Claude officiel » du menu Démarrer recréé s'il manque, quand l'app est branchée (raccourci de la
+ * passerelle présent) : pour ceux qui ont installé avant qu'il existe. Lancé par la passerelle à son démarrage (après
+ * fs-cli update, elle tourne déjà avec le nouveau code). Sans droits administrateur. → true si créé
+ */
+export async function ensureRestoreShortcut() {
+  if (process.platform !== 'win32') return false;
+  const { startupDir, programsDir } = A.shortcutDirs();
+  if (!fs.existsSync(path.join(startupDir, A.STARTUP_NAME)) || fs.existsSync(path.join(programsDir, A.RESTORE_NAME))) return false;
+  const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
+  const r = await powershell(A.restoreShortcutScript({ programsDir, restore: { target: process.execPath, args: [cliJs, 'app-uninstall', '--pause'] }, workDir: os.homedir() }), { timeout: 60_000 });
+  return /ok/.test(r.stdout);
+}
+
 export async function runAppUninstall() {
   if (process.platform !== 'win32') { err('Windows seulement.'); return 1; }
   const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs: 'cli.js', token: '', version: '0', claudeModels: [] });
@@ -164,7 +178,7 @@ export async function runAppUninstall() {
   const res = fs.existsSync(resultFile) ? fs.readFileSync(resultFile, 'utf8').replace(/^﻿/, '').trim() : 'pas de résultat';
   if (res !== 'ok') { err(`Réglages non retirés (${res}).`); return 1; }
   const { startupDir, programsDir } = A.shortcutDirs();
-  for (const f of [path.join(startupDir, A.STARTUP_NAME), path.join(programsDir, A.REFRESH_NAME)]) { try { fs.rmSync(f, { force: true }); } catch {} }
+  for (const f of [path.join(startupDir, A.STARTUP_NAME), path.join(programsDir, A.REFRESH_NAME), path.join(programsDir, A.RESTORE_NAME)]) { try { fs.rmSync(f, { force: true }); } catch {} }
   // passerelle de l'app arrêtée (celle lancée par l'installation, sur son port)
   await powershell(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*gateway*--fs-port ${A.APP_PORT}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`);
   const thirdParty = appDirs().thirdParty;
@@ -172,6 +186,7 @@ export async function runAppUninstall() {
   await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
   await runRefreshScript('start', { args: '' });
   out('Fait : l\'app Claude est redevenue l\'app officielle (reconnecte-toi avec ton compte Claude si elle le demande).');
-  out('Tes conversations, skills et réglages FS-CLI sont gardés ; rien n\'a été supprimé côté France Student.');
+  out('Tes conversations Claude d\'avant sont là, intactes : l\'app range celles de France Student dans un dossier à part, jamais mélangé.');
+  out('Rien n\'a été supprimé (ni tes conversations France Student, ni sur le site). Pour revenir à France Student : fs-cli app-install');
   return 0;
 }

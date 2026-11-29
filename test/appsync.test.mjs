@@ -222,16 +222,27 @@ test('supprimer aussi sur le site (réglage) : copie locale puis suppression ; c
   assert.equal(st.removed['c0ffee00-1111-4222-8333-444455556666'].site, 'chat partagé');   // scan-ignore
 });
 
-test('dossier des sessions : accepté sans réglages Cowork s\'il a déjà des conversations ; introuvable → explication claire (app pas branchée / aucune conversation)', async () => {
+test('dossier des sessions (vu en vrai, PC neuf) : celui du journal de l\'app, sinon celui qui sert, sinon le dossier de compte vide ; introuvable → explication claire', async () => {
   const third = fs.mkdtempSync(path.join(tmp, 'Claude-3p-'));
   assert.match(S.sessionsDirProblem(path.join(third, 'absent')), /fs-cli app-install/);
   assert.equal(S.sessionsDir(third), null);
-  assert.match(S.sessionsDirProblem(third), /premier message dans une nouvelle conversation/);
+  assert.match(S.sessionsDirProblem(third), /ouvre-la une fois/);
+  // app ouverte une fois, aucune conversation, pas de réglages Cowork : le dossier de compte vide suffit (avant : jamais trouvé)
   const d = path.join(third, 'local-agent-mode-sessions', 'compte', 'org');
   fs.mkdirSync(d, { recursive: true });
-  assert.equal(S.sessionsDir(third), null, 'dossier vide : pas encore un compte');
+  fs.mkdirSync(path.join(third, 'local-agent-mode-sessions', 'compte', '.cowork-mkt-x'), { recursive: true });
+  assert.equal(S.sessionsDir(third), d, 'dossier de compte vide accepté, dossiers cachés ignorés');
+  // un autre compte, plus récent mais vide, ne passe pas devant celui qui a des conversations
+  const d2 = path.join(third, 'local-agent-mode-sessions', 'autre', 'org2');
   fs.writeFileSync(path.join(d, 'local_abc.json'), '{}');
-  assert.equal(S.sessionsDir(third), d, 'déjà une conversation, sans cowork_account_settings.json');
+  fs.mkdirSync(d2, { recursive: true });
+  assert.equal(S.sessionsDir(third), d, 'le dossier qui a des conversations d\'abord');
+  // le journal de l'app dit lequel elle a chargé : il gagne (lignes Windows en CRLF)
+  fs.mkdirSync(path.join(third, 'logs'), { recursive: true });
+  fs.writeFileSync(path.join(third, 'logs', 'main.log'), `2026-11-29 14:27:48 [info] Loaded 0 persisted sessions from ${d}\r\n2026-11-30 09:00:00 [info] Loaded 0 persisted sessions from ${d2}\r\nautre ligne\r\n`);
+  assert.equal(S.sessionsDir(third), d2, 'le dernier chargé par l\'app');
+  fs.appendFileSync(path.join(third, 'logs', 'main.log'), '2026-11-30 10:00:00 [info] Loaded 3 persisted sessions from C:\\ailleurs\\x\r\n');
+  assert.equal(S.sessionsDirFromLog(third), null, 'jamais un dossier hors de local-agent-mode-sessions');
   const r = await S.syncOnce(fakeFs().deps, { thirdParty: path.join(third, 'absent'), fsHome: fs.mkdtempSync(path.join(tmp, 'fs-')) });
   assert.equal(r.ok, false);
   assert.match(r.reason, /fs-cli app-install/);

@@ -101,7 +101,13 @@ if (sub === 'app-export') {
 // fs-cli app-install / app-refresh / app-uninstall : l'app Claude de bureau branchée sur France Student en une commande (Windows)
 if (['app-install', 'app-refresh', 'app-uninstall'].includes(sub)) {
   const R = await import('./src/appinstall-run.js');
-  process.exit(await (sub === 'app-install' ? R.runAppInstall() : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall()));
+  const code = await (sub === 'app-install' ? R.runAppInstall() : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall());
+  // lancé depuis un raccourci du menu Démarrer (« Revenir à Claude officiel ») : la fenêtre reste ouverte pour lire le résultat
+  if (process.argv.includes('--pause') && process.stdin.isTTY) {
+    process.stdout.write('\nAppuie sur Entrée pour fermer cette fenêtre.');
+    await new Promise(r => { process.stdin.resume(); process.stdin.once('data', r); });
+  }
+  process.exit(code);
 }
 if (sub === 'app-sync') {
   const api = await import('./src/api.js');

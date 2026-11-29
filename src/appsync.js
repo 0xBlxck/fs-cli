@@ -24,28 +24,54 @@ export function appRunning(thirdParty) {
   catch (e) { return e.code === 'EBUSY' || e.code === 'EPERM'; }
 }
 
-/** dossier des sessions du compte actif : local-agent-mode-sessions/<compte>/<organisation> (le plus récemment modifié) */
+/**
+ * Dossier des sessions que l'app a chargé en dernier, d'après son journal (« Loaded N persisted sessions from <dossier> »,
+ * écrit à chaque démarrage, même sans aucune conversation). Seulement un dossier sous local-agent-mode-sessions.
+ */
+export function sessionsDirFromLog(thirdParty) {
+  const log = path.join(thirdParty, 'logs', 'main.log');
+  let text = '';
+  try {
+    const st = fs.statSync(log), len = Math.min(st.size, 4 * 1024 * 1024);
+    const fd = fs.openSync(log, 'r');
+    try { const buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, st.size - len); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
+  } catch { return null; }
+  let last = null;
+  for (const m of text.matchAll(/Loaded \d+ persisted sessions from (.+?)\s*$/gm)) last = m[1];
+  if (!last) return null;
+  const base = path.resolve(thirdParty, 'local-agent-mode-sessions').toLowerCase() + path.sep;
+  const d = path.resolve(last.trim());
+  return d.toLowerCase().startsWith(base) && fs.existsSync(d) ? d : null;
+}
+
+/**
+ * Dossier des sessions du compte actif : local-agent-mode-sessions/<compte>/<organisation>. D'abord celui du journal de
+ * l'app ; sinon celui qui a des réglages Cowork ou des conversations ; sinon (app ouverte une fois, encore aucune
+ * conversation : vu chez un utilisateur) le dossier de compte le plus récent, même vide.
+ */
 export function sessionsDir(thirdParty) {
+  const fromLog = sessionsDirFromLog(thirdParty);
+  if (fromLog) return fromLog;
   const base = path.join(thirdParty, 'local-agent-mode-sessions');
   const found = [];
-  let accs = []; try { accs = fs.readdirSync(base, { withFileTypes: true }).filter(e => e.isDirectory() && !['skills-plugin', 'plugin-cache'].includes(e.name)); } catch { return null; }
+  const real = e => e.isDirectory() && !e.name.startsWith('.') && !['skills-plugin', 'plugin-cache'].includes(e.name);
+  let accs = []; try { accs = fs.readdirSync(base, { withFileTypes: true }).filter(real); } catch { return null; }
   for (const a of accs) {
-    let orgs = []; try { orgs = fs.readdirSync(path.join(base, a.name), { withFileTypes: true }).filter(e => e.isDirectory()); } catch { continue; }
+    let orgs = []; try { orgs = fs.readdirSync(path.join(base, a.name), { withFileTypes: true }).filter(real); } catch { continue; }
     for (const o of orgs) {
       const d = path.join(base, a.name, o.name);
-      // dossier d'un compte : réglages Cowork, ou déjà au moins une conversation (vu chez un utilisateur : pas de réglages Cowork)
-      let has = fs.existsSync(path.join(d, 'cowork_account_settings.json'));
-      if (!has) { try { has = fs.readdirSync(d).some(n => /^local_.+\.json$/.test(n)); } catch {} }
-      if (has) found.push({ d, at: fs.statSync(d).mtimeMs });
+      let used = fs.existsSync(path.join(d, 'cowork_account_settings.json'));
+      if (!used) { try { used = fs.readdirSync(d).some(n => /^local_.+\.json$/.test(n)); } catch {} }
+      found.push({ d, used, at: fs.statSync(d).mtimeMs });
     }
   }
-  return found.sort((x, y) => y.at - x.at)[0]?.d || null;
+  return found.sort((x, y) => (y.used - x.used) || (y.at - x.at))[0]?.d || null;
 }
 
 /** pourquoi le dossier des sessions est introuvable, en clair (message de fs-cli app-sync) */
 export function sessionsDirProblem(thirdParty) {
-  if (!fs.existsSync(thirdParty)) return 'l\'app Claude n\'est pas encore branchée sur France Student sur ce PC : lance « fs-cli app-install », ouvre l\'app, puis relance « fs-cli app-sync »';
-  return 'l\'app n\'a encore aucune conversation sur ce PC : ouvre-la, envoie un premier message dans une nouvelle conversation (« salut » suffit), puis relance « fs-cli app-sync »';
+  if (!fs.existsSync(thirdParty)) return 'l\'app Claude n\'est pas encore branchée sur France Student sur ce PC : lance « fs-cli app-install »';
+  return 'l\'app Claude n\'a pas encore été ouverte avec France Student : ouvre-la une fois, la synchronisation se fait ensuite toute seule';
 }
 
 /** sessions de l'app : cliSessionId → { file, record } */

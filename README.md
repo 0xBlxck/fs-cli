@@ -262,6 +262,8 @@ fs-cli app-install      # une fois : Windows demande l'accord administrateur, l'
 fs-cli app-uninstall    # retour à l'app officielle (les réglages d'avant sont remis)
 ```
 
+**Tout annuler en un clic** : menu Démarrer › **Revenir à Claude officiel (FS-CLI)**. L'app redevient l'app officielle, avec tes conversations Claude d'avant telles quelles : en mode France Student, l'app range tout dans un dossier à part (`%LOCALAPPDATA%\Claude-3p`), jamais mélangé avec tes conversations officielles. Rien n'est supprimé, et `fs-cli app-install` te ramène sur France Student.
+
 Ce que tu obtiens :
 
 - les modèles Claude de ton compte dans le sélecteur de l'app ; GPT et Ministral avec `/fs-modele` dans une session ;
