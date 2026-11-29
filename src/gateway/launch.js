@@ -493,6 +493,8 @@ export async function realDeps() {
     fetchChat: api.fetchChat,
     searchChats: api.searchChats,
     compactChat: api.compactChat,
+    /** occupation réelle du contexte d'un chat : { usedTokens, contextWindow, compactThreshold } | null */
+    chatContext: async id => { const r = await api.requestJson('GET', `/chats/${encodeURIComponent(id)}/context`); return r.status === 200 ? r.data : null; },
     uploadFile: api.uploadFile,
     cancelStream: api.cancelStream,
     /** après un 403 du pare-feu : réseau bloqué ou contenu refusé ? (petite requête sans contenu) */

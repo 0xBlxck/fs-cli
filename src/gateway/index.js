@@ -688,22 +688,31 @@ export function createGateway(deps, opts = {}) {
   }
 
   /**
-   * Résumé (compactage) côté France Student dès qu'un message a coûté plus de compactAt jetons (0 = jamais, le défaut) :
-   * FS renvoie tout l'historique au modèle à CHAQUE message, c'est là que part le budget. Sous le verrou de la conversation,
-   * sans l'attendre : la requête suivante passe après (pas de 409 sur un chat en cours de compactage).
+   * Résumé (compactage) côté France Student dès que la conversation dépasse compactAt jetons (défaut 100 000 ; 0 = jamais) :
+   * FS renvoie tout l'historique au modèle à CHAQUE message, c'est là que part le budget. Mesure : l'occupation réelle du
+   * contexte (deps.chatContext, GET /chats/{id}/context) ; pour les modèles Claude, FS ne déclare que quelques jetons par
+   * message (le reste est en cache), le chiffre du message ne suffit pas. Vérifié au plus toutes les 90 s par conversation.
+   * Sous le verrou de la conversation, sans l'attendre : la requête suivante passe après (pas de 409 pendant le résumé).
+   * Vérifié en vrai le 29/11 (après le correctif de FS sur l'erreur 400 « compaction ») : 24 195 → 4 538 jetons, Opus et
+   * Sonnet relisent la conversation et se souviennent du contenu.
    */
-  // désactivé par défaut (0) : le résumé de France Student laisse un bloc « compaction » que Claude Opus et Sonnet refusent ensuite
-  // (erreur 400 vue sur Discord le 29/11) ; à n'activer qu'en connaissance de cause (FS_CLI_COMPACT_AT=100000).
-  const compactAt = Number(o.compactAt ?? process.env.FS_CLI_COMPACT_AT ?? 0);
+  const compactAt = Number(o.compactAt ?? process.env.FS_CLI_COMPACT_AT ?? 100_000);
   function maybeCompact(conv) {
-    if (!(compactAt > 0) || !conv?.chatId || !(conv.fsPromptTokens > compactAt) || typeof deps.compactChat !== 'function') return;
+    if (!(compactAt > 0) || !conv?.chatId || typeof deps.compactChat !== 'function') return;
+    const now = Date.now();
+    if (typeof deps.chatContext === 'function') {                       // une lecture du contexte au plus toutes les 90 s
+      if (conv._ctxCheckedAt && now - conv._ctxCheckedAt < 90_000) return;
+      conv._ctxCheckedAt = now;
+    } else if (!(conv.fsPromptTokens > compactAt)) return;
     store.lock(conv.key, async () => {
-      if (conv.fs?.state !== 'idle' || !(conv.fsPromptTokens > compactAt)) return;
-      const before = conv.fsPromptTokens;
+      if (conv.fs?.state !== 'idle') return;
+      let used = conv.fsPromptTokens || 0;
+      if (typeof deps.chatContext === 'function') { const c = await deps.chatContext(conv.chatId).catch(() => null); if (Number.isFinite(c?.usedTokens)) used = Math.max(used, c.usedTokens); }
+      if (!(used > compactAt)) return;
       const status = (await deps.compactChat(conv.chatId).catch(() => null))?.status ?? null;
       conv.fsPromptTokens = 0;
       store.save(conv);
-      line({ event: 'compact_fs', chatId: conv.chatId, status, avant: before, seuil: compactAt });
+      line({ event: 'compact_fs', chatId: conv.chatId, status, avant: used, seuil: compactAt });
     }).catch(() => {});
   }
 

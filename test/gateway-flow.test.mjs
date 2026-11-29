@@ -1425,3 +1425,25 @@ test('commande avec arguments qui part au modèle (skill, commande de projet) : 
   assert.match(fake.sent[0].content, /src\/app\.js/);
   assert.match(fake.sent[0].content, /Relis ce fichier/);
 });
+
+test('(résumé automatique, vu en vrai) modèles Claude : FS déclare ~0 jeton par message, l\'occupation réelle du contexte décide ; lue au plus toutes les 90 s', async t => {
+  const fake = fakeFs({ turns: [{ text: 'Un.', usage: { promptTokenCount: 4 } }, { text: 'Deux.', usage: { promptTokenCount: 4 } }, 'Trois.'] });
+  const reads = [];
+  let used = 150000;
+  fake.deps.chatContext = async id => { reads.push(id); return { usedTokens: used, contextWindow: 1000000 }; };
+  const { gw, lines } = await setup(t, {}, {}, { fake });                // seuil par défaut : 100 000
+  const m = [user('première demande')];
+  const r1 = await call(gw, ccReq(m));
+  await until(() => fake.calls.compactChat.length === 1);
+  assert.deepEqual(reads, ['chat-1']);
+  assert.ok(lines.some(l => l.event === 'compact_fs' && l.avant === 150000 && l.seuil === 100000));
+  used = 5000;
+  m.push(asst(r1), user('deuxième'));
+  const r2 = await call(gw, ccReq(m));
+  await tick(30);
+  assert.equal(reads.length, 1, 'contexte relu au plus toutes les 90 s');
+  assert.equal(fake.calls.compactChat.length, 1);
+  m.push(asst(r2), user('troisième'));
+  assert.equal((await call(gw, ccReq(m))).sse.text, 'Trois.');
+  checkInvariants(fake);
+});
