@@ -1,6 +1,10 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.57.2', items: [
+    'Installation en un double-clic : installer-fs-cli.cmd (page des versions) installe tout : Node.js si besoin, FS-CLI, la connexion à ton compte, le panneau dans tes éditeurs, l’app Claude si tu veux, et « Mettre à jour FS-CLI » dans le menu Démarrer',
+    '`fs-cli update` met aussi à jour l’app Claude : la passerelle repart sur la nouvelle version et les commandes /fs-… sont rafraîchies. Plus besoin de relancer `fs-cli app-install`',
+  ] },
   { version: '3.57.1', items: [
     'App Claude : la passerelle démarre tout de suite après `fs-cli app-install` (avant, seulement au redémarrage de Windows), et relancer l’installation garde les modèles que tu as ajoutés toi-même',
     'App Claude : changer de modèle ne glisse plus son nom dans ton message suivant',

@@ -101,6 +101,27 @@ export function globalDirWritable(root, access = p => fs.accessSync(p, fs.consta
  * (VS Code, Cursor, Antigravity…). Pas de question : c'est une commande explicite. → code de sortie (0 si tout va bien).
  * deps (tests) : { root, run(cmd, args) → { status }, check(), log(texte), platform, writable(root) }
  */
+/** app Claude installée par fs-cli app-install (raccourci de démarrage de la passerelle) → { restart() } ; null sinon */
+export async function realApp(platform) {
+  if (platform !== 'win32') return null;
+  const A = await import('./appinstall.js');
+  const lnk = path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME);
+  if (!fs.existsSync(lnk)) return null;
+  return {
+    async restart() {
+      try { (await import('./appinstall-run.js')).markSkillsPending(); } catch {}
+      const q = s => `'${String(s).replace(/'/g, "''")}'`;
+      const script = `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*gateway*--fs-port ${A.APP_PORT}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 500
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)})
+Start-Process -FilePath $s.TargetPath -ArgumentList $s.Arguments -WorkingDirectory $s.WorkingDirectory -WindowStyle Hidden
+'ok'`;
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+      return /ok/.test(String(r.stdout || ''));
+    },
+  };
+}
+
 export async function updateAll(deps = {}) {
   const { ROOT } = await import('./config.js');
   const root = deps.root ?? ROOT;
@@ -135,6 +156,14 @@ export async function updateAll(deps = {}) {
   }
   log('2/2  panneau FS-CLI dans tes éditeurs (VS Code, Cursor, Antigravity…)…');
   const r2 = run(deps.node ?? process.execPath, [path.join(root, 'cli.js'), '--vscode'], { shell: false });
+  // app Claude branchée sur France Student (fs-cli app-install) : passerelle relancée sur le nouveau code, skills et commandes
+  // /fs-… rangés de nouveau. Rien à refaire à la main (avant : la passerelle gardait l'ancien code jusqu'au redémarrage du PC).
+  const app = deps.app !== undefined ? deps.app : (deps.run ? null : await realApp(platform));
+  if (app) {
+    const ok = await app.restart().catch(() => false);
+    log(ok ? '     app Claude : passerelle relancée sur la nouvelle version, commandes /fs-… rafraîchies'
+      : '     app Claude : passerelle pas relancée, elle le sera au prochain démarrage de Windows');
+  }
   // pas de ✓ / ✗ : l'invite de commandes de Windows les affiche en « ? »
   log(r2?.status === 0 ? 'Terminé : tout est à jour. Recharge la fenêtre de ton éditeur (Ctrl+Maj+P › « Reload Window ») et relance fs-cli / fs-cli claude.'
     : 'FS-CLI est à jour, mais le panneau n\'a pas pu être installé partout (voir ci-dessus). Pour le réessayer : fs-cli --vscode');

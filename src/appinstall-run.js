@@ -42,6 +42,8 @@ const portOpen = port => new Promise(resolve => {
 });
 
 const pendingFile = () => path.join(HOME_DIR, 'claude-app', 'skills-a-installer');
+/** skills et commandes France Student à ranger de nouveau dans l'app (après une mise à jour) : au prochain redémarrage caché */
+export function markSkillsPending() { fs.mkdirSync(path.dirname(pendingFile()), { recursive: true }); fs.writeFileSync(pendingFile(), new Date().toISOString()); }
 
 /** skills et commandes France Student dans le dossier de skills de l'app : seulement app fermée ; sinon notés « à faire » */
 export function installSkillsNow({ thirdParty = appDirs().thirdParty, skillsDir = path.join(os.homedir(), '.claude', 'skills') } = {}) {

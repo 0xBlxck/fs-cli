@@ -12,6 +12,10 @@ Gratuit, open source, sans dépendance et sans télémétrie. Interface en fran�
 
 ## Installation (5 minutes, Windows)
 
+**Le plus simple : un double-clic.** Télécharge `installer-fs-cli.cmd` sur la [page des versions](https://github.com/0xBlxck/fs-cli/releases/latest) et double-clique dessus. Il installe Node.js si besoin, puis FS-CLI. Il connecte ensuite ton compte France Student et ajoute le panneau dans VS Code, Cursor et Antigravity. Il branche l'app Claude de bureau si tu le veux. Enfin, il met « Mettre à jour FS-CLI » dans le menu Démarrer. Si Windows affiche « Windows a protégé votre ordinateur » : *Informations complémentaires* › *Exécuter quand même*.
+
+Ou à la main :
+
 **1. Installe Node.js** (une seule fois) : version **LTS** sur <https://nodejs.org>, ou dans PowerShell :
 
 ```powershell
@@ -43,7 +47,7 @@ Au premier lancement, un **assistant** connecte ton compte France Student : il o
 
 | Besoin | Commande |
 |---|---|
-| Mettre à jour | `fs-cli update` : FS-CLI, `fs-cli claude` et le panneau des éditeurs en une fois (ou `/update` dans FS-CLI) |
+| Mettre à jour | `fs-cli update` : FS-CLI, `fs-cli claude`, le panneau des éditeurs et l'app Claude en une fois (ou menu Démarrer › « Mettre à jour FS-CLI », ou `/update` dans FS-CLI) |
 | Changer de compte / clé expirée | `fs-cli --login` |
 | Reprendre la dernière session du dossier | `fs-cli -c` |
 | Une seule demande, puis quitter | `fs-cli -p "résume ce dossier"` |
