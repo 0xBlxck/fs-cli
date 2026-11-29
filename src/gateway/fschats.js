@@ -38,8 +38,14 @@ export const isChatId =s => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 /** Marqueur posé par les commandes du plugin de session (commands/*.md) : « FSCLI-COMMANDE <nom> <arguments> ». */
 export const COMMAND_MARK = 'FSCLI-COMMANDE';
 export function fsCommand(text) {
-  const m = String(text || '').match(/FSCLI-COMMANDE (conversations|reprendre)\b[ \t]*([^\n]*)/);
-  return m ? { name: m[1], arg: m[2].trim() } : null;
+  const t = String(text || '');
+  const m = t.match(/FSCLI-COMMANDE (conversations|reprendre|usage|modele)\b[ \t]*([^\n]*)/);
+  if (!m) return null;
+  // commande lancée comme skill dans l'app Claude : « $ARGUMENTS » peut rester tel quel, les arguments suivent alors sur une
+  // ligne « ARGUMENTS: … » ajoutée par l'app
+  let arg = m[2].replace(/\$ARGUMENTS\b/g, '').trim();
+  if (!arg) arg = (t.match(/^ARGUMENTS:[ \t]*([^\n]*)$/m)?.[1] || '').trim();
+  return { name: m[1], arg };
 }
 
 /** Fichiers du plugin chargé pour la session par fs-cli claude (--plugin-dir) : { chemin relatif: contenu } */
@@ -60,6 +66,21 @@ export function pluginFiles(version = '0.0.0') {
       'argument-hint: <numéro | mot du titre | id>',
       '---',
       `${COMMAND_MARK} reprendre $ARGUMENTS`,
+      '',
+    ].join('\n'),
+    'commands/modele.md': [
+      '---',
+      'description: Choisis le modèle France Student qui répond dans cette session (Claude, GPT, Ministral) · FS-CLI',
+      'argument-hint: [numéro | mot du nom]',
+      '---',
+      `${COMMAND_MARK} modele $ARGUMENTS`,
+      '',
+    ].join('\n'),
+    'commands/usage.md': [
+      '---',
+      'description: Budget de chat France Student restant (%) et nouvelles conversations du jour · FS-CLI',
+      '---',
+      `${COMMAND_MARK} usage`,
       '',
     ].join('\n'),
   };

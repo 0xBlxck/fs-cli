@@ -800,7 +800,7 @@ test('/compact sur un long chat : compactage FS sous le verrou, la requête suiv
   const order = [];
   const compact = fake.deps.compactChat;
   fake.deps.compactChat = async id => { order.push('compact:début'); await gate.promise; order.push('compact:fin'); return compact(id); };
-  const { gw } = await setup(t, {}, {}, { fake });
+  const { gw } = await setup(t, {}, { compactAt: 0 }, { fake });   // ici : le compactage après /compact (le résumé automatique est testé à part)
   const u1 = user('première demande');
   const r1 = await call(gw, ccReq([u1]));
   const c = await call(gw, ccReq([u1, asst(r1), user(COMPACT)]));
@@ -1190,4 +1190,216 @@ test('(/goal) fs claude : consigne de départ traduite (vérifier avec les outil
   assert.equal(JSON.parse(r3.json.content[0].text).ok, false, 'sans ligne d\'état : pas encore');
   assert.equal(fake.sent.length, before, 'aucun appel à France Student pour vérifier');
   assert.ok(lines.some(l => l.event === 'goal' && l.ok === true));
+});
+
+// ── Conversation compactée avec une autre famille de modèle (vu en vrai le 29/11/2026, app Claude) ──────────────────────────────
+
+const COMPACTION = '400 BAD_REQUEST "Claude request failed: {type=error, error={type=invalid_request_error, message=messages.0.content.0: Input tag \'compaction\' found using \'type\' does not match any of the expected tags: \'document\', \'image\', \'text\', \'thinking\', \'tool_result\', \'tool_use\'}, request_id=req_x}"';
+
+test('(compactage, vu en vrai) conversation reprise, compactée avec GPT : Claude refuse l\'historique → elle continue avec son modèle d\'origine, sans renvoyer le message', async t => {
+  const fake = fakeFs({
+    turns: [{ text: '', sseError: { code: 'STREAM_FAILED', message: COMPACTION } }, 'Réponse de GPT.', 'Suite.', 'Encore.'],
+    chats: { 'site-gpt': { id: 'site-gpt', title: 'Mon projet', chatMessages: [
+      { role: 'user', content: 'q', agentId: -2003 }, { role: 'assistant', content: 'r', agentId: -2003 },
+      { role: 'user', content: 'q2', agentId: -1004 }, { role: 'assistant', content: 'r2', agentId: -1004 },
+      { role: 'user', content: 'resté sans réponse', agentId: -2003 },
+    ] } },
+  });
+  fake.deps.listChats = async () => [{ id: 'site-gpt', title: 'Mon projet', lastMessageAt: '2026-11-28T10:00:00Z' }];
+  const { gw, lines } = await setup(t, {}, {}, { fake });
+  const m = [user('FSCLI-COMMANDE reprendre projet')];
+  const r1 = await call(gw, ccReq(m));
+  assert.match(r1.sse.text, /« Mon projet » reprise/);
+  m.push(asst(r1), user('continue le projet'));
+  const r2 = await call(gw, ccReq(m));
+  assert.equal(r2.status, 200);
+  assert.ok(r2.sse.text.includes('compactée avec GPT-6 Astra'), 'la note dit avec quel modèle la conversation continue');
+  assert.ok(r2.sse.text.endsWith('Réponse de GPT.'));
+  assert.doesNotMatch(r2.sse.text, /Renvoie ton message/);
+  assert.equal(fake.sent.length, 2);
+  assert.equal(fake.sent[0].agentId, -2003, 'modèle demandé d\'abord');
+  assert.deepEqual([fake.sent[1].agentId, fake.sent[1].chatId, fake.sent[1].content], [-1004, 'site-gpt', MESSAGES.continueOrphan], 'même chat, modèle d\'origine, jamais le même message (I2)');
+  assert.ok(!fake.sent[1].register, 'pas de nouvelle conversation');
+  assert.equal(fake.calls.resume.length, 0, 'pas de rattachement : le serveur a répondu');
+  assert.ok(lines.some(l => l.event === 'fs_error' && l.kind === 'foreign' && /compaction/.test(l.message)), 'le message du serveur est gardé dans le journal');
+  // tours suivants : le modèle de la conversation est gardé, même si l'app change de modèle Claude
+  m.push(asst(r2), user('et ensuite ?'));
+  const r3 = await call(gw, ccReq(m));
+  assert.equal(r3.sse.text, 'Suite.');
+  assert.equal(fake.sent[2].agentId, -1004);
+  m.push(asst(r3), user('encore'));
+  const r4 = await call(gw, ccReq(m, { model: 'claude-opus-5-5' }));
+  assert.equal(r4.sse.text, 'Encore.');
+  assert.equal(fake.sent[3].agentId, -1004, 'un autre modèle Claude échouerait de la même façon : pas de nouvel essai');
+});
+
+test('(compactage) aucun autre modèle dans la conversation → message clair, pas de « renvoie ton message » qui ne mènerait à rien', async t => {
+  const fake = fakeFs({
+    turns: [{ text: '', sseError: { code: 'STREAM_FAILED', message: COMPACTION } }],
+    chats: { 'site-x': { id: 'site-x', title: 'Notes', chatMessages: [{ role: 'user', content: 'q', agentId: -2003 }, { role: 'assistant', content: 'r', agentId: -2001 }] } },
+  });
+  fake.deps.listChats = async () => [{ id: 'site-x', title: 'Notes', lastMessageAt: '2026-11-28T10:00:00Z' }];
+  const { gw } = await setup(t, {}, {}, { fake });
+  const m = [user('FSCLI-COMMANDE reprendre notes')];
+  const r1 = await call(gw, ccReq(m));
+  m.push(asst(r1), user('continue'));
+  const r2 = await call(gw, ccReq(m));
+  assert.equal(r2.status, 200);
+  assert.ok(r2.sse.text.endsWith(MESSAGES.foreignLost.trim()));
+  assert.doesNotMatch(r2.sse.text, /Renvoie ton message/);
+  assert.equal(fake.sent.length, 1);
+});
+
+// ── /fs:modele : tous les modèles du compte France Student, au choix de l'utilisateur (app Claude : /fs-modele) ───────────────
+
+test('(modèle) /fs:modele : liste de tous les modèles du compte (0 appel au modèle), choix par nom ou numéro gardé pour la session ; le sélecteur du client reprend la main s\'il change', async t => {
+  const { fake, gw, lines } = await setup(t, { turns: ['Réponse de GPT.', 'Encore GPT.', 'Réponse d\'Opus.', 'Haiku.'] });
+  const m = [user('<command-name>/fs:modele</command-name>\nFSCLI-COMMANDE modele')];
+  const r1 = await call(gw, ccReq(m));
+  assert.match(r1.sse.text, /Modèle de cette session : \*\*Claude Sonnet 5\.5\*\*/);
+  assert.match(r1.sse.text, /1\. Claude Opus 5\.5 · Claude · peut agir sur tes fichiers · contexte 200k/);
+  assert.match(r1.sse.text, /GPT-6 Astra · GPT · peut agir sur tes fichiers · contexte 400k/);
+  assert.match(r1.sse.text, /Gemini 3 Pro · Gemini · texte seul/);
+  assert.match(r1.sse.text, /Claude Sonnet 5\.5 · Claude[^\n]*← actuel/);
+  m.push(asst(r1), user('FSCLI-COMMANDE modele zzz'));
+  const r2 = await call(gw, ccReq(m));
+  assert.match(r2.sse.text, /Aucun modèle France Student ne correspond à « zzz »/);
+  m.push(asst(r2), user('FSCLI-COMMANDE modele astra'));
+  const r3 = await call(gw, ccReq(m));
+  assert.match(r3.sse.text, /Modèle de cette session : \*\*GPT-6 Astra\*\*/);
+  assert.equal(fake.sent.length, 0, 'les commandes ne partent jamais au modèle');
+  m.push(asst(r3), user('bonjour'));
+  const r4 = await call(gw, ccReq(m));
+  assert.equal(r4.sse.text, 'Réponse de GPT.');
+  assert.equal(fake.sent[0].agentId, -1004);
+  assert.doesNotMatch(fake.sent[0].content, /FSCLI-COMMANDE/);
+  m.push(asst(r4), user('encore'));
+  await call(gw, ccReq(m));
+  assert.equal(fake.sent[1].agentId, -1004, 'choix gardé d\'un message à l\'autre');
+  // l'utilisateur change de modèle dans le sélecteur du client : ce nouveau choix s'applique
+  m.push({ role: 'assistant', content: [{ type: 'text', text: 'Encore GPT.' }] }, user('et avec opus ?'));
+  await call(gw, ccReq(m, { model: 'claude-opus-5-5' }));
+  assert.equal(fake.sent[2].agentId, -2001);
+  // par numéro (ordre de la liste) : 3 = Claude Haiku 5.5
+  m.push({ role: 'assistant', content: [{ type: 'text', text: 'Réponse d\'Opus.' }] }, user('FSCLI-COMMANDE modele 3'));
+  const r7 = await call(gw, ccReq(m, { model: 'claude-opus-5-5' }));
+  assert.match(r7.sse.text, /\*\*Claude Haiku 5\.5\*\*/);
+  m.push(asst(r7), user('vite'));
+  await call(gw, ccReq(m, { model: 'claude-opus-5-5' }));
+  assert.equal(fake.sent[3].agentId, -2002);
+  assert.ok(lines.some(l => l.event === 'commande' && l.name === 'modele' && l.agentId === -1004));
+});
+
+test('(modèle) menu à flèches : pages de 3, choix d\'un modèle, « Other » tapé, Échap', async t => {
+  const { fake, gw } = await setup(t, { turns: ['ok'] });
+  const body = { tools: [...BASE.body.tools, { name: 'AskUserQuestion', description: 'q', input_schema: { type: 'object' } }] };
+  const answer = (ask, label) => results([ask.id, `User has answered your questions: "${ask.input.questions[0].question}"="${label}". You can now continue with the user's answers in mind.`]);
+  const m = [user('FSCLI-COMMANDE modele')];
+  const r0 = await call(gw, ccReq(m, { body }));
+  const a0 = r0.sse.toolUses[0];
+  assert.equal(a0.name, 'AskUserQuestion');
+  assert.equal(a0.input.questions[0].header, 'Modèle');
+  assert.deepEqual(a0.input.questions[0].options.map(o => o.label), ['Claude Opus 5.5', 'Claude Sonnet 5.5', 'Claude Haiku 5.5', 'Suivantes ▸ (page 1/3)']);
+  m.push(asst(r0), answer(a0, 'Suivantes ▸ (page 1/3)'));
+  const r1 = await call(gw, ccReq(m, { body }));
+  const a1 = r1.sse.toolUses[0];
+  assert.deepEqual(a1.input.questions[0].options.map(o => o.label).slice(0, 3), ['Claude Fable 5.2', 'GPT-6 Astra', 'GPT-6 Luna']);
+  m.push(asst(r1), answer(a1, 'GPT-6 Luna'));
+  const r2 = await call(gw, ccReq(m, { body }));
+  assert.match(r2.sse.text, /\*\*GPT-6 Luna\*\*/);
+  m.push(asst(r2), user('salut'));
+  await call(gw, ccReq(m, { body }));
+  assert.equal(fake.sent[0].agentId, -1002);
+  // « Other » : un mot tapé à la place d'un choix ; puis Échap (aucune réponse)
+  m.push({ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, user('FSCLI-COMMANDE modele'));
+  const r4 = await call(gw, ccReq(m, { body }));
+  m.push(asst(r4), answer(r4.sse.toolUses[0], 'fable'));
+  const r5 = await call(gw, ccReq(m, { body }));
+  assert.match(r5.sse.text, /\*\*Claude Fable 5\.2\*\*/);
+  m.push(asst(r5), user('FSCLI-COMMANDE modele'));
+  const r6 = await call(gw, ccReq(m, { body }));
+  m.push(asst(r6), results([r6.sse.toolUses[0].id, 'The user doesn\'t want to proceed with this tool use.', true]));
+  const r7 = await call(gw, ccReq(m, { body }));
+  assert.match(r7.sse.text, /Modèle inchangé/);
+});
+
+// ── Conversations France Student importées dans l'app Claude (export de FS-CLI, import de l'app) ────────────────────────────
+
+test('(import) session importée dans l\'app Claude : elle continue dans SA conversation France Student (pas de nouveau chat ni de récapitulatif)', async t => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-imp-'));
+  const { saveImports, uuidV5 } = await import('../src/fsexport.js');
+  const sid = uuidV5('site-0000-imported');
+  saveImports(home, { [sid]: { chatId: '0b8f6c1e-0000-4000-8000-000000000001', title: 'Mon CV' } });   // scan-ignore
+  const { fake, gw, lines } = await setup(t, { turns: ['Suite du CV.', 'Autre.'] }, { importsHome: home });
+  // l'app envoie tout l'historique importé, puis le nouveau message
+  const hist = [user('refais mon CV'), { role: 'assistant', content: [{ type: 'text', text: 'Voilà ton CV.' }] }, user('ajoute mon stage')];
+  const r = await call(gw, ccReq(hist, { session: sid }));
+  assert.equal(r.sse.text, 'Suite du CV.');
+  assert.equal(fake.sent.length, 1);
+  assert.equal(fake.sent[0].chatId, '0b8f6c1e-0000-4000-8000-000000000001', 'même conversation France Student');   // scan-ignore
+  assert.ok(!fake.sent[0].register, 'pas de nouvelle conversation');
+  assert.match(fake.sent[0].content, /^\[Suite de cette conversation : /);
+  assert.match(fake.sent[0].content, /ajoute mon stage$/);
+  assert.doesNotMatch(fake.sent[0].content, /refais mon CV/, 'l\'historique est déjà chez France Student : pas de récapitulatif');
+  assert.ok(lines.some(l => l.event === 'reprise' && l.via === 'import'));
+  // une session inconnue (non importée) garde le comportement habituel : nouveau chat amorcé par un récapitulatif
+  const r2 = await call(gw, ccReq(hist, { session: 'autre-session' }));
+  assert.equal(r2.sse.text, 'Autre.');
+  assert.ok(fake.sent[1].register && fake.sent[1].chatId === null);
+  checkInvariants(fake);
+});
+
+// ── Puissance de l'app à coût raisonnable : aiguillage et résumé automatique ─────────────────────────────────────────────
+
+const SKILLS_SYS = '<available_skills><skill><name>anthropic-skills:docx</name><description>Create, read and edit Word documents (.docx): reports, memos, letters.</description><invoke_with>Skill tool</invoke_with></skill>'
+  + '<skill><name>pptx</name><description>Build slide decks and presentations (.pptx).</description><invoke_with>Skill tool</invoke_with></skill>'
+  + '<skill><name>python-pro</name><description>Write, debug and fix Python code.</description><invoke_with>Skill tool</invoke_with></skill>'
+  // catalogue réaliste (l'app en déclare plus de 200) : la rareté des mots n'a de sens qu'avec beaucoup de skills
+  + Array.from({ length: 40 }, (_, i) => `<skill><name>outil-${i}</name><description>Helper number ${i} for misc tasks, games, music and charts.</description><invoke_with>Skill tool</invoke_with></skill>`).join('')
+  + '</available_skills>';
+
+test('(aiguillage) le skill qui correspond à la demande est joint une fois (chemin du SKILL.md) ; rien pour un message banal', async t => {
+  const fsm = await import('node:fs');
+  const os = await import('node:os');
+  const home = fsm.mkdtempSync(path.join(os.tmpdir(), 'fscli-aig-'));
+  fsm.mkdirSync(path.join(home, '.claude', 'skills', 'docx'), { recursive: true });
+  fsm.writeFileSync(path.join(home, '.claude', 'skills', 'docx', 'SKILL.md'), '# docx');
+  const prevHome = process.env.USERPROFILE, prevH = process.env.HOME;
+  process.env.USERPROFILE = home; process.env.HOME = home;
+  t.after(() => { process.env.USERPROFILE = prevHome; process.env.HOME = prevH; });
+  const { fake, gw, lines } = await setup(t, { turns: ['Salut !', 'Je lis le guide.', 'Suite.'] });
+  const body = { system: [{ type: 'text', text: SKILLS_SYS }] };
+  const m = [user('salut')];
+  const r1 = await call(gw, ccReq(m, { body }));
+  assert.doesNotMatch(fake.sent[0].content, /Info de FS-CLI/, 'message banal : rien de joint');
+  m.push(asst(r1), user('crée un document word avec le compte rendu de la réunion'));
+  const r2 = await call(gw, ccReq(m, { body }));
+  assert.match(fake.sent[1].content, /« docx » — Create, read and edit Word documents/);
+  assert.match(fake.sent[1].content, /Lis-le d'abord avec read_file .*docx.SKILL.md/);
+  assert.ok(lines.some(l => l.event === 'aiguillage' && l.skill === 'docx'));
+  m.push(asst(r2), user('ajoute un deuxième document word pour le budget'));
+  await call(gw, ccReq(m, { body }));
+  assert.doesNotMatch(fake.sent[2].content, /« docx »/, 'une seule fois par conversation');
+  checkInvariants(fake);
+});
+
+test('(résumé automatique, si activé) message au-delà du seuil → la conversation France Student est résumée, sous verrou', async t => {
+  const { fake, gw, lines } = await setup(t, { turns: [{ text: 'Court.', usage: { promptTokenCount: 40000 } }, { text: 'Long.', usage: { promptTokenCount: 120000 } }, 'Après.'] }, { compactAt: 100000 });
+  const m = [user('première demande')];
+  const r1 = await call(gw, ccReq(m));
+  await tick(30);
+  assert.equal(fake.calls.compactChat.length, 0, 'sous le seuil : rien');
+  m.push(asst(r1), user('deuxième demande'));
+  const r2 = await call(gw, ccReq(m));
+  await until(() => fake.calls.compactChat.length === 1);
+  assert.deepEqual(fake.calls.compactChat[0], { chatId: 'chat-1' });
+  assert.ok(lines.some(l => l.event === 'compact_fs' && l.avant === 120000 && l.seuil === 100000));
+  m.push(asst(r2), user('troisième'));
+  const r3 = await call(gw, ccReq(m));
+  assert.equal(r3.sse.text, 'Après.');
+  assert.equal(fake.sent[2].chatId, 'chat-1', 'même conversation, résumée');
+  assert.equal(fake.calls.compactChat.length, 1);
+  checkInvariants(fake);
 });

@@ -6,7 +6,7 @@
 import { CLIENT_TOOLS } from '../api.js';
 import { READ_TOOLS } from '../native.js';
 import { tag } from '../chats.js';
-import { preamble, claudeMdExcerpt, CONTINUE_FR } from './context.js';
+import { preamble, claudeMdExcerpt, CONTINUE_FR, shellLine } from './context.js';
 import { LOCAL } from './toolmap.js';
 
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n).trimEnd() + '…' : t; };
@@ -27,10 +27,16 @@ export function frenchNote(kind, data = {}) {
     case 'attached': return '[Suite de cette conversation : l\'utilisateur la continue maintenant depuis son dossier de travail (ci-dessous). Ce qui précède reste valable.]';
     case 'continue': return CONTINUE_FR;
     case 'cwd': return `(Le dossier de travail est maintenant ${data.cwd} : les chemins relatifs partent de ce dossier.)`;
-    case 'shell': return data.shellTool === 'PowerShell'
+    case 'shell': return data.env?.sandbox && data.shellTool ? `(${shellLine(data.env, data.shellTool)})`   // Cowork : Linux isolé, dossiers montés
+      : data.shellTool === 'PowerShell'
       ? '(Les commandes de run_command s\'exécutent maintenant dans PowerShell.)'
       : data.shellTool ? '(Les commandes de run_command s\'exécutent maintenant dans bash : syntaxe POSIX.)'
         : '(run_command n\'est plus disponible dans cette session.)';
+    case 'dirs': {                                                     // dossier ouvert en cours de session (app Claude)
+      const norm = p => String(p).replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+      const list = data.dirs.map(d => { const g = data.env?.sandbox?.mounts.find(m => norm(m.host) === norm(d))?.guest; return g ? `${d} (depuis les commandes : ${g})` : d; });
+      return `(${list.length > 1 ? 'Dossiers maintenant accessibles' : 'Dossier maintenant accessible'} : ${list.join(' ; ')}.)`;
+    }
     case 'claudeMd': return data.text ? `[Consignes du projet mises à jour (CLAUDE.md, extrait) :\n${data.text}]` : '(Les consignes du projet (CLAUDE.md) ont été retirées.)';
     default: return '';
   }
@@ -61,7 +67,12 @@ function changeNotes(conv, env, u, agent, extras) {
   const notes = [];
   const was = conv.env || {};
   if (env?.cwd && was.cwd && env.cwd !== was.cwd) notes.push(frenchNote('cwd', { cwd: env.cwd }));
-  if (extras.shellTool !== undefined && conv.shellTool !== undefined && extras.shellTool !== conv.shellTool) notes.push(frenchNote('shell', { shellTool: extras.shellTool }));
+  if (was.cwd && Array.isArray(was.extraDirs)) {                        // dossier ajouté depuis le dernier envoi : dit une fois
+    const before = new Set(was.extraDirs.map(d => String(d).toLowerCase()));
+    const added = (env?.extraDirs || []).filter(d => !before.has(String(d).toLowerCase()) && String(d).toLowerCase() !== String(env.cwd).toLowerCase());
+    if (added.length) notes.push(frenchNote('dirs', { dirs: added, env }));
+  }
+  if (extras.shellTool !== undefined && conv.shellTool !== undefined && extras.shellTool !== conv.shellTool) notes.push(frenchNote('shell', { shellTool: extras.shellTool, env }));
   if (u.claudeMd && u.claudeMd.hash !== conv.claudeMdHash && claudeMdFor(agent, extras)) notes.push(frenchNote('claudeMd', { text: claudeMdExcerpt(u.claudeMd) }));
   return notes;
 }

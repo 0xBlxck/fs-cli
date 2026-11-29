@@ -47,7 +47,7 @@ const PALETTE_KEY = process.platform === 'darwin' ? 'Cmd+Maj+P' : 'Ctrl+Maj+P'; 
 import { isOpenAiModel } from './src/native.js';
 import * as mem from './src/memory.js';
 import { summarizeChanges, fileDiff, undoFile, changeLine } from './src/changes.js';
-import { fetchChat, isBrokenHistory, isLockedChat } from './src/api.js';
+import { fetchChat, isBrokenHistory, isLockedChat, isForeignHistory } from './src/api.js';
 import { toolsCatalog, loadMcpConfig, saveMcpConfig } from './src/mcp.js';
 import { getMcp, activeServers } from './src/mcp-runtime.js';
 import * as ui from './src/ui.js';
@@ -58,6 +58,63 @@ const sub = process.argv[2];
 if (['claude', '--claude', 'gateway', '--gateway'].includes(sub)) {
   const L = await import('./src/gateway/launch.js');
   await (sub.includes('claude') ? L.runClaude : L.runGatewayCmd)(process.argv.slice(3));
+}
+// fs-cli statusline : une ligne « France Student · budget 96 % · conversations 2/50 » (ligne d'état de l'app Claude, src/claudeapp.js)
+if (sub === 'statusline') {
+  const { statusLine } = await import('./src/claudeapp.js');
+  process.stdout.write(await statusLine() + '\n');
+  process.exit(0);
+}
+// fs-cli app-export : tes conversations France Student en fichier d'export que l'app Claude importe (Réglages › import)
+//   [--derniers N] [--projet <nom>] [--sortie <fichier.zip>]
+if (sub === 'app-export') {
+  const args = process.argv.slice(3);
+  const opt = k => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
+  const api = await import('./src/api.js');
+  const X = await import('./src/fsexport.js');
+  const { HOME_DIR } = await import('./src/config.js');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const fs = await import('node:fs');
+  const listChats = async () => (await api.allChatsDeep()) || [];
+  let projectId = null;
+  const pname = opt('--projet');
+  if (pname) {
+    const p = (await api.listFsProjects().catch(() => [])).find(x => String(x.name).toLowerCase() === String(pname).toLowerCase());
+    if (!p) { process.stderr.write(`Projet France Student introuvable : ${pname}\n`); process.exit(1); }
+    projectId = p.id;
+  }
+  const day = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const out = opt('--sortie') || path.join(os.homedir(), 'Downloads', `france-student-conversations-${day}.zip`);
+  process.stderr.write('Lecture de tes conversations France Student…\n');
+  const r = await X.buildFsExport({ listChats, listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id) },
+    { projectId, limit: Number(opt('--derniers')) || 0, onProgress: (n, t) => { if (n === t || n % 10 === 0) process.stderr.write(`  ${n}/${t}\n`); } });
+  fs.mkdirSync(path.dirname(out), { recursive: true });
+  fs.writeFileSync(out, r.zip);
+  X.saveImports(HOME_DIR, r.sessions);
+  process.stdout.write(`${out}\n${r.conversations} conversation(s), ${r.projects} projet(s)${r.skipped.length ? `, ${r.skipped.length} laissée(s) de côté (vides ou illisibles)` : ''}`
+    + `${r.claudeSide ? `, ${r.claudeSide} déjà dans l'app (nées dans l'app ou fs-cli claude)` : ''}.\n`
+    + 'Dans l\'app Claude : Réglages › import des données claude.ai › choisis ce fichier.\n');
+  process.exit(0);
+}
+// fs-cli app-sync : tes conversations France Student dans la barre de gauche de l'app Claude (app fermée ; la passerelle le fait seule)
+// fs-cli app-install / app-refresh / app-uninstall : l'app Claude de bureau branchée sur France Student en une commande (Windows)
+if (['app-install', 'app-refresh', 'app-uninstall'].includes(sub)) {
+  const R = await import('./src/appinstall-run.js');
+  process.exit(await (sub === 'app-install' ? R.runAppInstall() : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall()));
+}
+if (sub === 'app-sync') {
+  const api = await import('./src/api.js');
+  const { syncOnce } = await import('./src/appsync.js');
+  const { appDirs } = await import('./src/claudeapp.js');
+  const { HOME_DIR } = await import('./src/config.js');
+  process.stderr.write('Synchronisation de tes conversations France Student avec l\'app Claude…\n');
+  const r = await syncOnce({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id) },
+    { thirdParty: appDirs().thirdParty, fsHome: HOME_DIR });
+  if (!r.ok) { process.stderr.write(`Rien n'a été fait : ${r.reason}.\n`); process.exit(1); }
+  process.stdout.write(`${r.added.length} conversation(s) ajoutée(s), ${r.updated.length} mise(s) à jour, ${r.retitled.length} titre(s) complété(s)${r.skipped.length ? `, ${r.skipped.length} illisible(s)` : ''}.\n`
+    + 'L\'app relit ses sessions à son démarrage : quitte-la complètement (icône près de l\'horloge › Quitter, la croix la laisse ouverte en arrière-plan) puis rouvre-la.\n');
+  process.exit(0);
 }
 // fs-cli update : FS-CLI + fs-cli claude + panneau des éditeurs, en une commande (« fs-cli -- update » reste une demande)
 if (['update', '--update', 'maj', '--maj'].includes(sub)) {
@@ -1408,9 +1465,12 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
       turnAbort = null;
       return;
     }
-    if (isBrokenHistory(e) && S.chatId && !S.recovering) {            // France Student ne peut plus relire cette conversation : on repart, avec la fin de l'ancienne
+    if ((isBrokenHistory(e) || isForeignHistory(e)) && S.chatId && !S.recovering) {   // France Student ne peut plus relire cette conversation : on repart, avec la fin de l'ancienne
       const old = S.chatId;
-      println(c.yellow('\n  ⚠ France Student ne peut plus relire cette conversation (un ancien élément, souvent un résultat de recherche web, y est devenu invalide) : elle est bloquée.'));
+      println(c.yellow(isForeignHistory(e)
+        // vu en vrai (Discord, 29/11) : conversation résumée (compactée) avec un modèle GPT puis continuée avec Claude → « Input tag 'compaction' … »
+        ? '\n  ⚠ Cette conversation a été résumée (compactée) avec un modèle d\'une autre famille : le modèle choisi ne peut plus la relire.'
+        : '\n  ⚠ France Student ne peut plus relire cette conversation (un ancien élément, souvent un résultat de recherche web, y est devenu invalide) : elle est bloquée.'));
       println(c.dim('    Ton message repart dans une nouvelle conversation, avec la fin de celle-ci comme contexte.'));
       let recap = '';
       try { recap = transcriptOf(await fetchChat(old)).slice(-10).map(m => `${m.role === 'user' ? 'Utilisateur' : 'Assistant'} : ${m.text.slice(0, 1500)}`).join('\n\n'); } catch {}

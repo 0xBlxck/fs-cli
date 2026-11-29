@@ -249,6 +249,33 @@ En PowerShell : `$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8787"; $env:ANTHROPIC
 
 ---
 
+## Utiliser l'app Claude de bureau avec France Student (expérimental, Windows)
+
+L'app Claude officielle (chat, Cowork, Code) peut passer par la passerelle de FS-CLI, avec son mode « fournisseur tiers » prévu par Anthropic.
+
+```powershell
+fs-cli app-install      # une fois : Windows demande l'accord administrateur, l'app se relance
+fs-cli app-uninstall    # retour à l'app officielle (les réglages d'avant sont remis)
+```
+
+Ce que tu obtiens :
+
+- les modèles Claude de ton compte dans le sélecteur de l'app ; GPT et Ministral avec `/fs-modele` dans une session ;
+- au-dessus de la zone de message : le modèle qui répond, ton budget de chat restant et tes conversations du jour ;
+- tes skills (`~/.claude/skills`) et tes serveurs MCP de Claude Code dans l'app, plus `/fs-usage`, `/fs-conversations`, `/fs-reprendre` ;
+- tes conversations France Student dans la barre de gauche, avec leurs projets (synchronisées chaque minute, affichées au prochain démarrage de l'app) ; une conversation reprise continue dans la même conversation du site ;
+- `Ctrl+Alt+R` : synchronise tout de suite et relance l'app.
+
+À savoir :
+
+1. **Windows seulement pour l'instant.** Le Mac arrive (il faudra installer un profil de configuration).
+2. **La passerelle doit tourner** : `app-install` la lance au démarrage de Windows, sans fenêtre (port 8787).
+3. **Le sélecteur de l'app n'accepte que des modèles Claude** (règle de l'app) : pour GPT, utilise `/fs-modele`.
+4. **L'app ne relit ses conversations qu'à son démarrage** : une conversation créée ailleurs apparaît à la prochaine ouverture (ou `Ctrl+Alt+R`).
+5. **Les commandes de l'app sont des skills** : tape `/fs-modele`, pas `/fs:modele`.
+
+---
+
 ## Utiliser France Student depuis un autre agent (Claude Code, VS Code, opencode, Cursor, Antigravity…)
 
 FS-CLI peut servir de **serveur MCP** : un autre agent (Claude Code, Claude Desktop, VS Code avec Copilot, opencode, Cursor, Windsurf, Codex, Gemini CLI, Antigravity…) peut alors interroger les modèles France Student ou leur confier une tâche de code. Les modèles FS y apparaissent comme des **outils** (pas comme le modèle principal de l'agent).

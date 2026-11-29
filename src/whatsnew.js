@@ -1,6 +1,13 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.57.0', items: [
+    'Erreur 400 « Input tag \'compaction\' » réglée : quand France Student a résumé une conversation avec GPT ou Haiku et que Claude Opus ou Sonnet ne peut plus la relire, FS-CLI repart tout seul dans une nouvelle conversation avec la fin de l’ancienne (terminal, panneau, MCP). Dans `fs claude`, la conversation continue avec le modèle qui sait la relire',
+    'Projets : toutes les conversations d’un projet sont listées (avant, seulement les 50 premières)',
+    '`fs claude` : un skill ou un serveur MCP qui correspond à ta demande est proposé au modèle (« fais un PowerPoint » → skill pptx, « un appartement sur leboncoin » → MCP leboncoin), une fois par conversation, sans alourdir les autres messages',
+    'Nouveau, expérimental (Windows) : `fs-cli app-install` branche l’app Claude de bureau sur France Student : modèles Claude, Cowork, tes skills et connecteurs, budget au-dessus de la zone de message, tes conversations France Student dans la barre de gauche, Ctrl+Alt+R pour rafraîchir. Retour : `fs-cli app-uninstall`',
+    'Dans l’app Claude : /fs-modele pour choisir GPT ou Ministral, /fs-usage, /fs-conversations et /fs-reprendre',
+  ] },
   { version: '3.56.15', items: [
     'Terminal : la liste de tâches épinglée garde toutes les étapes du plan (fusion des mises à jour comme dans le panneau, étapes reformulées sans doublon, étapes d’avant cochées) et l’objectif /goal s’affiche dans la barre du bas (🎯 objectif 3/20, ou en pause)',
   ] },

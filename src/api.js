@@ -25,6 +25,19 @@ export const isBrokenHistory = e => /Invalid\s+`?(?:encrypted_content|signature)
  *  (« This conversation was flagged by the AI provider and has been locked… ») : elle ne peut plus être utilisée. */
 export const isLockedChat = e => /flagged by the AI provider|has been locked|conversation (?:a été |est )?verrouill/i.test(String(e?.message || e || ''));
 
+/**
+ * Historique que le fournisseur du modèle choisi refuse de relire. Vu en vrai (29/11/2026) : conversation compactée avec GPT puis
+ * continuée avec Claude → « 400 BAD_REQUEST "Claude request failed: … messages.0.content.0: Input tag 'compaction' found using
+ * 'type' does not match any of the expected tags… » (code STREAM_FAILED, non réessayable). Rien dans GET /chats/{id} ne
+ * l'annonce : on ne le sait qu'à l'envoi. Le modèle d'origine de la conversation, lui, la relit sans problème.
+ */
+export const isForeignHistory = e => {
+  const m = String(e?.message || e || '');
+  return /Input tag '[\w-]+' found using 'type' does not match/i.test(m)
+    || /request failed:[\s\S]{0,200}invalid_request_error[\s\S]{0,80}\bmessages\.\d+\.content\.\d+/i.test(m);
+};
+
+
 /** corps d'une réponse 429 « Daily new chat limit… » → erreur claire (sans nouvel essai), sinon null */
 export function parseDailyLimit(body) {
   if (!/Daily new chat limit/i.test(body || '')) return null;
@@ -450,7 +463,7 @@ export async function detachChatFromProject(projectId, chatId) {
 export async function projectChats(projectId, { maxPages = 20 } = {}) {
   const out = [];
   for (let page = 0, before = ''; page < maxPages; page++) {
-    const r = await requestJson('GET', `/projects/${encodeURIComponent(projectId)}/chats?limit=50${before ? '&before=' + encodeURIComponent(before) : ''}`);
+    const r = await requestJson('GET', `/projects/${encodeURIComponent(projectId)}/chats?limit=50${before ? '&cursor_chat_id=' + encodeURIComponent(before) : ''}`);
     if (r.status !== 200) return page ? out : null;
     const chats = r.data?.chats || [];
     const fresh = chats.filter(c => !out.some(o => o.id === c.id)); out.push(...fresh);
@@ -598,6 +611,24 @@ export async function downloadApiFile(apiPath, dest) {
 
 /** Dernières conversations du compte */
 /** Toutes les conversations récentes : hors projet (/chats) ET la 1re page de chaque projet (/chats ne renvoie pas celles des projets). */
+/** TOUTES les conversations du compte : hors projet (toutes les pages, paramètre cursor_chat_id) + celles de chaque projet.
+ *  null si rien n'est lisible. */
+export async function allChatsDeep() {
+  const out = [], seen = new Set();
+  const add = arr => { for (const c of arr || []) if (c?.id && !seen.has(c.id)) { seen.add(c.id); out.push(c); } };
+  let ok = false;
+  for (let page = 0, cur = ''; page < 40; page++) {
+    const r = await requestJson('GET', `/chats?limit=50${cur ? '&cursor_chat_id=' + encodeURIComponent(cur) : ''}`);
+    if (r.status !== 200) break;
+    ok = true;
+    const chats = Array.isArray(r.data) ? r.data : r.data?.chats || [];
+    const n = out.length; add(chats);
+    if (!r.data?.hasMore || out.length === n) break;
+    cur = chats.at(-1)?.id || '';
+  }
+  for (const p of await listFsProjects().catch(() => [])) { const l = await projectChats(p.id).catch(() => null); if (Array.isArray(l)) { ok = true; add(l); } }
+  return ok ? out : null;
+}
 export async function allRecentChats() {
   const [free, projects] = await Promise.all([fetchChatsList(50).catch(() => null), listFsProjects().catch(() => [])]);
   const lists = await Promise.all(projects.map(p => projectChats(p.id, { maxPages: 1 }).catch(() => null)));

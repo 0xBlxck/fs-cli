@@ -13,7 +13,7 @@ import { fpAssistant } from './transcript.js';
 import { pushAnchor } from './store.js';
 import { planToolUses, planDocuments, LOCAL } from './toolmap.js';
 import { assertClean } from './outbound.js';
-import { isRefusal, nextRefusalStep, switchAgentId, switchNote, errorKind, httpErrorFor, MESSAGES, CLARIFY } from './recover.js';
+import { isRefusal, nextRefusalStep, switchAgentId, switchNote, modelKeptNote, errorKind, httpErrorFor, MESSAGES, CLARIFY } from './recover.js';
 
 /** Texte de secours : jamais de réponse vide (même texte que anthropic.js). */
 export const EMPTY_TEXT = '(France Student n\'a renvoyé aucune réponse. Renvoie ton message pour réessayer.)';
@@ -187,13 +187,49 @@ function restartSend(kind, ctx) {
 }
 
 /**
+ * Historique refusé par le fournisseur du modèle choisi (conversation compactée avec une autre famille de modèle, vu en vrai) :
+ * la conversation continue avec SON modèle, le dernier d'une autre famille à y avoir répondu. Une fois par tour.
+ * orphan : le message de l'utilisateur est déjà enregistré dans le chat (erreur après acceptation) → on ne le renvoie pas (I2),
+ * on demande au modèle d'y répondre. → send | null (aucun autre modèle trouvé dans le chat).
+ */
+async function foreignSend(conv, send, ctx, { orphan }) {
+  if (ctx.foreignTried || !conv.chatId || typeof ctx.models?.fromAgentId !== 'function') return null;
+  ctx.foreignTried = true;
+  let chat = null;
+  try { chat = await ctx.deps.fetchChat(conv.chatId); } catch {}
+  const current = ctx.agent?.provider || conv.provider || null;
+  let agent = null;
+  const seen = new Set([Number(send.agentId)]);
+  for (const m of messagesOf(chat).slice().reverse()) {
+    const id = Number(m?.agentId);
+    if (m?.role !== 'assistant' || !Number.isFinite(id) || seen.has(id)) continue;
+    seen.add(id);
+    const a = await ctx.models.fromAgentId(id).catch(() => null);
+    if (a && a.provider && a.provider !== current) { agent = a; break; }
+  }
+  if (!agent) return null;
+  conv.foreign = { chatId: conv.chatId, provider: current };            // ce fournisseur ne relit pas CE chat : gardé (agentFor)
+  conv.agentId = agent.agentId;
+  conv.provider = agent.provider;
+  conv.native = !!agent.native;
+  conv.refusal = { stage: 0, toolsSeen: false };
+  ctx.agent = agent;
+  ctx.prefix.push(modelKeptNote(agent.name));
+  ctx.log?.({ event: 'modèle', note: 'historique refusé : modèle de la conversation gardé', agentId: agent.agentId });
+  const tools = agent.native && send.clientTools ? { clientTools: send.clientTools } : {};
+  if (orphan || send.toolResults) { applyReconcile(conv, { state: 'idle' }); return { agentId: agent.agentId, chatId: conv.chatId, webSearch: !!send.webSearch, content: MESSAGES.continueOrphan, ...tools }; }
+  const { clientTools, ...rest } = send;
+  return { ...rest, agentId: agent.agentId, ...tools };
+}
+
+/**
  * Erreur AVANT acceptation (rien n'est enregistré chez FS pour CE POST) : nouvel envoi corrigé, ou erreur HTTP Anthropic.
  * → send | null | LOST. LOST : un POST précédent du même tour a été accepté (boucle interne, refus GPT) ; une erreur
  * réessayable ferait renvoyer par Claude Code la même requête, donc la demande de l'utilisateur une 2e fois (I2).
  */
 async function beforeAccept(conv, e, send, reply, ctx) {
   const kind = errorKind(e);
-  ctx.log?.({ event: 'fs_error', phase: 'avant', kind, status: e?.status ?? null, code: e?.code ?? null });
+  ctx.log?.({ event: 'fs_error', phase: 'avant', kind, status: e?.status ?? null, code: e?.code ?? null, message: one(e?.message, 300) });
   switch (kind) {
     case 'aborted': return null;
     case 'auth':
@@ -221,6 +257,11 @@ async function beforeAccept(conv, e, send, reply, ctx) {
       break;
     case 'gone': case 'locked': case 'broken': {
       const s = restartSend(kind, ctx);
+      if (s) return s;
+      break;
+    }
+    case 'foreign': {
+      const s = await foreignSend(conv, send, ctx, { orphan: false });
       if (s) return s;
       break;
     }
@@ -312,7 +353,7 @@ async function readBack(conv, h, st, ctx) {
  */
 async function afterAccept(conv, e, h, st, send, ctx) {
   const kind = errorKind(e);
-  ctx.log?.({ event: 'fs_error', phase: 'après', kind, status: e?.status ?? null, code: e?.code ?? null });
+  ctx.log?.({ event: 'fs_error', phase: 'après', kind, status: e?.status ?? null, code: e?.code ?? null, message: one(e?.message, 300) });
   if (kind === 'aborted') throw e;
   if (kind === 'policy') return { text: '', toolCalls: [], usage: null, documents: [], note: MESSAGES.contentPolicy };
   if (kind === 'disabled') { ctx.onDisabled?.(); return { text: '', toolCalls: [], usage: null, documents: [], note: MESSAGES.accountDisabled }; }
@@ -320,6 +361,10 @@ async function afterAccept(conv, e, h, st, send, ctx) {
   if (['gone', 'locked', 'broken'].includes(kind)) {
     const s = restartSend(kind, ctx);
     return s ? { restart: s } : lostResult(MESSAGES.chatGone);
+  }
+  if (kind === 'foreign') {                                              // même chat, modèle d'origine : jamais le même message (I2)
+    const s = await foreignSend(conv, send, ctx, { orphan: true });
+    return s ? { restart: s } : lostResult(MESSAGES.foreignLost);
   }
   return (await readBack(conv, h, st, ctx)).result || lostResult(MESSAGES.serverError);
 }
@@ -494,7 +539,8 @@ async function turn(conv, send, reply, ctx) {
 }
 
 /** Contexte de toolmap pour ce chat (le chatId peut avoir changé : nouveau chat, emprunt, chat bare). */
-const toolCtx = (conv, ctx) => ({ ...ctx.toolCtx, chatId: conv.chatId, readSet: conv.readSet });
+// artifacts : pages déjà ouvertes en artefact dans l'app Claude (chemin → identifiant), pour les mettre à jour au lieu d'en recréer
+const toolCtx = (conv, ctx) => ({ ...ctx.toolCtx, chatId: conv.chatId, readSet: conv.readSet, artifacts: (conv.artifacts ||= {}) });
 
 /**
  * Réponse que Claude Code n'a pas reçue en entier : on garde l'empreinte de la réponse d'AVANT (celle qui terminera son

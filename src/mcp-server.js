@@ -9,7 +9,7 @@ import util from 'node:util';
 import readline from 'node:readline';
 import { TOKEN, VERSION, cfg, saveCfgKeys, setToken, FILES, ROOT, HOME_DIR } from './config.js';
 import { FALLBACK_AGENTS } from './agents-table.js';               // modèles connus si /chats/agents ne répond pas (mêmes valeurs que cli.js)
-import { streamChat, fetchAgents, fetchAgentsFull, requestJson, lastMessageImages, fetchApiFile, setProjectOverride, fetchChatsList, listFsProjects, uploadFile, fetchChat, isBrokenHistory, isLockedChat, withDocumentContents } from './api.js';
+import { streamChat, fetchAgents, fetchAgentsFull, requestJson, lastMessageImages, fetchApiFile, setProjectOverride, fetchChatsList, listFsProjects, uploadFile, fetchChat, isBrokenHistory, isForeignHistory, isLockedChat, withDocumentContents } from './api.js';
 import { fetchUserUsage } from './account.js';
 import { sensitivePathReason } from './permissions.js';
 import { newSid, tag, lastReset, createdToday, DAILY_LIMIT } from './chats.js';
@@ -427,7 +427,7 @@ export function createMcpServer(deps = {}) {
     return true;
   }
   const CANCELLED = () => textResult('L\'utilisateur a fermé la fenêtre de choix de la conversation : rien n\'a été envoyé à France Student. Demande-lui avant de réessayer.', true);
-  const gone = e => /Chat not found|not found with id/i.test(String(e?.message || e)) || isBrokenHistory(e) || isLockedChat(e);   // supprimée, ou bloquée par France Student → une neuve
+  const gone = e => /Chat not found|not found with id/i.test(String(e?.message || e)) || isBrokenHistory(e) || isForeignHistory(e) || isLockedChat(e);   // supprimée, ou bloquée par France Student → une neuve
   const folders = new Map();                                           // dossier normalisé → état de session de l'agent
   const running = new Map();                                           // id de requête → AbortController
   let queue = Promise.resolve();                                       // fs_ask / fs_agent : un à la fois (réglages globaux, quotas)

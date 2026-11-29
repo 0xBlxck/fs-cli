@@ -1,0 +1,67 @@
+// Installation en un clic de France Student dans l'app Claude (src/appinstall.js) : plan, scripts, raccourcis.
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-install-'));
+process.env.FS_CLI_HOME = path.join(tmp, 'home');
+const A = await import('../src/appinstall.js');
+
+test('modèles Claude du compte → sélecteur de l\'app (un par famille par défaut) ; les autres familles n\'y vont pas', () => {
+  const m = A.claudeModelsFrom([
+    { id: -2001, name: 'Claude Opus 5.5', model: 'claude-opus-5-5' },
+    { id: -2003, name: 'Claude Sonnet 5.5', model: 'claude-sonnet-5-5' },
+    { id: -1007, name: 'GPT-6.2 Sol', model: 'gpt-6.2-sol' },
+    { id: -2009, name: 'Claude Opus 5', model: 'claude-opus-5', isActive: false },
+    { id: -2002, name: 'Claude Haiku 5.5', model: 'claude-haiku-5-5' },
+  ]);
+  assert.deepEqual(m.map(x => [x.name, x.labelOverride, x.anthropicFamilyTier, x.isFamilyDefault]), [
+    ['claude-opus-5-5', 'Claude Opus 5.5', 'opus', true], ['claude-sonnet-5-5', 'Claude Sonnet 5.5', 'sonnet', true], ['claude-haiku-5-5', 'Claude Haiku 5.5', 'haiku', true]]);
+  assert.equal(A.claudeModelsFrom(null).length, 3, 'liste illisible : les trois modèles connus');
+});
+
+test('plan : réglages complets de l\'app, programme de ligne d\'état sous Program Files, passerelle sans fenêtre', () => {
+  const home = path.join(tmp, 'fshome');
+  const p = A.planInstall({ fsHome: home, node: 'C:\\Program Files\\nodejs\\node.exe', cliJs: 'C:\\fs\\cli.js', token: 'jeton', version: '9.9.9',
+    claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' } });
+  assert.equal(p.url, 'http://127.0.0.1:8787');
+  assert.deepEqual(Object.keys(p.values).sort(), ['claudeAiImport', 'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceGatewayBaseUrl', 'inferenceModels',
+    'inferenceProvider', 'managedMcpServers', 'organizationAnnouncement', 'sessionStatusLine'].sort());
+  assert.equal(p.values.inferenceProvider, 'gateway');
+  assert.equal(p.values.inferenceGatewayApiKey, 'jeton');
+  assert.deepEqual(JSON.parse(p.values.sessionStatusLine), { command: 'C:\\Program Files\\FS-CLI\\statusline.cmd' });
+  assert.deepEqual(JSON.parse(p.values.claudeAiImport), { enabled: true });
+  assert.ok(Object.values(p.values).every(v => typeof v === 'string'), 'réglages Windows : du texte');
+  assert.deepEqual(p.files.map(f => path.basename(f.to)).sort(), ['statusline.cmd', 'statusline.mjs']);
+  assert.ok(p.files.every(f => fs.existsSync(f.from)), 'fichiers préparés avant l\'accord administrateur');
+  assert.deepEqual(p.gateway, { target: 'conhost.exe', args: ['--headless', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\fs\\cli.js', 'gateway', '--fs-port', '8787'] });
+  assert.deepEqual(p.refresh.args.slice(-1), ['app-refresh']);
+  assert.match(p.backupFile, /sauvegardes[\\/]reglages-app-avant-fs-cli\.reg$/);
+});
+
+test('script administrateur : sauvegarde des réglages d\'avant (une seule fois), valeurs passées sans risque de guillemets, résultat écrit', () => {
+  const s = A.elevatedInstallScript({ values: { a: "l'app \"x\"", b: '{"k":1}' }, backupFile: "C:\\u\\o'k.reg", files: [{ from: 'C:\\a', to: 'C:\\b' }], programDir: 'C:\\Program Files\\FS-CLI', resultFile: 'C:\\r.txt' });
+  assert.match(s, /if \(\(Test-Path \$key\) -and -not \(Test-Path \$backup\)\) \{ & reg\.exe export/);
+  assert.match(s, /\$backup = 'C:\\u\\o''k\.reg'/);
+  const enc = /FromBase64String\('([^']+)'\)\) \| ConvertFrom-Json\n  foreach \(\$p/.exec(s)[1];
+  assert.deepEqual(JSON.parse(Buffer.from(enc, 'base64').toString('utf8')), { a: "l'app \"x\"", b: '{"k":1}' });
+  assert.match(s, /-Type String/);
+  const u = A.elevatedUninstallScript({ backupFile: 'C:\\b.reg', programDir: 'C:\\Program Files\\FS-CLI', resultFile: 'C:\\r.txt' });
+  assert.match(u, /Remove-Item -Path \$key -Recurse -Force/);
+  assert.match(u, /reg\.exe import \$backup/, 'réglages d\'avant remis s\'il y en avait');
+});
+
+test('raccourcis : passerelle dans le dossier Démarrage, rafraîchissement dans le menu Démarrer avec Ctrl+Alt+R, sans fenêtre', () => {
+  const s = A.shortcutsScript({ startupDir: 'C:\\S', programsDir: 'C:\\P', workDir: 'C:\\Users\\x',
+    gateway: { target: 'conhost.exe', args: ['--headless', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\fs\\cli.js', 'gateway'] },
+    refresh: { target: 'conhost.exe', args: ['--headless', 'node.exe', 'cli.js', 'app-refresh'] } });
+  assert.match(s, /CreateShortcut\('C:\\S\\FS-CLI passerelle \(app Claude\)\.lnk'\)/);
+  assert.match(s, /\$s\.Arguments = '--headless "C:\\Program Files\\nodejs\\node\.exe" C:\\fs\\cli\.js gateway'/);
+  assert.match(s, /CreateShortcut\('C:\\P\\Rafraîchir Claude \(FS-CLI\)\.lnk'\)/);
+  assert.match(s, /\$s\.Hotkey = 'CTRL\+ALT\+R'/);
+  assert.match(s, /\$s\.WindowStyle = 7/);
+  const d = A.shortcutDirs({ APPDATA: 'C:\\Users\\x\\AppData\\Roaming' });
+  assert.equal(d.startupDir, path.join('C:\\Users\\x\\AppData\\Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'));
+});

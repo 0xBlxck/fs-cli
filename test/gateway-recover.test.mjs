@@ -148,6 +148,10 @@ test('errorKind : tableau du § 3.12, lu sur les champs (pas sur la classe)', ()
   assert.equal(k({ code: 'UPSTREAM_RATE_LIMIT', retryable: true }, { accepted: true }), 'retry_continue');
   assert.equal(k({ code: 'STREAM_FAILED', retryable: true }, { accepted: true }), 'retry_continue');
   assert.equal(k({ code: 'STREAM_FAILED', retryable: false }, { accepted: true }), 'stream_failed');
+  // vu en vrai (29/11/2026) : conversation compactée avec GPT, relue par Claude → jamais réessayable, le modèle d'origine la relit
+  assert.equal(k({ code: 'STREAM_FAILED', retryable: false, message: 'Erreur du serveur: 400 BAD_REQUEST "Claude request failed: {type=error, error={type=invalid_request_error, message=messages.0.content.0: Input tag \'compaction\' found using \'type\' does not match any of the expected tags: \'text\'}}"' }, { accepted: true }), 'foreign');
+  assert.equal(R.httpErrorFor('foreign').status, 400);
+  assert.match(R.httpErrorFor('foreign').message, /compactée/);
   assert.equal(k({ code: 'CONTENT_POLICY_VIOLATION' }, { accepted: true }), 'policy');
   assert.equal(R.errorKind(Object.assign(new Error('x'), { accountDisabled: true })), 'disabled');
   assert.equal(R.errorKind(Object.assign(new Error('annulé'), { name: 'AbortError' })), 'aborted');

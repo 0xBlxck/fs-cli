@@ -1,0 +1,150 @@
+// Installation en un clic (Windows) : l'app Claude de bureau branchée sur France Student par la passerelle de FS-CLI.
+//  1. réglages gérés de l'app (HKLM\SOFTWARE\Policies\Claude) + programme de ligne d'état dans Program Files : UN accord
+//     administrateur ; les réglages d'avant sont sauvegardés (fichier .reg) pour le retour arrière ;
+//  2. passerelle lancée à l'ouverture de session, sans fenêtre (raccourci du dossier Démarrage, conhost --headless) ;
+//  3. connecteurs locaux de Claude Code ajoutés à l'app ; skills et commandes France Student rangés (app fermée) ;
+//  4. raccourci « Rafraîchir Claude (FS-CLI) » (Ctrl+Alt+R) : synchronise et relance l'app tout de suite.
+// Retour arrière : fs-cli app-uninstall (réglages retirés, programme et raccourcis supprimés ; l'app redevient l'app officielle).
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { managedSettings, writeStatusProgram, statusProgramDir } from './claudeapp.js';
+
+export const POLICY_KEY = 'HKLM:\\SOFTWARE\\Policies\\Claude';
+export const APP_PORT = 8787;
+export const STARTUP_NAME = 'FS-CLI passerelle (app Claude).lnk';
+export const REFRESH_NAME = 'Rafraîchir Claude (FS-CLI).lnk';
+export const REFRESH_HOTKEY = 'CTRL+ALT+R';
+
+/** modèles Claude du compte France Student → liste « inferenceModels » de l'app (un par famille, avec son alias) */
+export function claudeModelsFrom(agents) {
+  const tier = m => (/opus/i.test(m) ? 'opus' : /sonnet/i.test(m) ? 'sonnet' : /haiku/i.test(m) ? 'haiku' : null);
+  const out = [], seen = new Set();
+  for (const a of agents || []) {
+    const model = String(a?.model || '');
+    if (!/^claude-/i.test(model) || a?.isActive === false) continue;
+    const t = tier(model);
+    out.push({ name: model, labelOverride: String(a.name || model), ...(t ? { anthropicFamilyTier: t, isFamilyDefault: !seen.has(t) } : {}) });
+    if (t) seen.add(t);
+  }
+  return out.length ? out : [
+    { name: 'claude-opus-5-5', labelOverride: 'Claude Opus 5.5', anthropicFamilyTier: 'opus', isFamilyDefault: true },
+    { name: 'claude-sonnet-5-5', labelOverride: 'Claude Sonnet 5.5', anthropicFamilyTier: 'sonnet', isFamilyDefault: true },
+    { name: 'claude-haiku-5-5', labelOverride: 'Claude Haiku 5.5', anthropicFamilyTier: 'haiku', isFamilyDefault: true },
+  ];
+}
+
+/** valeurs des réglages gérés (texte ; JSON pour les objets) */
+export function policyValues({ url, token, version, statusCommand, claudeModels }) {
+  return {
+    inferenceProvider: 'gateway',
+    inferenceGatewayBaseUrl: url,
+    inferenceGatewayApiKey: token,
+    inferenceGatewayAuthScheme: 'bearer',
+    ...managedSettings({ version, statusLauncher: statusCommand, claudeModels }),
+    claudeAiImport: JSON.stringify({ enabled: true }),
+  };
+}
+
+const ps = s => `'${String(s).replace(/'/g, "''")}'`;
+const b64 = obj => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64');
+
+/**
+ * Script PowerShell lancé avec les droits administrateur (une fenêtre d'accord Windows) : sauvegarde des réglages d'avant
+ * (une seule fois : la 1re sauvegarde est gardée), réglages écrits, programme de ligne d'état copié. Résultat dans resultFile.
+ */
+export function elevatedInstallScript({ values, backupFile, files, programDir, resultFile }) {
+  return `
+$ErrorActionPreference = 'Stop'
+try {
+  $key = ${ps(POLICY_KEY)}
+  $backup = ${ps(backupFile)}
+  if ((Test-Path $key) -and -not (Test-Path $backup)) { & reg.exe export 'HKLM\\SOFTWARE\\Policies\\Claude' $backup /y | Out-Null }
+  if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+  $values = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${ps(b64(values))})) | ConvertFrom-Json
+  foreach ($p in $values.PSObject.Properties) { Set-ItemProperty -Path $key -Name $p.Name -Value ([string]$p.Value) -Type String }
+  New-Item -ItemType Directory -Force -Path ${ps(programDir)} | Out-Null
+  $files = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${ps(b64(files))})) | ConvertFrom-Json
+  foreach ($f in $files) { Copy-Item -LiteralPath $f.from -Destination $f.to -Force }
+  'ok' | Out-File -LiteralPath ${ps(resultFile)} -Encoding utf8
+} catch { ('erreur : ' + $_.Exception.Message) | Out-File -LiteralPath ${ps(resultFile)} -Encoding utf8 }
+`;
+}
+
+/** retour arrière (droits administrateur) : réglages de l'app retirés (ceux d'avant remis s'il y en avait), programme supprimé */
+export function elevatedUninstallScript({ backupFile, programDir, resultFile }) {
+  return `
+$ErrorActionPreference = 'Stop'
+try {
+  $key = ${ps(POLICY_KEY)}
+  if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }
+  $backup = ${ps(backupFile)}
+  if (Test-Path $backup) { & reg.exe import $backup | Out-Null }
+  if (Test-Path ${ps(programDir)}) { Remove-Item -LiteralPath ${ps(programDir)} -Recurse -Force }
+  'ok' | Out-File -LiteralPath ${ps(resultFile)} -Encoding utf8
+} catch { ('erreur : ' + $_.Exception.Message) | Out-File -LiteralPath ${ps(resultFile)} -Encoding utf8 }
+`;
+}
+
+/** lance un script PowerShell avec les droits administrateur (fenêtre d'accord de Windows) et attend sa fin */
+export function elevatedRunner(script) {
+  const enc = Buffer.from(script, 'utf16le').toString('base64');
+  return `
+try {
+  $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${enc}'
+  "code=$($p.ExitCode)"
+} catch { "refusé : $($_.Exception.Message)" }
+`;
+}
+
+/** commande de la passerelle de l'app, sans fenêtre (conhost --headless : console sans affichage, Windows 10 2004+) */
+export function gatewayCommand({ node, cliJs, port = APP_PORT }) {
+  return { target: 'conhost.exe', args: ['--headless', node, cliJs, 'gateway', '--fs-port', String(port)] };
+}
+
+const quoteArg = a => (/[\s"]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a));
+
+/** script PowerShell : raccourcis (dossier Démarrage pour la passerelle, menu Démarrer pour le rafraîchissement + touche) */
+export function shortcutsScript({ startupDir, programsDir, gateway, refresh, workDir }) {
+  const one = (file, cmd, extra = '') => `
+$s = $sh.CreateShortcut(${ps(file)})
+$s.TargetPath = ${ps(cmd.target)}
+$s.Arguments = ${ps(cmd.args.map(quoteArg).join(' '))}
+$s.WorkingDirectory = ${ps(workDir)}
+$s.WindowStyle = 7
+${extra}
+$s.Save()`;
+  return `
+$ErrorActionPreference = 'Stop'
+$sh = New-Object -ComObject WScript.Shell
+${one(path.win32.join(startupDir, STARTUP_NAME), gateway, "$s.Description = 'Passerelle France Student pour l''app Claude (FS-CLI)'")}
+${one(path.win32.join(programsDir, REFRESH_NAME), refresh, `$s.Hotkey = ${ps(REFRESH_HOTKEY)}\n$s.Description = 'Synchronise tes conversations France Student et relance l''app Claude'`)}
+'ok'
+`;
+}
+
+/** dossiers Windows de l'utilisateur pour les raccourcis */
+export function shortcutDirs(env = process.env) {
+  const appData = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  const programs = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  return { startupDir: path.join(programs, 'Startup'), programsDir: programs };
+}
+
+/**
+ * Plan d'installation (rien n'est fait ici). → { values, files, programDir, statusCommand, gateway, refresh, backupFile, url }
+ */
+export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, port = APP_PORT, env = process.env }) {
+  const programDir = statusProgramDir({ env, platform: 'win32' });
+  const stage = path.join(fsHome, 'claude-app', 'programme');
+  const prog = writeStatusProgram({ dir: stage, target: programDir, node, platform: 'win32' });
+  const url = `http://127.0.0.1:${port}`;
+  const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels });
+  return {
+    url, values, programDir, statusCommand: prog.command,
+    files: prog.files.map(f => ({ from: f, to: path.win32.join(programDir, path.basename(f)) })),
+    backupFile: path.join(fsHome, 'claude-app', 'sauvegardes', 'reglages-app-avant-fs-cli.reg'),
+    gateway: gatewayCommand({ node, cliJs, port }),
+    refresh: { target: 'conhost.exe', args: ['--headless', node, cliJs, 'app-refresh'] },
+  };
+}

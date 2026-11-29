@@ -112,6 +112,17 @@ function schemaAnswer(body, kind, src) {
   return JSON.stringify(out);
 }
 
+// Titre de session de l'app Claude (« Wrap the title in <title> tags », parfois avec « <branch> ») : réponse en balises, d'après
+// la description donnée entre <description>…</description>. Avant : réponse vide, la session restait sans titre dans la barre.
+function taggedTitle(body) {
+  const last = lastUserText(body?.messages);
+  // la DERNIÈRE description : le prompt peut en citer d'autres en exemple avant
+  const src = [...last.matchAll(/<description>\n?((?:(?!<description>)[\s\S])*?)\n?<\/description>/g)].pop()?.[1] || '';
+  const title = localTitle(src) || 'Nouvelle session';
+  const branch = /<branch>/.test(last) ? `\n<branch>claude/${localSlug(src) || 'session'}</branch>` : '';
+  return `<title>${title}</title>${branch}`;
+}
+
 // Libellé du dernier outil d'une requête « Tools completed: … Label: » (entrée JSON coupée à 300 caractères par Claude Code).
 function toolLabel(text) {
   const blocks = String(text ?? '').split(/^Tool: /m).slice(1);
@@ -139,6 +150,7 @@ function webPage(text) {
 function textFor(cls, body, ctx, turns) {
   switch (cls.kind) {
     case 'title': case 'name': return schemaAnswer(body, cls.kind, sourceText(body, turns));
+    case 'session_title': return taggedTitle(body);
     case 'probe': return '.';
     case 'suggestion': case 'background_other': return '';
     case 'away_summary': {

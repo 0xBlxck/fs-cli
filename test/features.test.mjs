@@ -330,7 +330,18 @@ test('conversation bloquée par France Student (élément de l\'historique refus
   assert.equal(isBrokenHistory(new Error('Chat not found with id x')), false);
   assert.equal(isBrokenHistory(null), false);
   const cli = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli.js'), 'utf8');
-  assert.match(cli, /isBrokenHistory\(e\) && S\.chatId && !S\.recovering/, 'une seule reprise automatique (pas de boucle)');
+  assert.match(cli, /\(isBrokenHistory\(e\) \|\| isForeignHistory\(e\)\) && S\.chatId && !S\.recovering/, 'une seule reprise automatique (pas de boucle)');
+});
+
+test('conversation résumée (compactée) avec GPT puis continuée avec Claude (vu sur Discord, 29/11) : reconnue, nouvelle conversation avec la fin de l\'ancienne', async () => {
+  const { isForeignHistory, isBrokenHistory } = await import('../src/api.js');
+  const vu = 'Erreur du serveur: 400 BAD_REQUEST "Claude request failed: {type=error, error={type=invalid_request_error, message=messages.0.content.0: Input tag \'compaction\' found using \'type\' does not match any of the expected tags: \'bash_code_execution_tool_result\', \'text\'}, request_id=req_x}"';
+  assert.equal(isForeignHistory(new Error(vu)), true);
+  assert.equal(isBrokenHistory(new Error(vu)), false, 'cas distinct : la passerelle garde le modèle d\'origine, le terminal repart à neuf');
+  assert.equal(isForeignHistory(new Error('Erreur du serveur: 429 Too Many Requests')), false);
+  assert.equal(isForeignHistory(null), false);
+  const mcp = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'mcp-server.js'), 'utf8');
+  assert.match(mcp, /isBrokenHistory\(e\) \|\| isForeignHistory\(e\)/, 'serveur MCP : une neuve aussi');
 });
 
 test('contexte de l\'éditeur retiré du message (repère « Revenir ici », message remis dans la saisie)', async () => {

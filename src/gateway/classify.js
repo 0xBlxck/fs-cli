@@ -106,6 +106,8 @@ export function classify(body, headers) {
   // vérificateur d'un crochet « prompt » (dont /goal : « Condition: … ») : il FAUT une vraie réponse {"ok": …}, sinon
   // /goal ne s'arrête jamais ou s'arrête au hasard (avant : réponse vide, /goal cassé dans fs claude)
   if (HOOK_CHECK.test(sys)) return k('hook_check');
+  // titre de session de l'app Claude (réponse attendue entre balises <title>, pas en JSON)
+  if (!tools.length && /You write short session titles\./.test(sys) && /<title>/.test(last)) return k('session_title');
   if (INTERNAL_SYSTEMS.test(sys)) return k('background_other');
   if (/tasked with summarizing conversations/i.test(sys)) return k('compact');
   // Requêtes « latérales » sans outils (Ij de Claude Code) : un texte d'utilisateur ne doit pas les imiter.

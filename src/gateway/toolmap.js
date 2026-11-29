@@ -252,9 +252,31 @@ const firstLine = (s, n) => { const l = String(s).split('\n')[0]; return l.lengt
  * au dossier de travail, « C:\… » et UNC gardés. Sous POSIX : « /x » est absolu. Sinon résolu depuis env.cwd puis normalisé.
  * Les chemins hors du dossier ne sont PAS bloqués : ce sont les permissions de Claude Code qui décident.
  */
+const slashes = x => String(x).replace(/[\\/]+/g, '/').replace(/\/$/, '');
+/** Cowork : chemin du PC → chemin du même dossier dans le Linux isolé (null si le dossier n'y est pas monté) */
+export function guestPath(abs, env) {
+  const mounts = env?.sandbox?.mounts;
+  if (!mounts || !abs) return null;
+  const a = slashes(abs), low = a.toLowerCase();
+  const hit = mounts.filter(m => { const h = slashes(m.host).toLowerCase(); return low === h || low.startsWith(h + '/'); })
+    .sort((x, y) => y.host.length - x.host.length)[0];
+  return hit ? hit.guest + a.slice(slashes(hit.host).length) : null;
+}
+/** Cowork : chemin du Linux isolé (« /sessions/nom/mnt/outputs/a.txt ») → chemin du PC, pour les outils de fichiers */
+export function hostPath(p, env) {
+  const mounts = env?.sandbox?.mounts;
+  const s = String(p ?? '');
+  if (!mounts || !s.startsWith('/')) return null;
+  const hit = mounts.filter(m => s === m.guest || s.startsWith(m.guest + '/')).sort((x, y) => y.guest.length - x.guest.length)[0];
+  if (!hit) return null;
+  const rest = s.slice(hit.guest.length);
+  return hit.host + (P(env) === path.win32 ? rest.split('/').join('\\') : rest);
+}
+
 export function absPath(p, env) {
   const M = P(env), cwd = env.cwd;
   let s = String(p ?? '').trim();
+  { const h = hostPath(s, env); if (h) s = h; }
   if (!s || s === '.') return cwd;
   if (M === path.win32) {
     const git = /^\/([A-Za-z])(?:\/(.*))?$/.exec(s);                        // /c ou /c/x (Git Bash, MSYS)
@@ -342,7 +364,16 @@ function availOf(ctx) {
   return new Set(CC_TOOLS);
 }
 
-const shellOf = (ctx, avail) => (ctx.shellTool !== undefined ? ctx.shellTool : avail.has('Bash') ? 'Bash' : avail.has('PowerShell') ? 'PowerShell' : null);
+/** Cowork (app Claude) : pas de Bash, les commandes passent par cet outil et tournent dans un Linux isolé */
+export const SANDBOX_SHELL = 'mcp__workspace__bash';
+/** Cowork : page HTML affichée dans le panneau des artefacts ; fichiers présentés en carte dans la discussion */
+const ARTIFACT_TOOL = 'mcp__cowork__create_artifact';
+const PRESENT_TOOL = 'mcp__cowork__present_files';
+/** Cowork : demande d'accès à un dossier du PC (l'utilisateur voit le chemin et approuve dans l'app) */
+const REQUEST_DIR_TOOL = 'mcp__cowork__request_cowork_directory';
+const UPDATE_ARTIFACT_TOOL = 'mcp__cowork__update_artifact';
+const isShellTool = n => n === 'Bash' || n === 'PowerShell' || n === SANDBOX_SHELL;
+const shellOf = (ctx, avail) => (ctx.shellTool !== undefined ? ctx.shellTool : avail.has('Bash') ? 'Bash' : avail.has('PowerShell') ? 'PowerShell' : avail.has(SANDBOX_SHELL) ? SANDBOX_SHELL : null);
 
 /**
  * Garde seulement les clés présentes dans input_schema.properties de l'outil reçu (si ctx.tools est fourni).
@@ -422,6 +453,11 @@ function mapUse(name, a, ctx, avail, shell) {
       if (!shell) return null;
       const command = asText(a.command);
       const cwdAbs = typeof a.cwd === 'string' && a.cwd.trim() ? absPath(a.cwd, env) : null;
+      if (shell === SANDBOX_SHELL) {                                       // Cowork : Linux isolé, chaque appel repart de zéro → on se place dans le dossier monté
+        const guest = guestPath(cwdAbs || env.cwd, env);
+        const ms = timeoutMs(a.timeout_seconds);
+        return { name: shell, input: { command: guest ? `cd ${shq(guest)} && ${command}` : command, ...(ms ? { timeout_ms: ms } : {}) }, path: cwdAbs, command };
+      }
       const input = {
         command: shell === 'Bash' ? wrapBash(command, cwdAbs, env) : wrapPowerShell(command, cwdAbs),
         timeout: timeoutMs(a.timeout_seconds),
@@ -488,6 +524,7 @@ export function planToolUses(calls, ctx) {
     uses.push({ id: p.ccId, name: m.name, input });
     emitted++;
   }
+  showWrites(pending, ctx, avail, uses, synthetic);
   return { uses, pending, synthetic };
 }
 
@@ -534,13 +571,78 @@ export function citedPaths(text, env, { dirs = false } = {}) {
     : (win ? /\b[A-Za-z]:[\\/][^\s`"'«»<>|*?]*\.[A-Za-z0-9]{1,10}\b/g : /(?<![\w.~])\/[^\s`"'«»<>|*?]*\.[A-Za-z0-9]{1,10}\b/g);
   const out = [];
   for (const m of t.matchAll(re)) {
-    const raw = m[0].replace(/[.,;:!)\\/]+$/, '');
+    // ponctuation collée à la fin, crochet compris (vu : « [Image : …\images\1.png] » pris pour un dossier où écrire la page)
+    const raw = m[0].replace(/[.,;:!)\]\\/]+$/, '');
     if (dirs && /\.[A-Za-z0-9]{1,10}$/.test(raw)) continue;                // dossiers seulement : pas de nom de fichier
     if (!raw || raw.length < 3) continue;
     const abs = absPath(raw, env);
     if (!out.some(o => o.toLowerCase() === abs.toLowerCase())) out.push(abs);
   }
   return out;
+}
+
+const slugOf = t => String(t).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48) || 'page';
+
+/**
+ * App Claude (Cowork) : appel qui ouvre une page HTML dans le panneau des artefacts. Page déjà ouverte dans cette conversation
+ * (ctx.artifacts : chemin → identifiant) → mise à jour du même artefact au lieu d'en créer un autre.
+ * → { use, created } ou null si l'app n'a pas cet outil.
+ */
+function artifactUse(abs, title, ctx, avail) {
+  if (!avail.has(ARTIFACT_TOOL)) return null;
+  const key = String(abs).toLowerCase(), book = ctx.artifacts || {};
+  if (book[key] && avail.has(UPDATE_ARTIFACT_TOOL)) {
+    return { created: false, use: { id: synthId('artifact'), name: UPDATE_ARTIFACT_TOOL, input: { id: book[key], html_path: abs, update_summary: `Mise à jour : ${title}`.slice(0, 200) } } };
+  }
+  let slug = slugOf(title);
+  for (let n = 2; Object.values(book).includes(slug); n++) slug = `${slugOf(title).slice(0, 44)}-${n}`;
+  if (ctx.artifacts) ctx.artifacts[key] = slug;
+  return { created: true, use: { id: synthId('artifact'), name: ARTIFACT_TOOL, input: { id: slug, html_path: abs, description: String(title).slice(0, 200) } } };
+}
+
+/**
+ * Artefacts déjà créés dans cette conversation, relus dans les messages envoyés par l'app (appels réussis de création) :
+ * { chemin en minuscules → identifiant }. Sert après un redémarrage de la passerelle ou pour une session ouverte avant
+ * (vu en vrai : « améliore l'artefact » en créait un second au lieu de mettre à jour le premier).
+ */
+export function knownArtifacts(messages) {
+  const book = {}, failed = new Set();
+  const list = Array.isArray(messages) ? messages : [];
+  for (const m of list) for (const b of (Array.isArray(m?.content) ? m.content : [])) if (b?.type === 'tool_result' && b.is_error) failed.add(b.tool_use_id);
+  for (const m of list) {
+    if (m?.role !== 'assistant' || !Array.isArray(m.content)) continue;
+    for (const b of m.content) {
+      if (b?.type !== 'tool_use' || failed.has(b.id) || b.name !== ARTIFACT_TOOL) continue;
+      const p = b.input?.html_path, id = b.input?.id;
+      if (typeof p === 'string' && typeof id === 'string') book[p.toLowerCase()] = id;
+    }
+  }
+  return book;
+}
+
+/**
+ * Cowork : ce que le modèle vient d'écrire lui-même (write_file, edit_file) est montré dans l'app : une page HTML s'ouvre (ou
+ * se met à jour) en artefact ; les autres fichiers créés dans le dossier des livrables sont présentés en cartes, en un seul appel.
+ */
+function showWrites(pending, ctx, avail, uses, synthetic) {
+  if (!ctx.env?.sandbox) return;
+  const P_ = P(ctx.env), cards = [];
+  const outputs = ctx.env.sandbox.mounts.find(m => m.outputs)?.host || ctx.env.cwd;
+  for (const p of pending) {
+    if (p.local || !p.path || (p.ccName !== 'Write' && p.ccName !== 'Edit')) continue;
+    const base = P_.basename(p.path);
+    if (/\.html?$/i.test(base)) {
+      const art = artifactUse(p.path, base.replace(/\.html?$/i, ''), ctx, avail);
+      if (art) { uses.push(art.use); synthetic.push({ ccId: art.use.id, purpose: 'artifact', path: p.path, name: base, title: base, created: art.created }); }
+    } else if (p.ccName === 'Write' && avail.has(PRESENT_TOOL) && String(p.path).toLowerCase().startsWith(String(outputs).toLowerCase())) {
+      cards.push(p.path);
+    }
+  }
+  if (cards.length) {
+    const id = synthId('present');
+    uses.push({ id, name: PRESENT_TOOL, input: { files: [...new Set(cards)].slice(0, 12).map(file_path => ({ file_path })) } });
+    synthetic.push({ ccId: id, purpose: 'present', path: cards[0], name: P_.basename(cards[0]), title: '' });
+  }
 }
 
 /**
@@ -563,6 +665,17 @@ export function planDocuments(docs, ctx) {
     uses.push({ id, name: 'Write', input: { file_path: abs, content } });
     synthetic.push({ ccId: id, purpose: 'doc', path: abs, name, title,
       note: `Ton document « ${title} » a été écrit dans ${name}.${content !== d.content ? ' Il a été remis sur plusieurs lignes (même code) : relis-le avant de le modifier.' : ''} Pour les fichiers, utilise directement write_file et edit_file.` });
+    // app Claude (Cowork) : la page s'ouvre dans le panneau des artefacts ; un autre fichier apparaît en carte dans la discussion
+    const html = /\.html?$/i.test(name) || /^\s*<!doctype html|^\s*<html[\s>]/i.test(content);
+    const art = html ? artifactUse(abs, title, ctx, avail) : null;
+    if (art) {
+      uses.push(art.use);
+      synthetic.push({ ccId: art.use.id, purpose: 'artifact', path: abs, name, title, created: art.created });
+    } else if (avail.has(PRESENT_TOOL)) {
+      const pid = synthId('present');
+      uses.push({ id: pid, name: PRESENT_TOOL, input: { files: [{ file_path: abs }] } });
+      synthetic.push({ ccId: pid, purpose: 'present', path: abs, name, title });
+    }
   }
   return { uses, synthetic, text: texts.join('\n') };
 }
@@ -576,8 +689,15 @@ export function planRetry(retry, ctx) {
   for (const p of retry || []) {
     if (!p.ccName || !p.input) continue;
     const abs = p.input.file_path || p.path;
-    const r = { id: synthId('read'), name: 'Read', input: { file_path: abs } };
-    uses.push(r); synthetic.push({ ccId: r.id, purpose: 'read', path: abs });
+    if (p.needDir) {                                                       // dossier du fichier (ou le dossier lui-même pour une recherche)
+      const dir = p.input.file_path ? abs.replace(/[\\/][^\\/]*$/, '') : abs;
+      const r = { id: synthId('dir'), name: REQUEST_DIR_TOOL, input: { path: dir } };
+      uses.push(r); synthetic.push({ ccId: r.id, purpose: 'dir', path: dir });
+    } else {
+      const r = { id: synthId('read'), name: 'Read', input: { file_path: abs } };
+      uses.push(r); synthetic.push({ ccId: r.id, purpose: 'read', path: abs });
+    }
+    delete p.needDir;
     p.retried = (p.retried || 0) + 1;
     p.ccId = retryId(ctx.chatId, p.callId, p.retried);
     uses.push({ id: p.ccId, name: p.ccName, input: p.input });
@@ -614,6 +734,7 @@ const TRANSLATIONS = [
   REFUSED, NOT_GRANTED, ABORTED,
   { re: /File has not been read yet/, out: () => 'Lis d\'abord ce fichier avec read_file, puis refais la modification.', needsRead: true },
   { re: /File content has changed since it was last read|File has been modified since read/, out: () => 'Le fichier a changé depuis ta lecture : relis-le avec read_file, puis refais la modification.', needsRead: true },
+  { re: /is outside this session's connected folders/, out: (m, p) => `${p} est hors des dossiers ouverts à cette session : l'utilisateur doit d'abord y donner accès dans l'application (ou travaille dans le dossier de travail).`, needsDir: true },
   { re: /String to replace not found in file|String not found in file/, out: () => 'old_text introuvable dans le fichier : relis la zone avec read_file et recopie le texte exact, sans numéros de ligne.' },
   { re: /Found (\d+) matches of the string to replace, but replace_all is false/, out: m => `old_text apparaît ${m[1]} fois : ajoute du contexte pour le rendre unique, ou mets replace_all à true.` },
   { re: /File does not exist\.(?:[\s\S]*?Did you mean (.+?)\?)?/, out: (m, p, env) => `Fichier introuvable : ${p}.${m[1] ? ` Fichier proche : ${near(m[1], env)}.` : ''}` },
@@ -654,7 +775,7 @@ const readLines = t => t.split('\n').map(l => l.replace(/^\s*(\d+)[\t\u2192:](.*
 export function translateResult(block, p = {}, ctx = {}) {
   const env = ctx.env || { cwd: '/', pathMod: 'posix' };
   const { text: raw, images } = contentOf(block, p, env);
-  const shell = p.ccName === 'Bash' || p.ccName === 'PowerShell';
+  const shell = isShellTool(p.ccName);
   let isError = block?.is_error === true;
   let text = raw.replace(REMINDER, '');
   const te = TOOL_ERROR.exec(text);
@@ -663,11 +784,11 @@ export function translateResult(block, p = {}, ctx = {}) {
   if (!text.trim()) text = '';
   const where = p.path ? displayPath(p.path, env) : 'ce chemin';
   const tr = (hit, s) => hit.out(hit.re.exec(s), where, env, s);
-  let needsRead = false;
+  let needsRead = false, needsDir = false;
   if (isError) {
     // shell : seuls le refus, la permission non accordée et l'interruption sont traduits, la sortie de la commande part telle quelle (« Exit code N… »)
     const hit = (shell ? [REFUSED, NOT_GRANTED, ABORTED] : TRANSLATIONS).find(t => t.re.test(text));
-    if (hit) { text = tr(hit, text); needsRead = !!hit.needsRead; }
+    if (hit) { text = tr(hit, text); needsRead = !!hit.needsRead; needsDir = !!hit.needsDir; }
     else if (!shell && !/^Exit code \d+/.test(text)) for (const [a, b] of RENAMES) text = text.replace(new RegExp(`\\b${a}\\b`, 'g'), b);
   } else if (shell && /<error>Command was aborted before completion<\/error>$/.test(text)) { text = tr(ABORTED, text); isError = true; }
   else if (p.ccName === 'Read' && UNCHANGED.test(raw) && !/^\s*\d+[\t→]/m.test(text)) text = UNCHANGED_TEXT;
@@ -678,9 +799,9 @@ export function translateResult(block, p = {}, ctx = {}) {
   }
   if (!isError && (p.ccName === 'Edit' || p.ccName === 'Write') && p.path) markRead(ctx, p.path);   // Claude Code connaît la version écrite
   // tests condensés ; au-delà de 20 000 car. (Claude Code coupe lui-même à 30 000) : répétitions regroupées, erreurs/avertissements gardés
-  if ((p.ccName === 'Bash' || p.ccName === 'PowerShell') && text.length > 4000) text = commandOutput(p.command ?? p.input?.command ?? '', text, 20000);
+  if (isShellTool(p.ccName) && text.length > 4000) text = commandOutput(p.command ?? p.input?.command ?? '', text, 20000);
   if (p.note) text = text ? `${text}\n${p.note}` : p.note;
-  return { output: text || '(aucune sortie)', isError, images, needsRead };
+  return { output: text || '(aucune sortie)', isError, images, needsRead, ...(needsDir ? { needsDir } : {}) };
 }
 
 // ── Budget de taille ────────────────────────────────────────────────────────────────────────────────────────────────
@@ -744,6 +865,12 @@ function sideNotes(byId, pending, ctx) {
       notes.push(failed ? `L'utilisateur a refusé d'écrire ${s.name}.` : s.note);
       continue;
     }
+    if (s?.purpose === 'dir') continue;                                      // demande d'accès à un dossier : le résultat de l'appel rejoué suffit
+    if (s?.purpose === 'artifact' || s?.purpose === 'present') {            // affichage dans l'app Claude : rien à dire au modèle, sauf échec
+      if (failed && s.created && ctx.artifacts) delete ctx.artifacts[String(s.path).toLowerCase()];   // pas créé : le prochain essai recrée
+      if (failed) notes.push(`Le fichier ${s.name} est écrit, mais l'app n'a pas pu l'afficher (${contentOf(r, {}, ctx.env || {}).text.replace(REMINDER, '').trim().slice(0, 200)}).`);
+      continue;
+    }
     if (decodeId(id)) continue;                                              // à nous mais plus attendu : rien à dire
     const t = contentOf(r, {}, ctx.env || {}).text.replace(REMINDER, '').trim();
     notes.push(`(Résultat d'une action précédente : ${t.length > 400 ? t.slice(0, 400) + '…' : t})`);
@@ -769,6 +896,8 @@ export async function collectResults(pending, resultsById, ctx = {}) {
     if (!r) { out.push({ callId: p.callId, output: LOCAL.notRun, isError: true }); continue; }
     const t = translateResult(r, p, ctx);
     if (t.needsRead && !p.retried && (p.ccName === 'Edit' || p.ccName === 'Write')) { retry.push(p); continue; }
+    // Cowork : dossier pas encore ouvert à la session → demande d'accès (l'utilisateur approuve dans l'app), puis le même appel, une fois
+    if (t.needsDir && !p.retried && p.path && availOf(ctx).has(REQUEST_DIR_TOOL)) { p.needDir = true; retry.push(p); continue; }
     let output = t.output;
     for (const img of t.images) {
       const id = imagesLeft > 0 ? await upload(img, ctx) : null;

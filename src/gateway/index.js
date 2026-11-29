@@ -11,7 +11,7 @@ import { extractEnv } from './context.js';
 import { canonicalize, computeDelta, requestKey, fpAssistant, findLastIndex } from './transcript.js';
 import { openStore, pushAnchor, pushReply, atomicWrite } from './store.js';
 import { buildSend, afterSend, mergeUserTurns } from './outbound.js';
-import { collectResults, planRetry, translateResult, mcpNamed, mcpBrief } from './toolmap.js';
+import { collectResults, planRetry, translateResult, mcpNamed, mcpBrief, SANDBOX_SHELL, knownArtifacts } from './toolmap.js';
 import { Reply, wholeReply, sendError, sendJson, estimateTokens } from './anthropic.js';
 import { handleHttp, listen } from './server.js';
 import { createModels } from './models.js';
@@ -23,6 +23,8 @@ import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDe
 import { synthId } from './ids.js';
 import { textCleaner } from '../native.js';
 import { hookVerdict } from '../goal.js';
+import { readImports } from '../fsexport.js';
+import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
 
 const MAX_IMAGES = 4;
 const LOCAL_KINDS_WITH_CONV = new Set(['compact', 'away_summary']);
@@ -57,11 +59,36 @@ export function createGateway(deps, opts = {}) {
   // --fs-conversation : la 1re session principale de ce processus continue une conversation France Student existante
   const attach = o.attachChat?.id ? { id: String(o.attachChat.id), used: false } : null;
   const listed = new Map();                                   // session → dernière liste de /fs:conversations (numéros de /fs:reprendre)
+  let lastAgentId = null;
+  // sessions de l'app Claude importées depuis un export de FS-CLI → leur chat France Student (fichier relu au plus toutes les 5 s)
+  const importsHome = o.importsHome || (o.storeDir ? path.dirname(o.storeDir) : HOME_DIR);
+  let importsCache = { at: 0, map: {} };
+  const importedChat = sid => {
+    if (!sid) return null;
+    if (Date.now() - importsCache.at > 5000) importsCache = { at: Date.now(), map: readImports(importsHome) };
+    const hit = importsCache.map[String(sid).toLowerCase()];
+    return hit?.chatId && isChatId(hit.chatId) ? hit : null;
+  };                                      // modèle du dernier tour principal (ligne d'état de l'app Claude)
 
   const quota = () => {
     try { return typeof deps.quota === 'function' ? deps.quota() : quotaState(deps); }
     catch { return { created: 0, limitHit: false, remaining: 50, resetText: '' }; }
   };
+
+  /** /fs:usage : budget de chat restant (la limite du site) et nouvelles conversations du jour, sans appel au modèle */
+  async function usageText() {
+    const q = quota();
+    let b = null;
+    try { b = typeof deps.budget === 'function' ? await deps.budget() : null; } catch { b = null; }
+    const pct = n => (n > 0 && n < 1 ? `${n.toFixed(1).replace('.', ',')} %` : `${Math.round(n)} %`);
+    const reset = b?.resetAt ? new Date(b.resetAt) : null;
+    const when = reset && !isNaN(reset) ? ` · remise à zéro ${reset.toLocaleString('fr-FR', { weekday: 'long', hour: '2-digit', minute: '2-digit' })}` : '';
+    const lines = ['**Usage France Student**', ''];
+    lines.push(b ? `- Budget de chat restant : **${pct(b.left)}**${when}` : '- Budget de chat : illisible pour le moment (réessaie dans un instant)');
+    lines.push(`- Nouvelles conversations aujourd'hui : **${q.created} / ${q.created + q.remaining}**${q.limitHit ? ' (limite atteinte)' : ''}${q.resetText ? ` · remise à zéro à ${q.resetText}` : ''}`);
+    line({ event: 'commande', name: 'usage', budget: b ? Math.round(b.left) : null });
+    return lines.join('\n');
+  }
 
   // ── Requêtes locales (arrière-plan, § 3.11) : 0 appel France Student ──
 
@@ -108,7 +135,7 @@ export function createGateway(deps, opts = {}) {
       const byId = Object.fromEntries(last.results.map(r => [r.id, r]));
       const ready = new Set((conv.fs.pending || []).filter(p => p.local || (p.ccId && byId[p.ccId])).map(p => p.callId));
       for (const r of conv.fs.partial || []) ready.add(r.callId);
-      const env = extractEnv(body.system, o.cwd || process.cwd());
+      const env = extractEnv(body.system, o.cwd || process.cwd(), body.messages);
       const c = await collectResults(conv.fs.pending, byId, { env, readSet: conv.readSet, uploadFile: deps.uploadFile, partial: conv.fs.partial, synthetic: conv.fs.synthetic });
       // Edit/Write sur un fichier non lu : pas de micro-tour possible ici, FS reçoit l'explication et refera l'action
       const retried = c.retry.map(p => ({ callId: p.callId, output: translateResult(byId[p.ccId], p, { env, readSet: conv.readSet }).output, isError: true }));
@@ -194,6 +221,7 @@ export function createGateway(deps, opts = {}) {
       const snap = conv && reply.done && out.cache !== false ? reply.snapshot(delta.key) : null;
       if (snap?.phase === 'done') { pushReply(conv, delta.key, snap); store.save(conv); }   // I5 : un réessai sera rejoué (jamais un échec)
     }
+    if (cls.kind === 'main' && entry.conv?.agentId != null) lastAgentId = entry.conv.agentId;   // modèle qui vient de répondre (ligne d'état)
     return { outcome: out.outcome, chatId: entry.conv?.chatId || out.chatId || null };
   }
 
@@ -204,7 +232,12 @@ export function createGateway(deps, opts = {}) {
     let a = agent;
     if (conv) {
       if (conv.ccModel === cls.model && conv.agentId !== agent.agentId) a = (await models.fromAgentId(conv.agentId)) || agent;
-      else if (conv.ccModel !== cls.model) {
+      else if (conv.ccModel !== cls.model && conv.foreign && conv.foreign.chatId === conv.chatId && conv.foreign.provider === agent.provider) {
+        // ce chat a été compacté avec une autre famille de modèle : le fournisseur du modèle demandé ne le relit pas (vu en vrai),
+        // la conversation garde donc son modèle tant qu'elle reste dans ce chat
+        conv.ccModel = cls.model;
+        a = (await models.fromAgentId(conv.agentId)) || agent;
+      } else if (conv.ccModel !== cls.model) {
         if (conv.provider !== agent.provider) conv.refusal = { stage: 0, toolsSeen: false };
         conv.agentId = agent.agentId;
         conv.provider = agent.provider;
@@ -263,6 +296,8 @@ export function createGateway(deps, opts = {}) {
 
   /** Réponse locale terminée (micro-tour, document écrit…) : état mémorisé AVANT l'émission (I4). */
   function localTurn(conv, reply, text, uses = []) {
+    // commandes France Student dans l'app Claude (Cowork) : ce sont des skills, « /fs-usage » et non « /fs:usage » (vu : « Skill inconnu : fs:usage »)
+    if (text && conv._skillCommands) text = text.split('/fs:').join('/fs-');
     if (text) reply.text(text);
     conv.undelivered = null;
     conv.lastText = reply.emittedText;
@@ -343,6 +378,16 @@ export function createGateway(deps, opts = {}) {
     const st = conv.pick;
     conv.pick = null;
     const answer = pickAnswer(picked);
+    if (st.stage === 'model') {
+      if (picked.is_error || !answer) return localTurn(conv, reply, 'Modèle inchangé (choix annulé).');
+      const hit = (st.shown || []).find(x => x.label === answer);
+      if (hit?.nav) {
+        const pages = Math.max(1, Math.ceil(st.items.length / PICK_PAGE)), next = (st.page + 1) % pages;
+        return askPage(conv, reply, { ...st, page: next }, `Page ${next + 1}/${pages}`);
+      }
+      if (hit?.value?.agentId != null) return setModel(conv, reply, await models.fromAgentId(hit.value.agentId));
+      return modelCommand(conv, answer, reply, avail);                          // « Other » : un numéro ou un mot du nom
+    }
     if (picked.is_error || !answer) return localTurn(conv, reply, 'Aucune conversation reprise (choix annulé). /fs:conversations pour revoir la liste.');
     const opt = (st.shown || []).find(x => x.label === answer);
     if (opt?.nav) {
@@ -359,8 +404,54 @@ export function createGateway(deps, opts = {}) {
   }
 
   /** /fs:conversations [mot] : projets puis conversations (menu à flèches) ; /fs:reprendre <n° | mot | id> : la session continue dans ce chat FS. */
+  /** le modèle France Student de la session devient `a` ; gardé tant que le modèle choisi dans le client ne change pas (agentFor) */
+  function setModel(conv, reply, a) {
+    if (!a) return localTurn(conv, reply, 'Ce modèle n\'est plus dans la liste de France Student. /fs:modele pour la revoir.');
+    if (conv.foreign && conv.foreign.chatId === conv.chatId && conv.foreign.provider === a.provider) {
+      return localTurn(conv, reply, `Cette conversation a été compactée avec un modèle d'une autre famille : France Student ne peut pas la faire lire à ${a.name}, elle garde donc son modèle. Pour utiliser ${a.name}, ouvre une nouvelle session.`);
+    }
+    if (conv.provider !== a.provider) conv.refusal = { stage: 0, toolsSeen: false };
+    conv.agentId = a.agentId;
+    conv.provider = a.provider;
+    conv.native = !!a.native;
+    lastAgentId = a.agentId;
+    line({ event: 'commande', name: 'modele', agentId: a.agentId });
+    refreshStatus();
+    return localTurn(conv, reply, `Modèle de cette session : **${a.name}**. C'est lui qui répond à tes prochains messages${a.native ? '' : ' (en texte seul : ce modèle ne peut pas agir sur tes fichiers)'}.\n\n`
+      + 'Le sélecteur de modèle du client ne connaît pas ce choix : il continue d\'afficher son propre modèle. Si tu y changes de modèle, c\'est ce nouveau choix qui s\'applique.');
+  }
+
+  /** /fs:modele [numéro | mot du nom] : tous les modèles du compte France Student (Claude, GPT, Ministral…), menu à flèches si possible */
+  async function modelCommand(conv, arg, reply, avail = new Set()) {
+    let list = [];
+    try { list = (await models.list()).filter(a => a && a.name && Number.isFinite(a.agentId)); } catch {}
+    if (!list.length) return localTurn(conv, reply, 'Impossible de lire la liste des modèles France Student pour le moment (réessaie dans un instant).');
+    const family = a => (a.provider === 'anthropic' ? 'Claude' : a.provider === 'openai' ? 'GPT' : a.provider === 'google' ? 'Gemini' : a.provider === 'mistral' ? 'Mistral' : a.provider || 'autre');
+    const about = a => `${family(a)} · ${a.native ? 'peut agir sur tes fichiers' : 'texte seul'} · contexte ${Math.round(a.contextWindow / 1000)}k`;
+    const numbered = list.map((a, i) => `${String(i + 1).padStart(3)}. ${a.name} · ${about(a)}${a.agentId === conv.agentId ? '  ← actuel' : ''}`).join('\n');
+    const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const word = norm(arg);
+    let shown = list;
+    if (word) {
+      const byNumber = /^\d+$/.test(word) ? list[Number(word) - 1] : null;
+      const hits = byNumber ? [byNumber] : list.filter(a => norm(a.name).includes(word) || norm(a.model).includes(word));
+      const exact = hits.find(a => norm(a.name) === word || norm(a.model) === word);
+      if (exact || hits.length === 1) return setModel(conv, reply, exact || hits[0]);
+      if (!hits.length) return localTurn(conv, reply, `Aucun modèle France Student ne correspond à « ${String(arg).trim()} ».\n\n${numbered}\n\nChoisis : /fs:modele <numéro ou nom>`);
+      shown = hits;
+    }
+    const current = list.find(a => a.agentId === conv.agentId);
+    const text = `Modèle de cette session : **${current?.name || 'inconnu'}**\n\nModèles de ton compte France Student :\n\n${numbered}\n\nChoisis avec les flèches, ou plus tard : /fs:modele <numéro ou nom>`;
+    line({ event: 'commande', name: 'modeles', n: list.length });
+    if (!avail.has('AskUserQuestion')) return localTurn(conv, reply, text);
+    const items = shown.map(a => ({ label: String(a.name).replace(/["“”]/g, '\'').slice(0, 40), description: about(a), value: { agentId: a.agentId } }));
+    return askPage(conv, reply, { stage: 'model', page: 0, items, question: 'Quel modèle pour cette session ? (« Other » : un numéro ou un mot du nom)', header: 'Modèle' }, text);
+  }
+
   async function runFsCommand(conv, cmd, reply, avail = new Set()) {
     const key = conv.key || conv.id;
+    if (cmd.name === 'usage') return localTurn(conv, reply, await usageText());
+    if (cmd.name === 'modele') return modelCommand(conv, cmd.arg, reply, avail);
     if (cmd.name === 'conversations') {
       // sans mot ni --fs-projet : tes conversations récentes tout de suite (comme le panneau), « 📁 Par projet… » en tête du menu
       const byProject = !cmd.arg && !o.listProject && avail.has('AskUserQuestion') && typeof deps.listProjects === 'function';
@@ -386,10 +477,10 @@ export function createGateway(deps, opts = {}) {
   }
 
   async function processRequest(found, delta, reply, body, cls, turns, entry) {
-    const env = extractEnv(body.system, o.cwd || process.cwd());
+    const env = extractEnv(body.system, o.cwd || process.cwd(), body.messages);
     const tools = Array.isArray(body.tools) ? body.tools : [];
     const avail = new Set(tools.map(t => t?.name).filter(Boolean));
-    const shellTool = avail.has('Bash') ? 'Bash' : avail.has('PowerShell') ? 'PowerShell' : null;
+    const shellTool = avail.has('Bash') ? 'Bash' : avail.has('PowerShell') ? 'PowerShell' : avail.has(SANDBOX_SHELL) ? SANDBOX_SHELL : null;
     const q = quota();
     const prefix = [];
 
@@ -429,6 +520,7 @@ export function createGateway(deps, opts = {}) {
     const ia = findLastIndex(turns, t => t.role === 'assistant');
     const u = mergeUserTurns(delta.userTurns);
     // /fs:conversations, /fs:reprendre (plugin de session de fs-cli claude) : répondues ici, aucun appel au modèle
+    conv._skillCommands = !!env.sandbox;
     const picked = conv.pick && u.results.find(r => r.id === conv.pick.ccId);
     if (picked) { await answerPick(conv, picked, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }   // réponse au menu de /fs:conversations
     const cmd = cls.kind === 'main' && !u.results.length ? fsCommand(u.text) : null;
@@ -455,6 +547,18 @@ export function createGateway(deps, opts = {}) {
       if (mode === 'note' && conv.chatId) extras.rewind = 'note';
       else { resetChat(conv); fresh = true; extras.recap = recapOf(turns.slice(0, ia + 1)); }
       line({ event: 'retour', mode: extras.rewind ? 'note' : 'chat' });
+    } else if (kind === 'unknown' && cls.kind === 'main' && !conv.chatId && importedChat(cls.sessionId)) {
+      // session importée dans l'app Claude depuis un export de FS-CLI : elle continue dans SA conversation France Student,
+      // qui a déjà tout l'historique (seul le nouveau message part, avec la note « suite de cette conversation »)
+      const imp = importedChat(cls.sessionId);
+      const owner = store.list().find(c => c.id !== conv.id && c.chatId === imp.chatId);
+      if (owner) { resetChat(owner); owner.borrowedBy = conv.id; store.save(owner); }   // jamais deux conversations sur un même chat FS
+      conv.chatId = imp.chatId;
+      conv.fs = { state: 'uncertain', pending: [], lastEventId: null, inflightKey: null };
+      conv.attachNext = true;
+      fresh = false;
+      extras.borrowed = true; extras.attached = true;
+      line({ event: 'reprise', chatId: imp.chatId, via: 'import' });
     } else if (kind === 'unknown' || (kind === 'post_compact' && !conv.chatId) || (!conv.chatId && conv.borrowedBy)) {
       // conversation inconnue, ou dont le chat a été prêté (limite du jour) : nouveau chat amorcé par un récapitulatif
       resetChat(conv);
@@ -483,7 +587,8 @@ export function createGateway(deps, opts = {}) {
 
     // chat existant dans un état incertain (redémarrage, coupure, erreur) : on vérifie avant d'envoyer (I6)
     const byId = Object.fromEntries(u.results.map(r => [r.id, r]));
-    const tctx = { env, readSet: conv.readSet, uploadFile: deps.uploadFile, partial: conv.fs.partial, synthetic: conv.fs.synthetic };
+    Object.assign((conv.artifacts ||= {}), knownArtifacts(body.messages));        // artefacts déjà créés, relus dans la conversation de l'app
+    const tctx = { env, tools, readSet: conv.readSet, uploadFile: deps.uploadFile, partial: conv.fs.partial, synthetic: conv.fs.synthetic, artifacts: (conv.artifacts ||= {}) };
     const staleNotes = [];
     if (!fresh && ['uncertain', 'orphan_user', 'inflight'].includes(conv.fs.state)) {
       const rec = await reconcile(conv, deps);
@@ -528,6 +633,7 @@ export function createGateway(deps, opts = {}) {
     }
     // serveur MCP nommé par l'utilisateur (« avec le mcp leboncoin ») : ses outils et la commande fs-mcp, une fois par conversation
     for (const s of mcpNamed(u.text, tools).filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
+    aiguillage(conv, u.text, body, tools, env);
     extras.images = await uploadImages(u.images);
 
     const send = buildSend(conv, delta, agent, env, extras);
@@ -552,8 +658,54 @@ export function createGateway(deps, opts = {}) {
     return finishTurn(conv, result, env, u, shellTool);
   }
 
+  /**
+   * Aiguillage (src/gateway/relevance.js) : skills et connecteur MCP qui correspondent à la demande, joints une fois par
+   * conversation, rien sinon. Désactivable : FS_CLI_AIGUILLAGE=0.
+   */
+  function aiguillage(conv, text, body, tools, env) {
+    if (o.aiguillage === false || process.env.FS_CLI_AIGUILLAGE === '0' || !String(text || '').trim()) return;
+    try {
+      const skills = skillsFromSystem(body.system).map(s => ({ ...s, title: s.short, text: `${s.short.replace(/[-_]/g, ' ')} ${s.description}` }));
+      for (const s of bestMatches(text, skills, { max: 2 })) {
+        if ((conv.skillsBriefed || []).includes(s.short)) continue;
+        const where = skillFile(s.short, env);
+        if (!where) continue;
+        conv.notes = [...(conv.notes || []), skillNote(s, where)];
+        conv.skillsBriefed = [...(conv.skillsBriefed || []), s.short];
+        line({ event: 'aiguillage', skill: s.short, score: Math.round(s.score * 10) / 10 });
+      }
+      const named = mcpNamed(text, tools);
+      for (const s of bestMatches(text, mcpDocs(tools), { max: 1, min: 5 })) {
+        if (named.includes(s.server) || (conv.mcpBriefed || []).includes(s.server)) continue;
+        conv.notes = [...(conv.notes || []), mcpHint(s.server, usefulTools(text, s.tools, 10), s.tools.length)];
+        conv.mcpBriefed = [...(conv.mcpBriefed || []), s.server];
+        line({ event: 'aiguillage', mcp: s.server, score: Math.round(s.score * 10) / 10 });
+      }
+    } catch (e) { line({ event: 'aiguillage', erreur: String(e?.message || e).slice(0, 160) }); }
+  }
+
+  /**
+   * Résumé (compactage) côté France Student dès qu'un message a coûté plus de compactAt jetons (0 = jamais, le défaut) :
+   * FS renvoie tout l'historique au modèle à CHAQUE message, c'est là que part le budget. Sous le verrou de la conversation,
+   * sans l'attendre : la requête suivante passe après (pas de 409 sur un chat en cours de compactage).
+   */
+  // désactivé par défaut (0) : le résumé de France Student laisse un bloc « compaction » que Claude Opus et Sonnet refusent ensuite
+  // (erreur 400 vue sur Discord le 29/11) ; à n'activer qu'en connaissance de cause (FS_CLI_COMPACT_AT=100000).
+  const compactAt = Number(o.compactAt ?? process.env.FS_CLI_COMPACT_AT ?? 0);
+  function maybeCompact(conv) {
+    if (!(compactAt > 0) || !conv?.chatId || !(conv.fsPromptTokens > compactAt) || typeof deps.compactChat !== 'function') return;
+    store.lock(conv.key, async () => {
+      if (conv.fs?.state !== 'idle' || !(conv.fsPromptTokens > compactAt)) return;
+      const before = conv.fsPromptTokens;
+      const status = (await deps.compactChat(conv.chatId).catch(() => null))?.status ?? null;
+      conv.fsPromptTokens = 0;
+      store.save(conv);
+      line({ event: 'compact_fs', chatId: conv.chatId, status, avant: before, seuil: compactAt });
+    }).catch(() => {});
+  }
+
   function finishTurn(conv, result, env, u, shellTool) {
-    if (result.accepted) { conv.attachNext = false; afterSend(conv, env, { claudeMd: u.claudeMd, shellTool }); store.save(conv); }
+    if (result.accepted) { conv.attachNext = false; afterSend(conv, env, { claudeMd: u.claudeMd, shellTool }); store.save(conv); maybeCompact(conv); }
     return { outcome: result.outcome, chatId: conv.chatId, cache: result.accepted && result.outcome !== 'annulé' };
   }
 
@@ -579,6 +731,18 @@ export function createGateway(deps, opts = {}) {
     if (cls.kind !== 'main' && cls.kind !== 'subagent') return local(res, body, cls);
     const out = await engine(res, body, cls);
     line({ event: 'request', kind: cls.kind, chatId: out?.chatId || null, ms: Date.now() - t0, outcome: out?.outcome || '' });
+    refreshStatus();
+  }
+
+  /** Ligne d'état de l'app Claude (budget, conversations du jour) : fichier remis à jour en arrière-plan après chaque tour
+   *  (au plus une lecture du budget par minute), lu par le programme installé pour l'app. Jamais bloquant, jamais d'erreur. */
+  // ligne d'état aussi tenue à jour sans message (l'app l'affiche dès l'ouverture d'une session) : toutes les 2 min
+  if (o.statusFile) { const t = setInterval(() => refreshStatus(), 120_000); t.unref?.(); setTimeout(() => refreshStatus(), 2000).unref?.(); }
+  function refreshStatus() {
+    if (!o.statusFile || typeof deps.budget !== 'function') return;
+    Promise.all([import('../claudeapp.js'), lastAgentId == null ? null : models.fromAgentId(lastAgentId).catch(() => null)])
+      .then(([m, a]) => m.statusLine({ cacheFile: o.statusFile, budget: deps.budget, created: typeof deps.createdToday === 'function' ? () => deps.createdToday() : null, model: a?.name ?? null }))
+      .catch(() => {});
   }
 
   const handlers = {

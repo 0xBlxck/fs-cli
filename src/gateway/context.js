@@ -13,27 +13,69 @@ const line = (s, re) => (s.match(re)?.[1] ?? '').trim();
 // « Additional working directories: » : liste indentée (« - X ») ou, selon les variantes, valeurs séparées par des virgules.
 function extraDirsOf(sys) {
   const lines = sys.split(/\r?\n/);
-  const i = lines.findIndex(l => /^\s*-?\s*Additional working directories:/.test(l));
-  if (i < 0) return [];
-  const inline = lines[i].replace(/^[^:]*:/, '').trim();
-  if (inline) return inline.split(/,\s*/).map(s => s.trim()).filter(Boolean);
-  const indent = lines[i].match(/^\s*/)[0].length;
   const out = [];
-  for (const l of lines.slice(i + 1)) {
-    const m = l.match(/^(\s*)-\s+(.+?)\s*$/);
-    if (!m || m[1].length <= indent) break;
-    out.push(m[2]);
-  }
-  return out;
+  // bloc d'origine, puis chaque « # Environment update … Additional working directories added: » (dossier ouvert en cours de
+  // session dans l'app Claude : vu en vrai, la passerelle l'ignorait)
+  lines.forEach((line0, i) => {
+    if (!/^\s*-?\s*Additional working directories(?: added)?:/.test(line0)) return;
+    const inline = line0.replace(/^[^:]*:/, '').trim();
+    if (inline) { out.push(...inline.split(/,\s*/).map(s => s.trim()).filter(Boolean)); return; }
+    const indent = line0.match(/^\s*/)[0].length;
+    for (const l of lines.slice(i + 1)) {
+      const m = l.match(/^(\s*)-\s+(.+?)\s*$/);
+      if (!m || m[1].length <= indent) break;
+      out.push(m[2]);
+    }
+  });
+  return [...new Set(out)];
 }
 
 /**
  * Environnement de la session, lu dans le prompt système. Champ absent → valeur par défaut (cwd → fallbackCwd).
  * @returns {import('./types.js').Env}
  */
-export function extractEnv(system, fallbackCwd = process.cwd()) {
-  const sys = systemText(system);
-  const cwd = line(sys, /^\s*-?\s*Primary working directory:\s*(.+)$/m) || fallbackCwd;
+/**
+ * Texte d'environnement : le prompt système PLUS les messages role:"system" de la conversation. Depuis Claude Code 2.1.3xx
+ * (et dans l'app Claude), le bloc « # Environment » (dossier de travail, plateforme, shell) n'est plus dans `system` mais dans
+ * un message role:"system" (vu en vrai le 29/11/2026 : le dossier de travail retombait sur celui de la passerelle).
+ */
+export function envSource(system, messages = null) {
+  const extra = (Array.isArray(messages) ? messages : []).filter(m => m?.role === 'system')
+    .map(m => (typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.map(b => b?.text || '').join('\n') : ''))).join('\n');
+  return extra ? `${systemText(system)}\n${extra}` : systemText(system);
+}
+
+/**
+ * Cowork (app Claude) : les commandes tournent dans un Linux isolé où les dossiers de la session sont montés ailleurs
+ * (« ## Shell access » : « - C:\…\outputs → /sessions/nom/mnt/outputs/ (your outputs directory) »).
+ * → { mounts:[{ host, guest, readOnly, outputs }] } ou null.
+ */
+export function sandboxOf(sys) {
+  if (!/isolated Linux environment/.test(sys) || !/## Shell access/.test(sys)) return null;
+  const mounts = [];
+  for (const m of sys.matchAll(/^- (.+?) → (\/\S+?)\/?(?:\s+\(([^)]*)\))?\s*$/gm)) {
+    mounts.push({ host: m[1].trim().replace(/[\\/]+$/, ''), guest: m[2].replace(/\/+$/, ''), readOnly: /read-only/.test(m[3] || ''), outputs: /outputs directory/.test(m[3] || '') });
+  }
+  return mounts.length ? { mounts } : null;
+}
+
+export function extractEnv(system, fallbackCwd = process.cwd(), messages = null) {
+  const sys = envSource(system, messages);
+  const sandbox = sandboxOf(sys);
+  // Cowork : le dossier « principal » est un dossier privé de l'app où rien ne peut être écrit ; le vrai dossier de travail
+  // est le dossier des livrables (outputs)
+  const outputs = sandbox?.mounts.find(m => m.outputs && !m.readOnly)?.host || null;
+  // dossier ouvert en cours de session : il est monté à côté des autres, sous son nom (« …\Downloads » → « <mnt>/Downloads »)
+  if (sandbox && outputs) {
+    const root = sandbox.mounts.find(m => m.outputs).guest.replace(/\/[^/]+$/, '');
+    const norm = p => String(p).replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+    for (const d of extraDirsOf(sys)) {
+      if (sandbox.mounts.some(m => norm(m.host) === norm(d))) continue;
+      const name = String(d).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+      if (name) sandbox.mounts.push({ host: String(d).replace(/[\\/]+$/, ''), guest: `${root}/${name}`, readOnly: false, outputs: false, inferred: true });
+    }
+  }
+  const cwd = outputs || line(sys, /^\s*-?\s*Primary working directory:\s*(.+)$/m) || fallbackCwd;
   const plat = line(sys, /^\s*-?\s*Platform:\s*(win32|darwin|linux)\b/m)
     || (['win32', 'darwin'].includes(process.platform) ? process.platform : 'linux');
   const git = sys.match(/Is a git repository:\s*(true|false)/);
@@ -46,6 +88,7 @@ export function extractEnv(system, fallbackCwd = process.cwd()) {
     branch: sys.match(/gitStatus:[\s\S]*?Current branch:\s*(\S+)/)?.[1] || null,
     extraDirs: extraDirsOf(sys),
     pathMod: plat === 'win32' ? 'win32' : 'posix',
+    ...(sandbox ? { sandbox } : {}),
   };
 }
 
@@ -241,7 +284,16 @@ const samePath = (a, b, win) => {
   return n(a) === n(b);
 };
 
-function shellLine(env, shellTool) {
+export function shellLine(env, shellTool) {
+  if (env.sandbox && shellTool) {                                       // Cowork : commandes dans un Linux isolé, dossiers montés ailleurs
+    const win = env.platform === 'win32';
+    const here = env.sandbox.mounts.find(m => samePath(m.host, env.cwd, win));
+    const others = env.sandbox.mounts.filter(m => m !== here).map(m => `${m.host} = ${m.guest}${m.readOnly ? ' (lecture seule)' : ''}`);
+    return 'Les commandes de run_command s\'exécutent dans un Linux isolé (bash, syntaxe POSIX), pas directement sur ce PC : '
+      + `le dossier de travail y est ${here ? here.guest : 'monté sous /sessions'}, et chaque commande repart de ce dossier.`
+      + (others.length ? ` Autres dossiers vus depuis les commandes : ${others.join(' ; ')}.` : '')
+      + ' Pour lire ou écrire un fichier, préfère read_file, write_file et edit_file avec le chemin du PC.';
+  }
   if (shellTool === 'PowerShell') return 'Les commandes de run_command s\'exécutent dans PowerShell.';
   if (shellTool === 'Bash') {
     return env.platform === 'win32'

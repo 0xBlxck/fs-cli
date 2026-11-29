@@ -2,7 +2,8 @@
 // et lecture des erreurs de France Student (spécification § 3.12). Fonctions pures ou presque : fsturn.js décide quoi faire.
 import fs from 'node:fs';
 import { looksLikeToolRefusal, CLARIFY, NO_CLARIFY_MODELS } from '../native.js';
-import { isBrokenHistory, isLockedChat } from '../api.js';
+import { isBrokenHistory, isLockedChat, isForeignHistory } from '../api.js';
+export { isForeignHistory };
 import { createdToday, lastReset, localTime, DAILY_LIMIT } from '../chats.js';
 import { cfg, FILES } from '../config.js';
 
@@ -26,7 +27,13 @@ export const MESSAGES = Object.freeze({
   continueCut: 'Continue : ta réponse précédente a été coupée par une coupure réseau.',
   lost: '\n\n[FS-CLI] Connexion à France Student perdue. Renvoie ton message pour reprendre.',
   serverError: '\n\n[FS-CLI] Réponse interrompue par une erreur de France Student. Renvoie ton message pour réessayer.',
+  continueOrphan: 'Continue : réponds à mon message précédent, resté sans réponse à cause d\'une erreur technique.',
+  foreignLost: '\n\n[FS-CLI] France Student ne peut pas faire lire cette conversation au modèle choisi : elle a été compactée (résumée) avec un modèle d\'une autre famille. Renvoyer le message ne changera rien : continue-la avec son modèle d\'origine, ou ouvre une nouvelle conversation.',
 });
+
+
+/** « (… compactée avec GPT-6.2 Sol … continue avec lui) » : la conversation garde son modèle d'origine */
+export const modelKeptNote = name => `(France Student ne peut pas faire lire cette conversation au modèle choisi : elle a été compactée avec ${name}. Elle continue donc avec ${name}, quel que soit le modèle affiché.)`;
 
 /** « (GPT a refusé d'utiliser les outils : la demande est passée à Claude Sonnet 5.5.) » */
 export const switchNote = name => `(GPT a refusé d'utiliser les outils : la demande est passée à ${name || 'Claude Sonnet 5.5'}.)`;
@@ -180,6 +187,7 @@ export function errorKind(e) {
   if (e.chatFlagged || isLockedChat(e)) return 'locked';
   if (GONE_CODES.has(code) || (status === 404 && /chat not found/i.test(msg))) return 'gone';
   if (isBrokenHistory(e)) return 'broken';
+  if (isForeignHistory(e)) return 'foreign';
   if (status === 409 || (status === 400 && /\b(?:missing|unknown):|pending/i.test(msg))) return 'reconcile';
   if (REATTACH_CODES.has(code)) return 'reattach';
   if (/^UPSTREAM_/.test(code) || code === 'STREAM_FAILED') return e.retryable ? 'retry_continue' : 'stream_failed';
@@ -199,6 +207,7 @@ export function httpErrorFor(kind, quota = null, e = null) {
     case 'busy': return { status: 529, type: 'overloaded_error', message: MESSAGES.busy, headers: { 'retry-after': '5' } };
     // pare-feu : message déjà complet (cause + ligne à retirer), jamais coupé à 300 car. (vu : le conseil disparaissait, « ce pass… »)
     case 'firewall': return { status: 400, type: 'invalid_request_error', message: one(e?.message || 'le pare-feu de France Student a refusé la demande', 700), headers: {} };
+    case 'foreign': return { status: 400, type: 'invalid_request_error', message: MESSAGES.foreignLost.trim(), headers: {} };
     case 'other': return { status: 400, type: 'invalid_request_error', message: `France Student a refusé la demande : ${one(e?.message || 'erreur inconnue', 300)}`, headers: {} };
     default: return null;
   }

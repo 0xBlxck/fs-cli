@@ -126,3 +126,16 @@ test('réponse { data } ou { agents } acceptée ; resolveMain retombe sur l\'age
   assert.deepEqual(await models.resolveMain('modele-inconnu', -2001).then(r => [r.agent.agentId, r.unknown]), [-2001, true]);
   assert.deepEqual(await models.resolveMain('claude-haiku-5-5', -2001).then(r => [r.agent.agentId, r.unknown]), [-2002, false]);
 });
+
+test('alias locaux de l\'utilisateur (claude-app/model-aliases.json) : un nom de son choix vers un modèle de son compte ; rien par défaut', async () => {
+  const fs = await import('node:fs');
+  const dir = tmpHome();
+  const aliasesFile = path.join(dir, 'model-aliases.json');
+  const fake = fakeFs({});
+  const m = createModels(fake.deps, { file: path.join(dir, 'agents.json'), aliasesFile });
+  assert.equal((await m.resolve('claude-fs-astra')), null, 'sans fichier : nom inconnu');
+  fs.writeFileSync(aliasesFile, JSON.stringify({ 'Claude-FS-Astra': -1004, cassé: 'x' }));
+  const m2 = createModels(fake.deps, { file: path.join(dir, 'agents.json'), aliasesFile });
+  assert.equal((await m2.resolve('claude-fs-astra')).agentId, -1004, 'casse ignorée');
+  assert.equal((await m2.resolve('claude-opus-5-5')).agentId, -2001, 'les vrais noms marchent toujours');
+});

@@ -503,6 +503,8 @@ export async function realDeps() {
     /** /fs:conversations : projets du site (1er menu) */
     listProjects: () => api.listFsProjects(),
     createdToday: () => chats.createdToday(),
+    /** /fs:usage : budget de chat du compte ({ left: 0-100, resetAt }) ou null */
+    budget: async () => (await import('../account.js')).chatBudget(6000),
     fsExists: p => { try { return fs.existsSync(p); } catch { return false; } },
     fsStat: p => { try { return fs.statSync(p); } catch { return null; } },
     now: () => Date.now(),
@@ -710,13 +712,20 @@ export async function runGatewayCmd(argv, io = {}) {
   if (o.project && !(await h.project(o.project))) h.err(`Projet France Student « ${o.project} » inaccessible : les conversations sont rangées comme d'habitude.\n`);
 
   const file = await h.openLog(logFile(), { debugDir: o.debug ? path.join(GW_DIR(), 'debug') : null });
+  // activité de la passerelle (requêtes du modèle en cours ou récentes) : le rafraîchissement de l'app Claude attend qu'elle soit au repos
+  const activity = (await import('../apprefresh.js')).activityTracker();
   const log = {                                                        // journal + une ligne sur stdout par requête principale
-    line(obj) { file.line(obj); const s = requestLine(obj); if (s) h.out(s + '\n'); },
-    debug: (...a) => file.debug?.(...a),
+    line(obj) {
+      if (obj?.event === 'request' && (obj.kind === 'main' || obj.kind === 'subagent')) activity.end();
+      file.line(obj); const s = requestLine(obj); if (s) h.out(s + '\n');
+    },
+    debug: (...a) => { if (/^requete-(?:main|subagent)$/.test(String(a[0] || ''))) activity.start(); return file.debug?.(...a); },
     close: () => file.close?.(),
   };
   const deps = await h.deps();
-  const s = await startOrFail(h, { host: '127.0.0.1', port, token, deps, opts: o, log },
+  // app Claude : la ligne d'état (budget) est tenue à jour dans un fichier que lit le programme installé pour l'app
+  const statusFile = await (await import('../claudeapp.js')).statusFile().catch(() => null);
+  const s = await startOrFail(h, { host: '127.0.0.1', port, token, deps, opts: { ...o, statusFile }, log },
     e => (e?.code === 'EADDRINUSE' ? `Le port ${port} est déjà utilisé (une autre passerelle ?). Choisis-en un autre avec --fs-port.` : `Impossible de démarrer la passerelle : ${e?.message || e}`));
   if ('done' in s) return s.done;
   const { gw } = s;
@@ -731,12 +740,36 @@ export async function runGatewayCmd(argv, io = {}) {
     '',
   ].join('\n'));
   for (const w of inspectClaudeSettings(h.cwd, h.home, { subagents: o.subagents }).warnings) h.err(w + '\n');
+  // app Claude branchée sur la passerelle : tes conversations France Student rangées dans sa barre de gauche (au démarrage de la
+  // passerelle puis chaque minute ; l'app les affiche à son prochain lancement). Désactivable : FS_CLI_APP_SYNC=0.
+  let stopSync = null;
+  if (!Object.keys(io).length && process.env.FS_CLI_APP_SYNC !== '0') {          // vrai lancement seulement (pas les tests)
+    try {
+      const { appDirs } = await import('../claudeapp.js');
+      const thirdParty = appDirs().thirdParty;
+      if (fs.existsSync(path.join(thirdParty, 'local-agent-mode-sessions'))) {
+        const api = await import('../api.js');
+        const { startAutoSync } = await import('../appsync.js');
+        const { HOME_DIR } = await import('../config.js');
+        const { startAppRefresher } = await import('../apprefresh.js');
+        // skills en attente (l'installation les range app fermée) : rangés pendant le prochain redémarrage caché
+        const pend = await import('../appinstall-run.js');
+        const refresher = startAppRefresher({ thirdParty, activity, log: o2 => file.line(o2), onStopped: () => { const r = pend.installPendingSkills({ thirdParty }); if (r.done) file.line({ event: 'app-skills', added: r.added, updated: r.updated }); } });
+        if (pend.skillsPending()) { const r = pend.installPendingSkills({ thirdParty }); if (!r.done) refresher.markDirty(); }
+        const stopLoop = startAutoSync({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id) },
+          { thirdParty, fsHome: HOME_DIR, log: o2 => file.line(o2), onChange: () => refresher.markDirty() });
+        stopSync = () => { stopLoop(); refresher.stop(); };
+        file.line({ event: 'app-sync', démarrée: true });
+      }
+    } catch (e) { try { file.line({ event: 'app-sync', erreur: `démarrage : ${String(e?.message || e).slice(0, 200)}` }); } catch {} }
+  }
 
   return new Promise(resolve => {
     let stopping = false;
     const stop = async () => {
       if (stopping) return;
       stopping = true;
+      try { stopSync?.(); } catch {}
       try { await gw.close(); } catch {}
       try { file.close(); } catch {}
       resolve(h.exit(0));

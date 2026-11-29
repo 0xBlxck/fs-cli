@@ -92,7 +92,18 @@ export function ccModelId(a) {
  */
 export const NATIVE_RETRY_MS = 10 * 60_000;
 
-export function createModels(deps = {}, { file = path.join(HOME_DIR, 'gateway', 'agents.json'), table = null } = {}) {
+export function createModels(deps = {}, { file = path.join(HOME_DIR, 'gateway', 'agents.json'), table = null, aliasesFile = path.join(HOME_DIR, 'claude-app', 'model-aliases.json') } = {}) {
+  let aliases = { at: 0, map: {} };
+  const aliasFor = name => {
+    if (!aliasesFile) return null;
+    if (Date.now() - aliases.at > 5000) {
+      let map = {};
+      try { const j = JSON.parse(fs.readFileSync(aliasesFile, 'utf8')); if (j && typeof j === 'object') map = Object.fromEntries(Object.entries(j).map(([k, v]) => [String(k).toLowerCase(), Number(v)])); } catch {}
+      aliases = { at: Date.now(), map };
+    }
+    const v = aliases.map[String(name || '').trim().toLowerCase()];
+    return Number.isFinite(v) ? v : null;
+  };
   const now = () => (typeof deps.now === 'function' ? deps.now() : Date.now());
   const nativeOff = new Map();
   const isOff = id => (nativeOff.get(id) || 0) > now();
@@ -133,6 +144,10 @@ export function createModels(deps = {}, { file = path.join(HOME_DIR, 'gateway', 
   async function resolve(name) {
     const n = normalizeModel(name);
     if (!n) return null;
+    // alias locaux de l'utilisateur (HOME_DIR/claude-app/model-aliases.json : { "nom": idAgentFS }) : un nom de modèle de son
+    // choix vers un modèle de son compte. Rien par défaut ; fichier relu au plus toutes les 5 s.
+    const alias = aliasFor(name);
+    if (alias != null) { const a = await fromAgentId(alias); if (a) return a; }
     const list = await rawAgents();
     const hit = list.find(a => normalizeModel(a.model) === n)
       || list.find(a => a.namespace && `${a.namespace}/${normalizeModel(a.model)}`.toLowerCase() === n)
