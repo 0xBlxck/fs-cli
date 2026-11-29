@@ -14,8 +14,11 @@ const { WHATS_NEW } = await import('../src/whatsnew.js');
 
 const CLI = fs.readFileSync(new URL('../cli.js', import.meta.url), 'utf8');
 const tick = () => new Promise(r => setImmediate(r));
-async function until(fn, what) {
-  for (let i = 0; i < 500; i++) { if (fn()) return; await tick(); }
+// attente en TEMPS (5 s), pas en nombre de tours : le démarrage de la passerelle charge des modules (lecture de fichiers),
+// 500 tours ne suffisaient plus sur la machine Linux la plus lente de la CI (3.57.3)
+async function until(fn, what, ms = 5000) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (fn()) return; await tick(); }
   assert.fail(`attente trop longue : ${what}`);
 }
 
