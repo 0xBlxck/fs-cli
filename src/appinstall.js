@@ -35,6 +35,17 @@ export function claudeModelsFrom(agents) {
   ];
 }
 
+/**
+ * Modèles ajoutés par l'utilisateur lui-même (noms de son fichier d'alias local) : gardés quand l'installation est relancée,
+ * au lieu d'être écrasés par la liste des modèles Claude.
+ */
+export function keepUserModels(claudeModels, current, aliasNames) {
+  const own = new Set((aliasNames || []).map(n => String(n).toLowerCase()));
+  const have = new Set(claudeModels.map(m => String(m.name).toLowerCase()));
+  const kept = (current || []).filter(m => m && own.has(String(m.name || '').toLowerCase()) && !have.has(String(m.name).toLowerCase()));
+  return [...claudeModels, ...kept];
+}
+
 /** valeurs des réglages gérés (texte ; JSON pour les objets) */
 export function policyValues({ url, token, version, statusCommand, claudeModels }) {
   return {

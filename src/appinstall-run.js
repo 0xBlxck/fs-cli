@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { execFile, spawn } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HOME_DIR } from './config.js';
 import * as A from './appinstall.js';
@@ -57,6 +57,16 @@ export function installSkillsNow({ thirdParty = appDirs().thirdParty, skillsDir 
 export function installPendingSkills(opts) { return fs.existsSync(pendingFile()) ? installSkillsNow(opts) : { done: false, why: 'rien à faire' }; }
 export const skillsPending = () => fs.existsSync(pendingFile());
 
+/** liste « inferenceModels » actuelle des réglages de l'app ([] si aucune) */
+async function currentModels() {
+  const r = await powershell(`try { (Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop).inferenceModels } catch { '' }`);
+  try { const j = JSON.parse(r.stdout.trim() || '[]'); return Array.isArray(j) ? j : []; } catch { return []; }
+}
+/** noms de modèles définis par l'utilisateur dans son fichier d'alias local (claude-app/model-aliases.json) */
+function userAliases() {
+  try { const j = JSON.parse(fs.readFileSync(path.join(HOME_DIR, 'claude-app', 'model-aliases.json'), 'utf8')); return Object.keys(j || {}); } catch { return []; }
+}
+
 async function appPresent() {
   const r = await powershell(`(Get-StartApps | Where-Object { $_.AppID -eq '${APP_ID}' } | Measure-Object).Count`);
   return Number(r.stdout.trim()) > 0;
@@ -75,7 +85,7 @@ export async function runAppInstall() {
   const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
   const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
   const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version,
-    claudeModels: A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []) });
+    claudeModels: A.keepUserModels(A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []), await currentModels(), userAliases()) });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
 
   // 1. réglages de l'app + programme de ligne d'état (un accord administrateur)
@@ -90,8 +100,13 @@ export async function runAppInstall() {
   out('2/5 Passerelle au démarrage de Windows et raccourci Ctrl+Alt+R…');
   const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: plan.gateway, refresh: plan.refresh, workDir: os.homedir() }));
   if (!/ok/.test(sc.stdout)) err(`  raccourcis non créés : ${sc.stderr.trim().split('\n')[0] || 'erreur inconnue'}`);
-  if (!(await portOpen(A.APP_PORT))) {
-    spawn(plan.gateway.target, plan.gateway.args, { detached: true, stdio: 'ignore', windowsHide: true, cwd: os.homedir() }).unref();
+  // lancée comme le raccourci (Start-Process) : lancée directement par Node, elle s'arrêtait avec l'installation (vu en vrai)
+  let gatewayUp = await portOpen(A.APP_PORT);
+  if (!gatewayUp) {
+    const q = s => `'${String(s).replace(/'/g, "''")}'`;
+    const args = plan.gateway.args.map(a => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ');
+    await powershell(`Start-Process -FilePath ${q(plan.gateway.target)} -ArgumentList ${q(args)} -WorkingDirectory ${q(os.homedir())} -WindowStyle Hidden`);
+    for (let i = 0; i < 30 && !gatewayUp; i++) { await new Promise(r => setTimeout(r, 500)); gatewayUp = await portOpen(A.APP_PORT); }
   }
 
   // 3. connecteurs locaux (ceux de Claude Code) dans l'app
@@ -108,7 +123,7 @@ export async function runAppInstall() {
 
   out('5/5 Terminé.');
   out('');
-  out(`  App Claude → passerelle France Student ${plan.url}`);
+  out(`  App Claude → passerelle France Student ${plan.url} ${gatewayUp ? '(en marche)' : '(PAS démarrée : redémarre Windows ou lance le raccourci « FS-CLI passerelle » du dossier Démarrage)'}`);
   out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')} (GPT et autres : /fs-modele)`);
   out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
   out(`  Skills : ${sk.done ? `${sk.added} ajoutés, ${sk.updated} mis à jour` : `installés dès que possible (${sk.why})`}`);

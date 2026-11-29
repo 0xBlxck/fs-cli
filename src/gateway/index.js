@@ -367,6 +367,7 @@ export function createGateway(deps, opts = {}) {
     if (owner) { resetChat(owner); owner.borrowedBy = conv.id; store.save(owner); }   // jamais deux conversations sur un même chat FS
     resetChat(conv);
     conv.chatId = target.id;
+    conv.resumedChat = target.id;                        // reprise voulue : un refus de GPT ne la déplace pas
     conv.fs = { state: 'uncertain', pending: [], lastEventId: null, inflightKey: null };   // vérifié avant le prochain envoi
     conv.attachNext = true;
     line({ event: 'reprise', chatId: target.id, via: 'commande' });
@@ -554,6 +555,7 @@ export function createGateway(deps, opts = {}) {
       const owner = store.list().find(c => c.id !== conv.id && c.chatId === imp.chatId);
       if (owner) { resetChat(owner); owner.borrowedBy = conv.id; store.save(owner); }   // jamais deux conversations sur un même chat FS
       conv.chatId = imp.chatId;
+      conv.resumedChat = imp.chatId;
       conv.fs = { state: 'uncertain', pending: [], lastEventId: null, inflightKey: null };
       conv.attachNext = true;
       fresh = false;
@@ -571,6 +573,7 @@ export function createGateway(deps, opts = {}) {
       const owner = store.list().find(c => c.id !== conv.id && c.chatId === attach.id);
       if (owner) { resetChat(owner); owner.borrowedBy = conv.id; store.save(owner); }   // jamais deux conversations sur un même chat FS
       conv.chatId = attach.id;
+      conv.resumedChat = attach.id;
       conv.fs = { state: 'uncertain', pending: [], lastEventId: null, inflightKey: null };   // vérifié avant d'envoyer (appel d'outil en attente ?)
       fresh = false;
       extras.borrowed = true; extras.attached = true;

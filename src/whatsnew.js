@@ -1,6 +1,11 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.57.1', items: [
+    'App Claude : la passerelle démarre tout de suite après `fs-cli app-install` (avant, seulement au redémarrage de Windows), et relancer l’installation garde les modèles que tu as ajoutés toi-même',
+    'App Claude : changer de modèle ne glisse plus son nom dans ton message suivant',
+    'Conversation reprise (importée dans l’app, /fs-reprendre) : un refus de GPT ne la déplace plus dans une nouvelle conversation, elle reste où elle est',
+  ] },
   { version: '3.57.0', items: [
     'Erreur 400 « Input tag \'compaction\' » réglée : quand France Student a résumé une conversation avec GPT ou Haiku et que Claude Opus ou Sonnet ne peut plus la relire, FS-CLI repart tout seul dans une nouvelle conversation avec la fin de l’ancienne (terminal, panneau, MCP). Dans `fs claude`, la conversation continue avec le modèle qui sait la relire',
     'Projets : toutes les conversations d’un projet sont listées (avant, seulement les 50 premières)',

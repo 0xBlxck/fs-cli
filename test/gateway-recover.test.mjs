@@ -175,3 +175,13 @@ test('httpErrorFor : jamais 401 ni 429 ; quota et session en 400 français, surc
   assert.match(R.MESSAGES.borrow, /^\(Limite de 50 nouvelles conversations atteinte/);
   assert.equal(R.MESSAGES.newTask, '[Nouvelle tâche, sans rapport avec ce qui précède.]');
 });
+
+test('refus de GPT dans une conversation reprise exprès (importée, /fs:reprendre) : jamais déplacée dans un chat neuf (vu en vrai)', () => {
+  const gpt = { provider: 'openai', agentId: -1007 }, astra = { provider: 'openai', agentId: -1006 };
+  const q = { remaining: 40, limitHit: false };
+  assert.equal(R.nextRefusalStep({ turn: 0, refusal: { stage: 0 } }, gpt, q, { enabled: true }), 'bare', 'conversation neuve : la demande seule dans un chat neuf');
+  const repris = { turn: 0, refusal: { stage: 0 }, chatId: 'c1', resumedChat: 'c1' };
+  assert.equal(R.nextRefusalStep(repris, gpt, q, { enabled: true }), 'clarify', 'reprise : précision dans le même chat');
+  assert.equal(R.nextRefusalStep(repris, astra, q, { enabled: true }), 'give_up', 'Astra : pas de précision, mais toujours le même chat');
+  assert.equal(R.nextRefusalStep({ ...repris, chatId: 'autre' }, gpt, q, { enabled: true }), 'bare', 'reprise d\'un autre chat : règle normale');
+});

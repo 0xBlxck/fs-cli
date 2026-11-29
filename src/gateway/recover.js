@@ -60,7 +60,9 @@ export function nextRefusalStep(conv, agent, quota, { enabled = cfg.refusalRecov
   const stage = Number(conv?.refusal?.stage) || 0;
   if (stage === 0) {
     const roomy = !quota?.limitHit && (Number(quota?.remaining) || 0) > 5;
-    if ((Number(conv?.turn) || 0) === 0 && !conv?.bare && roomy) return 'bare';
+    // conversation reprise exprès (importée, /fs:reprendre, --fs-conversation) : jamais déplacée dans un chat neuf
+    const resumed = !!conv?.resumedChat && conv.resumedChat === conv.chatId;
+    if ((Number(conv?.turn) || 0) === 0 && !conv?.bare && roomy && !resumed) return 'bare';
     return NO_CLARIFY_MODELS.has(String(agent?.agentId)) ? 'give_up' : 'clarify';
   }
   return 'give_up';

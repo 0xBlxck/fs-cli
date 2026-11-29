@@ -172,8 +172,16 @@ function reminderNote(r) {
   return null;                                                             // skills, agents, todos, MCP, mode plan, hooks…
 }
 
-// Balises de commande de Claude Code : on garde les arguments et le prompt développé qui suit, rien d'autre.
+// Commandes locales de Claude Code et de l'app Claude (réglages, affichage) : jamais pour le modèle, arguments compris.
+// Vu en vrai : changer de modèle dans l'app laissait « claude-fs-sol-6-2 » en tête du message suivant.
+const LOCAL_COMMANDS = /^\/?(?:model|clear|compact|config|settings|cost|usage|context|help|status|theme|mcp|permissions|login|logout|doctor|effort|fast|resume|rename|export|keybindings|vim|terminal-setup|statusline|hooks|agents|ide|plugins?|privacy-settings|release-notes|upgrade|exit|quit|add-dir|output-style|sandbox|memory|tasks|todos)$/i;
+
+// Balises de commande de Claude Code : on garde les arguments et le prompt développé qui suit, rien d'autre ;
+// sauf pour une commande locale (réponse affichée par Claude Code lui-même) : rien du tout.
 function stripCommandTags(t) {
+  t = t.replace(/<command-name>\s*([^<]*?)\s*<\/command-name>([\s\S]*?)<command-args>[\s\S]*?<\/command-args>/g,
+    (all, name, mid) => (LOCAL_COMMANDS.test(name) ? `<command-name>${name}</command-name>${mid}` : all));
+  if (/<local-command-(?:stdout|stderr|caveat)>/.test(t)) t = t.replace(/<command-args>[\s\S]*?<\/command-args>/g, '');
   return t
     .replace(/<(command-name|command-message|local-command-stdout|local-command-stderr|local-command-caveat|task-notification)>[\s\S]*?<\/\1>/g, '')
     .replace(/<command-args>([\s\S]*?)<\/command-args>/g, '$1')

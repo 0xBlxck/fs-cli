@@ -1403,3 +1403,25 @@ test('(résumé automatique, si activé) message au-delà du seuil → la conver
   assert.equal(fake.calls.compactChat.length, 1);
   checkInvariants(fake);
 });
+
+test('(vu en vrai) changement de modèle dans l\'app : la commande locale /model ne part pas au modèle, arguments compris', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Salut.', 'Suite.'] });
+  const m = [user('bonjour')];
+  const r1 = await call(gw, ccReq(m));
+  m.push(asst(r1), { role: 'user', content: [
+    { type: 'text', text: '<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>claude-fs-sol-6-2</command-args>' },
+    { type: 'text', text: '<local-command-stdout>Set model to GPT-6.2 Sol</local-command-stdout>' },
+    { type: 'text', text: 'jsp' },
+  ] });
+  await call(gw, ccReq(m));
+  assert.doesNotMatch(fake.sent[1].content, /claude-fs-sol-6-2|Set model/);
+  assert.match(fake.sent[1].content, /jsp$/);
+  checkInvariants(fake);
+});
+
+test('commande avec arguments qui part au modèle (skill, commande de projet) : arguments gardés', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Ok.'] });
+  await call(gw, ccReq([user('<command-name>/revue</command-name>\n<command-message>revue</command-message>\n<command-args>src/app.js</command-args>\nRelis ce fichier et liste les bugs.')]));
+  assert.match(fake.sent[0].content, /src\/app\.js/);
+  assert.match(fake.sent[0].content, /Relis ce fichier/);
+});

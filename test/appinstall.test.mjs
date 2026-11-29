@@ -65,3 +65,12 @@ test('raccourcis : passerelle dans le dossier Démarrage, rafraîchissement dans
   const d = A.shortcutDirs({ APPDATA: 'C:\\Users\\x\\AppData\\Roaming' });
   assert.equal(d.startupDir, path.join('C:\\Users\\x\\AppData\\Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'));
 });
+
+test('installation relancée : les modèles ajoutés par l\'utilisateur (son fichier d\'alias local) sont gardés, pas les autres', () => {
+  const claude = A.claudeModelsFrom(null);
+  const current = [...claude, { name: 'mon-modele', labelOverride: 'Mon modèle' }, { name: 'ancien-truc', labelOverride: 'Ancien' }];
+  const out = A.keepUserModels(claude, current, ['Mon-Modele']);
+  assert.deepEqual(out.map(m => m.name), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'mon-modele']);
+  assert.deepEqual(A.keepUserModels(claude, current, []).length, 3, 'sans fichier d\'alias : la liste Claude seule');
+  assert.deepEqual(A.keepUserModels(claude, null, ['x']).length, 3);
+});
