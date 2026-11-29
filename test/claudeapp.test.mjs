@@ -141,3 +141,13 @@ test('connecteurs locaux ajoutés à la configuration de l\'app (sauvegardée) ;
   assert.deepEqual(JSON.parse(set.managedMcpServers).map(c => [c.name, c.transport, c.oauth.mode]), [['Notion', 'http', 'dcr'], ['Trendtrack', 'http', 'dcr'], ['Meta Ads', 'http', 'dcr']]);
   assert.ok(JSON.parse(set.inferenceModels).every(m => /^claude-/.test(m.name)), 'seulement des modèles Claude : l\'app retire les autres');
 });
+
+test('app du Microsoft Store : données rangées dans le dossier du paquet (LocalCache) trouvées quand le vrai dossier n\'existe pas', () => {
+  const local = fs.mkdtempSync(path.join(tmp, 'local-'));
+  assert.equal(A.appDirs({ env: { LOCALAPPDATA: local }, platform: 'win32' }).thirdParty, path.join(local, 'Claude-3p'), 'rien nulle part : le dossier habituel');
+  const v = path.join(local, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Local', 'Claude-3p');
+  fs.mkdirSync(v, { recursive: true });
+  assert.equal(A.appDirs({ env: { LOCALAPPDATA: local }, platform: 'win32' }).thirdParty, v);
+  fs.mkdirSync(path.join(local, 'Claude-3p'));
+  assert.equal(A.appDirs({ env: { LOCALAPPDATA: local }, platform: 'win32' }).thirdParty, path.join(local, 'Claude-3p'), 'le vrai dossier d\'abord');
+});

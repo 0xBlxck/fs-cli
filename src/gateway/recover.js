@@ -13,6 +13,7 @@ const DAY = 86400000;
 
 // ── Textes visibles (repris tels quels par fsturn.js et index.js) ──
 export const MESSAGES = Object.freeze({
+  imageLost: '(France Student a généré une image, mais elle n\'a pas pu être récupérée : elle est visible dans la conversation sur le site.)',
   borrow: '(Limite de 50 nouvelles conversations atteinte : je continue dans une conversation existante.)',
   newTask: '[Nouvelle tâche, sans rapport avec ce qui précède.]',
   busy: 'France Student est occupé, nouvel essai…',

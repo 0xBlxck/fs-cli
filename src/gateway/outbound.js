@@ -131,7 +131,8 @@ export function buildSend(conv, delta, agent, env, extras = {}) {
 
 /** Après un envoi accepté : notes consommées, environnement et CLAUDE.md mémorisés (les notes de changement partent une fois). */
 export function afterSend(conv, env, { claudeMd = null, shellTool } = {}) {
-  conv.notes = [];
+  conv.notes = Array.isArray(conv.laterNotes) ? conv.laterNotes : [];   // notes nées pendant ce tour (image enregistrée) : pour le suivant
+  conv.laterNotes = null;
   conv.preambleSent = true;
   if (env) conv.env = env;
   if (claudeMd?.hash) conv.claudeMdHash = claudeMd.hash;

@@ -164,6 +164,8 @@ export function createModels(deps = {}, { file = path.join(HOME_DIR, 'gateway', 
     markNativeOff(id, ms = NATIVE_RETRY_MS) { nativeOff.set(Number(id), now() + ms); },
     resolve,
     fromAgentId,
+    /** le nom vient du fichier d'alias local de l'utilisateur (modèle qu'il a ajouté au sélecteur de l'app) */
+    isAlias: name => aliasFor(name) != null,
     /** requête principale : modèle introuvable → agent par défaut (cfg.agentId), unknown = true pour le journal */
     async resolveMain(name, defaultId) {
       const a = await resolve(name);

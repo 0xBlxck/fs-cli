@@ -403,18 +403,19 @@ export function fakeFs(script = {}) {
     const text = chunks.join('');
     const toolCalls = t.toolCalls || t.calls || [];
     const documents = t.documents || [];
+    const images = t.images || [];                                      // images générées (GPT « dessine… »)
     const usage = t.usage === undefined ? { promptTokenCount: 1200, candidatesTokenCount: Math.ceil(text.length / 4) } : t.usage;
     const events = chunks.map(d => ({ id: String(++chat.seq), delta: d }));
     const doneId = String(++chat.seq);
     chat.events.push(...events);
-    const result = { text, usage, toolCalls, stopped: false, images: [], documents, sawImage: false, chatId };
+    const result = { text, usage, toolCalls, stopped: false, images: structuredClone(images), documents, sawImage: images.length > 0, chatId };
     const broken = t.cut != null ? { kind: 'cut', after: typeof t.cut === 'number' ? t.cut : t.cut.after ?? 0 }
       : t.sseError ? { kind: 'sse', after: t.sseError.after ?? 0 } : null;
     const persisted = t.persisted || (broken?.kind === 'sse' ? 'user' : 'assistant');
     if (persisted !== 'none') chat.messages.push({ id: umid, role: 'user', content: opts.content ?? null, ...(opts.toolResults ? { toolResults: structuredClone(opts.toolResults) } : {}) });
     if (persisted === 'assistant') {
       chat.messages.push({ id: `msg-${++state.msgSeq}`, role: 'assistant', content: text, tokenUsage: usage,
-        ...(toolCalls.length ? { toolCalls: structuredClone(toolCalls) } : {}), parts: documents.map(docPart) });
+        ...(toolCalls.length ? { toolCalls: structuredClone(toolCalls) } : {}), parts: [...documents.map(docPart), ...images.map(im => ({ type: 'tool-generateImage', output: { kind: 'image', id: im.id, contentUrl: im.url, fileExtension: im.ext, contentType: im.contentType } }))] });
     }
     chat.lastTurn = { events, doneId, result, complete: persisted === 'assistant' };
 

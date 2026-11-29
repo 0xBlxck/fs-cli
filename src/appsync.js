@@ -33,10 +33,19 @@ export function sessionsDir(thirdParty) {
     let orgs = []; try { orgs = fs.readdirSync(path.join(base, a.name), { withFileTypes: true }).filter(e => e.isDirectory()); } catch { continue; }
     for (const o of orgs) {
       const d = path.join(base, a.name, o.name);
-      if (fs.existsSync(path.join(d, 'cowork_account_settings.json'))) found.push({ d, at: fs.statSync(d).mtimeMs });
+      // dossier d'un compte : réglages Cowork, ou déjà au moins une conversation (vu chez un utilisateur : pas de réglages Cowork)
+      let has = fs.existsSync(path.join(d, 'cowork_account_settings.json'));
+      if (!has) { try { has = fs.readdirSync(d).some(n => /^local_.+\.json$/.test(n)); } catch {} }
+      if (has) found.push({ d, at: fs.statSync(d).mtimeMs });
     }
   }
   return found.sort((x, y) => y.at - x.at)[0]?.d || null;
+}
+
+/** pourquoi le dossier des sessions est introuvable, en clair (message de fs-cli app-sync) */
+export function sessionsDirProblem(thirdParty) {
+  if (!fs.existsSync(thirdParty)) return 'l\'app Claude n\'est pas encore branchée sur France Student sur ce PC : lance « fs-cli app-install », ouvre l\'app, puis relance « fs-cli app-sync »';
+  return 'l\'app n\'a encore aucune conversation sur ce PC : ouvre-la, envoie un premier message dans une nouvelle conversation (« salut » suffit), puis relance « fs-cli app-sync »';
 }
 
 /** sessions de l'app : cliSessionId → { file, record } */
@@ -116,8 +125,57 @@ function spaceFor(dir, project, state, { home, now }) {
 
 export const stateFile = fsHome => path.join(fsHome, 'claude-app', 'appsync.json');
 function readState(fsHome) {
-  try { const j = JSON.parse(fs.readFileSync(stateFile(fsHome), 'utf8')); return { sessions: j.sessions || {}, projects: j.projects || {}, lastRun: j.lastRun || null }; }
-  catch { return { sessions: {}, projects: {}, lastRun: null }; }
+  try {
+    const j = JSON.parse(fs.readFileSync(stateFile(fsHome), 'utf8'));
+    return { sessions: j.sessions || {}, projects: j.projects || {}, seen: j.seen || {}, removed: j.removed || {}, options: j.options || {}, lastRun: j.lastRun || null };
+  } catch { return { sessions: {}, projects: {}, seen: {}, removed: {}, options: {}, lastRun: null }; }
+}
+
+/** au-delà, des conversations disparues d'un coup ne sont pas des suppressions de l'utilisateur (app réinstallée, compte changé) */
+export const MAX_REMOVED_AT_ONCE = 5;
+
+/** réglage « supprimer aussi sur le site » (appsync.json) ; désactivé par défaut */
+export function setDeleteOnSite(fsHome, on) {
+  const file = stateFile(fsHome);
+  let j = {}; try { j = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
+  j.options = { ...(j.options || {}), deleteOnSite: !!on };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(j, null, 1) + '\n');
+}
+
+/**
+ * Chats France Student de la passerelle (index.json + conv/<id>.json) : session de l'app → { convId, chatId, sole }.
+ * sole = le chat n'appartient qu'à cette conversation : pas une conversation du site reprise (/fs-reprendre, import),
+ * pas un chat prêté par une autre conversation (emprunt), et l'index des chats pointe bien sur elle.
+ */
+export function gatewayChats(fsHome) {
+  const out = new Map();
+  let idx = null; try { idx = JSON.parse(fs.readFileSync(path.join(fsHome, 'gateway', 'index.json'), 'utf8')); } catch { return out; }
+  const convs = new Map();
+  let names = []; try { names = fs.readdirSync(path.join(fsHome, 'gateway', 'conv')).filter(n => n.endsWith('.json')); } catch {}
+  for (const n of names) { try { const c = JSON.parse(fs.readFileSync(path.join(fsHome, 'gateway', 'conv', n), 'utf8')); if (c?.id) convs.set(c.id, c); } catch {} }
+  const lent = new Set([...convs.values()].map(c => c.borrowedBy).filter(Boolean));
+  for (const [key, convId] of Object.entries(idx.sessions || {})) {
+    const m = /^(.+)\|main$/.exec(key);
+    const c = m && convs.get(convId);
+    if (!c?.chatId) continue;
+    const sole = c.resumedChat !== c.chatId && !lent.has(c.id) && idx.chats?.[c.chatId] === c.id;
+    out.set(String(m[1]).toLowerCase(), { convId: c.id, chatId: c.chatId, sole });
+  }
+  return out;
+}
+
+const safeName = s => String(s || 'conversation').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^\w-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'conversation';
+/** copie d'une conversation avant sa suppression sur le site (corbeille locale) → chemin du fichier, null si l'écriture échoue */
+function backupChat(fsHome, entry, chat, now) {
+  try {
+    const dir = path.join(fsHome, 'claude-app', 'corbeille');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = now.toISOString().slice(0, 16).replace(/[-:T]/g, '');
+    const file = path.join(dir, `${stamp}-${safeName(entry.title)}-${String(entry.chatId).slice(0, 8)}.json`);
+    fs.writeFileSync(file, JSON.stringify({ chatId: entry.chatId, title: entry.title || null, deletedAt: now.toISOString(), chat }, null, 1));
+    return file;
+  } catch { return null; }
 }
 
 /**
@@ -125,21 +183,40 @@ function readState(fsHome) {
  * opts : { thirdParty (dossier Claude-3p), fsHome (dossier de FS-CLI), home (dossier utilisateur), now, force (même app ouverte : tests) }
  * → { ok, reason?, added, updated, kept, skipped, dir }
  */
-export async function syncOnce(deps, { thirdParty, fsHome, home = os.homedir(), now = new Date(), onlyWhenClosed = false, concurrency = 4 } = {}) {
+export async function syncOnce(deps, opts = {}) {
+  const { thirdParty, fsHome, home = os.homedir(), now = new Date(), onlyWhenClosed = false, concurrency = 4 } = opts;
   if (onlyWhenClosed && appRunning(thirdParty)) return { ok: false, reason: 'app ouverte' };
   const dir = sessionsDir(thirdParty);
-  if (!dir) return { ok: false, reason: 'dossier des sessions de l\'app introuvable (ouvre l\'app une fois)' };
+  if (!dir) return { ok: false, reason: sessionsDirProblem(thirdParty) };
   const state = readState(fsHome);
   const existing = appSessions(dir);
   let list = ((await deps.listChats()) || []).filter(c => /^[0-9a-f-]{36}$/i.test(String(c?.id || '')) && !fromClaudeSide(c));
   const projects = new Map(((await deps.listProjects().catch(() => [])) || []).map(p => [p.id, p]));
   const imported = readImports(fsHome);
+  // Supprimées dans l'app : une conversation France Student déjà VUE dans l'app (synchro, import officiel) dont la fiche a
+  // disparu n'est plus jamais recréée. Beaucoup d'un coup, ou plus aucune fiche : ce n'est pas l'utilisateur (app réinstallée,
+  // compte changé, dossier vidé) → rien n'est noté et elles reviennent normalement.
+  const gone = Object.keys(state.seen).filter(sid => !existing.has(sid) && !state.removed[sid]);
+  const wiped = existing.size === 0 || gone.length > MAX_REMOVED_AT_ONCE;
+  const removed = [];
+  const deleteOnSite = opts.deleteOnSite ?? !!state.options.deleteOnSite;
+  if (!wiped) {
+    for (const sid of gone) {
+      // site : null = à supprimer aussi sur le site ; 'non' = réglage coupé au moment de la suppression (jamais rattrapé)
+      state.removed[sid] = { ...state.seen[sid], at: now.toISOString(), site: deleteOnSite ? null : 'non' };
+      delete state.seen[sid];
+      removed.push(state.removed[sid]);
+    }
+  }
+  // conversations créées dans l'app : leur chat France Student est retrouvé au moment de la suppression (index de la passerelle)
+  for (const [sid, h] of existing) if (!state.seen[sid] && !h.record?.importedFrom) state.seen[sid] = { app: true, title: h.record?.title || null };
   const todo = [], kept = [];
   for (const c of list) {
     const sid = uuidV5(String(c.id).toLowerCase());
     const have = existing.get(sid);
     const fsAt = String(c.lastMessageAt || c.createdAt || '');
-    if (!have) { todo.push({ c, sid, fsAt, mode: 'new' }); continue; }
+    if (!have) { if (!state.removed[sid]) todo.push({ c, sid, fsAt, mode: 'new' }); continue; }
+    state.seen[sid] = { chatId: String(c.id), title: have.record?.title || cleanTitle(c.title) };
     const mine = state.sessions[sid];
     let untouched = false;
     if (mine) { try { untouched = fs.statSync(mine.jsonl).size === mine.size; } catch {} }
@@ -200,15 +277,45 @@ export async function syncOnce(deps, { thirdParty, fsHome, home = os.homedir(), 
       }
       writeAtomic(recFile, JSON.stringify(rec, null, 2));
       state.sessions[t.sid] = { chatId: conv.uuid, fsAt: t.fsAt, jsonl, size: fs.statSync(jsonl).size, title: rec.title, v: FORMAT };
+      state.seen[t.sid] = { chatId: conv.uuid, title: rec.title };
       sessions[t.sid] = { chatId: conv.uuid, title: rec.title };
       (isNew ? added : updated).push(rec.title);
+    }
+  }
+  // supprimées dans l'app → supprimées aussi sur le site (réglage deleteOnSite) : copie locale d'abord (corbeille), au plus
+  // MAX_REMOVED_AT_ONCE par passage, jamais un chat qu'une autre conversation utilise (reprise, emprunt).
+  const siteDeleted = [];
+  const pending = Object.entries(state.removed).filter(([, r]) => r.site == null);
+  if (pending.length && deleteOnSite && typeof deps.deleteChat === 'function') {
+    const gw = gatewayChats(fsHome);
+    const inUse = new Set([...existing.keys()].map(s => gw.get(s)?.chatId).filter(Boolean));
+    for (const [sid, r] of pending.slice(0, MAX_REMOVED_AT_ONCE)) {
+      if (r.app) {
+        const g = gw.get(sid);
+        if (!g) { r.site = 'sans chat'; continue; }
+        if (!g.sole) { r.site = 'chat partagé'; continue; }
+        r.chatId = g.chatId;
+      }
+      if (!r.chatId) { r.site = 'sans chat'; continue; }
+      if (inUse.has(r.chatId)) { r.site = 'utilisée ailleurs'; continue; }
+      r.tries = (r.tries || 0) + 1;
+      let chat = null;
+      try { chat = await deps.fetchChat(r.chatId); } catch {}
+      const backup = chat ? backupChat(fsHome, r, chat, now) : null;
+      let ok = false;
+      if (backup) { try { ok = !!(await deps.deleteChat(r.chatId)); } catch {} }
+      if (ok) { r.site = 'supprimée'; r.backup = backup; siteDeleted.push(r); }
+      else {
+        if (backup) { try { fs.rmSync(backup); } catch {} }
+        if (r.tries >= 3) r.site = chat ? 'refusée' : 'illisible';
+      }
     }
   }
   if (Object.keys(sessions).length) saveImports(fsHome, sessions, now);
   state.lastRun = now.toISOString();
   fs.mkdirSync(path.dirname(stateFile(fsHome)), { recursive: true });
   fs.writeFileSync(stateFile(fsHome), JSON.stringify(state, null, 1) + '\n');
-  return { ok: true, added, updated, retitled, kept: kept.length, skipped, dir };
+  return { ok: true, added, updated, retitled, kept: kept.length, skipped, removed, siteDeleted, wiped: wiped && gone.length > 0, dir };
 }
 
 /**
@@ -224,8 +331,10 @@ export function startAutoSync(deps, { thirdParty, fsHome, everyMs = 60_000, firs
     try {
       const r = await syncOnce(deps, { thirdParty, fsHome });
       if (!r.ok) log({ event: 'app-sync', raison: r.reason });
-      else if (r.added.length || r.updated.length || r.retitled.length || r.skipped.length) {
-        log({ event: 'app-sync', added: r.added.length, updated: r.updated.length, retitled: r.retitled.length, skipped: r.skipped.length });
+      else if (r.added.length || r.updated.length || r.retitled.length || r.skipped.length || r.removed?.length || r.siteDeleted?.length || r.wiped) {
+        log({ event: 'app-sync', added: r.added.length, updated: r.updated.length, retitled: r.retitled.length, skipped: r.skipped.length,
+          ...(r.removed?.length ? { supprimées: r.removed.length } : {}), ...(r.siteDeleted?.length ? { supprimeesSurLeSite: r.siteDeleted.length } : {}),
+          ...(r.wiped ? { disparuesEnMasse: true } : {}) });
         if (r.added.length || r.updated.length || r.retitled.length) onChange(r);
       }
     } catch (e) { log({ event: 'app-sync', erreur: String(e?.message || e).slice(0, 200) }); }

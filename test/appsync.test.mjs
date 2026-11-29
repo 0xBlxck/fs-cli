@@ -141,3 +141,98 @@ test('titres coupés par le site (« Combien de... ») : remplacés par le débu
   assert.equal(JSON.parse(fs.readFileSync(recB, 'utf8')).title, 'Mon quiz de bio');
   assert.deepEqual(r2.retitled, [], 'déjà corrigé : plus touché');
 });
+
+test('conversation supprimée dans l\'app : plus jamais recréée (synchro comme import officiel) ; disparues en masse : elles reviennent', async () => {
+  const app = fakeApp(), F = fakeFs();
+  const opts = n => ({ thirdParty: app.third, fsHome: app.fsHome, home: app.home, now: new Date(`2026-11-29T12:0${n}:00Z`) });
+  await S.syncOnce(F.deps, opts(0));
+  // l'utilisateur supprime « Mon CV » (synchronisée) et « Déjà là » (import officiel) dans l'app
+  fs.rmSync(path.join(app.dir, `local_${uuidV5(A)}.json`));
+  fs.rmSync(path.join(app.dir, `local_${uuidV5(C)}.json`));
+  const r = await S.syncOnce(F.deps, opts(1));
+  assert.deepEqual(r.added, [], 'rien n\'est recréé');
+  assert.deepEqual(r.removed.map(x => x.chatId).sort(), [A, C].sort());
+  assert.equal(r.removed.find(x => x.chatId === A).title, 'Mon CV');
+  assert.equal(fs.existsSync(path.join(app.dir, `local_${uuidV5(A)}.json`)), false);
+  const r2 = await S.syncOnce(F.deps, opts(2));
+  assert.deepEqual([r2.added, r2.removed], [[], []], 'notée une fois, toujours pas recréée');
+  // dossier de l'app vidé (réinstallation) : ce n'est pas l'utilisateur, tout revient
+  const app2 = fakeApp();
+  await S.syncOnce(F.deps, { ...opts(3), thirdParty: app2.third, fsHome: app2.fsHome });
+  for (const f of fs.readdirSync(app2.dir)) if (/^local_/.test(f)) fs.rmSync(path.join(app2.dir, f));
+  const r3 = await S.syncOnce(F.deps, { ...opts(4), thirdParty: app2.third, fsHome: app2.fsHome });
+  assert.deepEqual(r3.removed, []);
+  assert.equal(r3.wiped, true);
+  assert.deepEqual(r3.added.sort(), ['Déjà là', 'Mon CV', 'Révisions'].sort(), 'tout est recréé');
+});
+
+test('supprimer aussi sur le site (réglage) : copie locale puis suppression ; conversation née dans l\'app via l\'index de la passerelle ; chat prêté ou repris : jamais', async () => {
+  const app = fakeApp(), F = fakeFs();
+  const X = '55555555-5555-4555-8555-555555555555', Y = '66666666-6666-4666-8666-666666666666';   // scan-ignore
+  const CLI = 'c0ffee00-1111-4222-8333-444455556666';   // scan-ignore
+  // index de la passerelle : la session née dans l'app (CLI) possède le chat X ; une autre conversation a prêté Y à « cv-pret »
+  fs.mkdirSync(path.join(app.fsHome, 'gateway', 'conv'), { recursive: true });
+  fs.writeFileSync(path.join(app.fsHome, 'gateway', 'index.json'), JSON.stringify({ sessions: { [`${CLI}|main`]: 'cv1' }, chats: { [X]: 'cv1' } }));
+  fs.writeFileSync(path.join(app.fsHome, 'gateway', 'conv', 'cv1.json'), JSON.stringify({ id: 'cv1', chatId: X }));
+  const deleted = [];
+  const deps = { ...F.deps,
+    fetchChat: async id => (id === X ? { chatMessages: [{ role: 'user', content: 'née dans l\'app' }] } : F.deps.fetchChat(id)),
+    deleteChat: async id => { deleted.push(id); return true; } };
+  const opts = n => ({ thirdParty: app.third, fsHome: app.fsHome, home: app.home, now: new Date(`2026-11-29T13:0${n}:00Z`) });
+  await S.syncOnce(deps, opts(0));
+  assert.deepEqual(deleted, [], 'rien tant que le réglage est coupé');
+  // réglage coupé au moment de la suppression : jamais rattrapé ensuite
+  fs.rmSync(path.join(app.dir, `local_${uuidV5(B)}.json`));
+  await S.syncOnce(deps, opts(1));
+  S.setDeleteOnSite(app.fsHome, true);
+  await S.syncOnce(deps, opts(2));
+  assert.deepEqual(deleted, [], 'supprimée avant l\'activation : le site n\'est pas touché');
+  // réglage activé : « Mon CV » (du site) et la session née dans l'app
+  fs.rmSync(path.join(app.dir, `local_${uuidV5(A)}.json`));
+  fs.rmSync(path.join(app.dir, 'local_c11b2d8b-061b-4ba5-9a74-dcc0a28ec762.json'));
+  const r = await S.syncOnce(deps, opts(3));
+  assert.deepEqual(deleted.sort(), [A, X].sort());
+  assert.equal(r.siteDeleted.length, 2);
+  const corbeille = fs.readdirSync(path.join(app.fsHome, 'claude-app', 'corbeille'));
+  assert.equal(corbeille.length, 2, 'une copie par conversation supprimée');
+  const copie = JSON.parse(fs.readFileSync(path.join(app.fsHome, 'claude-app', 'corbeille', corbeille.find(f => f.includes('Mon-CV'))), 'utf8'));
+  assert.equal(copie.chatId, A);
+  assert.equal(copie.chat.chatMessages[1].content, 'Voilà.');
+  await S.syncOnce(deps, opts(4));
+  assert.equal(deleted.length, 2, 'une seule fois');
+
+  // chat prêté à une autre conversation (emprunt) ou repris : jamais supprimé ; suppression refusée : copie retirée, 3 essais
+  const app2 = fakeApp(), F2 = fakeFs();
+  fs.mkdirSync(path.join(app2.fsHome, 'gateway', 'conv'), { recursive: true });
+  fs.writeFileSync(path.join(app2.fsHome, 'gateway', 'index.json'), JSON.stringify({ sessions: { [`${CLI}|main`]: 'cv1' }, chats: { [Y]: 'cv1' } }));
+  fs.writeFileSync(path.join(app2.fsHome, 'gateway', 'conv', 'cv1.json'), JSON.stringify({ id: 'cv1', chatId: Y }));
+  fs.writeFileSync(path.join(app2.fsHome, 'gateway', 'conv', 'cv0.json'), JSON.stringify({ id: 'cv0', chatId: null, borrowedBy: 'cv1' }));
+  const tried = [];
+  const deps2 = { ...F2.deps, deleteChat: async id => { tried.push(id); return false; } };
+  const o2 = n => ({ thirdParty: app2.third, fsHome: app2.fsHome, home: app2.home, now: new Date(`2026-11-29T14:0${n}:00Z`), deleteOnSite: true });
+  await S.syncOnce(deps2, o2(0));
+  fs.rmSync(path.join(app2.dir, 'local_c11b2d8b-061b-4ba5-9a74-dcc0a28ec762.json'));
+  fs.rmSync(path.join(app2.dir, `local_${uuidV5(B)}.json`));
+  for (let i = 1; i <= 4; i++) await S.syncOnce(deps2, o2(i));
+  assert.ok(!tried.includes(Y), 'chat prêté par une autre conversation : jamais supprimé');
+  assert.deepEqual(tried, [B, B, B], 'refusée : 3 essais puis abandon');
+  assert.equal(fs.existsSync(path.join(app2.fsHome, 'claude-app', 'corbeille')) ? fs.readdirSync(path.join(app2.fsHome, 'claude-app', 'corbeille')).length : 0, 0, 'pas de copie laissée pour une suppression ratée');
+  const st = JSON.parse(fs.readFileSync(S.stateFile(app2.fsHome), 'utf8'));
+  assert.equal(st.removed[uuidV5(B)].site, 'refusée');
+  assert.equal(st.removed['c0ffee00-1111-4222-8333-444455556666'].site, 'chat partagé');   // scan-ignore
+});
+
+test('dossier des sessions : accepté sans réglages Cowork s\'il a déjà des conversations ; introuvable → explication claire (app pas branchée / aucune conversation)', async () => {
+  const third = fs.mkdtempSync(path.join(tmp, 'Claude-3p-'));
+  assert.match(S.sessionsDirProblem(path.join(third, 'absent')), /fs-cli app-install/);
+  assert.equal(S.sessionsDir(third), null);
+  assert.match(S.sessionsDirProblem(third), /premier message dans une nouvelle conversation/);
+  const d = path.join(third, 'local-agent-mode-sessions', 'compte', 'org');
+  fs.mkdirSync(d, { recursive: true });
+  assert.equal(S.sessionsDir(third), null, 'dossier vide : pas encore un compte');
+  fs.writeFileSync(path.join(d, 'local_abc.json'), '{}');
+  assert.equal(S.sessionsDir(third), d, 'déjà une conversation, sans cowork_account_settings.json');
+  const r = await S.syncOnce(fakeFs().deps, { thirdParty: path.join(third, 'absent'), fsHome: fs.mkdtempSync(path.join(tmp, 'fs-')) });
+  assert.equal(r.ok, false);
+  assert.match(r.reason, /fs-cli app-install/);
+});

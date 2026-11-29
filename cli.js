@@ -108,8 +108,21 @@ if (sub === 'app-sync') {
   const { syncOnce } = await import('./src/appsync.js');
   const { appDirs } = await import('./src/claudeapp.js');
   const { HOME_DIR } = await import('./src/config.js');
+  // fs-cli app-sync --supprimer-sur-le-site oui|non : supprimer dans l'app supprime aussi sur France Student (désactivé par défaut)
+  const subArgs = process.argv.slice(3);
+  const delIdx = subArgs.indexOf('--supprimer-sur-le-site');
+  if (delIdx >= 0) {
+    const v = String(subArgs[delIdx + 1] || '').toLowerCase();
+    if (!['oui', 'non', 'on', 'off'].includes(v)) { process.stderr.write('Usage : fs-cli app-sync --supprimer-sur-le-site oui|non\n'); process.exit(1); }
+    const on = v === 'oui' || v === 'on';
+    (await import('./src/appsync.js')).setDeleteOnSite(HOME_DIR, on);
+    process.stdout.write(on
+      ? 'Activé : une conversation que tu supprimes dans l\'app Claude est aussi supprimée sur France Student (définitif), après une copie dans ~/.fs-cli/claude-app/corbeille.\n'
+      : 'Désactivé : supprimer une conversation dans l\'app Claude ne touche plus au site.\n');
+    process.exit(0);
+  }
   process.stderr.write('Synchronisation de tes conversations France Student avec l\'app Claude…\n');
-  const r = await syncOnce({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id) },
+  const r = await syncOnce({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id), deleteChat: id => api.deleteChat(id) },
     { thirdParty: appDirs().thirdParty, fsHome: HOME_DIR });
   if (!r.ok) { process.stderr.write(`Rien n'a été fait : ${r.reason}.\n`); process.exit(1); }
   process.stdout.write(`${r.added.length} conversation(s) ajoutée(s), ${r.updated.length} mise(s) à jour, ${r.retitled.length} titre(s) complété(s)${r.skipped.length ? `, ${r.skipped.length} illisible(s)` : ''}.\n`

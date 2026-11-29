@@ -225,3 +225,27 @@ test('dossier ouvert en cours de session (« # Environment update ») : connu de
   const again = buildSend({ ...conv, env }, delta, { agentId: -2001, native: true, provider: 'anthropic' }, env, { shellTool: T.SANDBOX_SHELL });
   assert.equal(again.content, 'et dans Downloads ?', 'pas répété');
 });
+
+test('image générée par France Student : rangée dans le dossier des livrables et montrée en carte ; hors Cowork, une ligne avec le chemin', () => {
+  const b = body();
+  const env = extractEnv(b.system, 'C:\\ailleurs', b.messages);
+  const ctx = { env, tools: TOOLS };
+  assert.equal(T.imagesDir(ctx), `${BASE}\\outputs`);
+  const file = `${BASE}\\outputs\\image-2026-11-29-img1.png`;
+  const r = T.planImages([file], ctx);
+  assert.deepEqual(r.uses.map(u => [u.name, u.input]), [['mcp__cowork__present_files', { files: [{ file_path: file }] }]]);
+  assert.deepEqual(r.synthetic.map(s => s.purpose), ['present']);
+  const plain = T.planImages(['C:\\x\\image.png'], { env: { cwd: 'C:\\x', platform: 'win32' }, tools: TOOLS.slice(0, 5) });
+  assert.deepEqual(plain.uses, []);
+  assert.ok(plain.text.includes('Image générée, enregistrée ici : C:\\x\\image.png'), plain.text);
+  assert.equal(T.imagesDir({ env: { cwd: 'C:\\x' } }), null);
+  // vu en vrai : conversation venue du site, sans montages Cowork (dossier de travail host-cwd) → « outputs » de la session ;
+  // un fichier hors des dossiers permis n'est jamais présenté en carte (l'app refusait : « Files must be under …\outputs »)
+  const S = 'C:\\Users\\bob\\AppData\\Local\\Claude-3p\\local-agent-mode-sessions\\a1b2c3d4\\00000000\\deadbeef';
+  const chatCtx = { env: { cwd: `${S}\\host-cwd`, platform: 'win32' }, tools: TOOLS };
+  assert.equal(T.imagesDir(chatCtx), `${S}\\outputs`);
+  assert.deepEqual(T.planImages([`${S}\\outputs\\image.png`], chatCtx).uses.map(u => u.name), ['mcp__cowork__present_files']);
+  const outside = T.planImages(['C:\\Users\\bob\\.fs-cli\\images\\image.png'], chatCtx);
+  assert.deepEqual(outside.uses, []);
+  assert.ok(outside.text.includes('C:\\Users\\bob\\.fs-cli\\images\\image.png'));
+});

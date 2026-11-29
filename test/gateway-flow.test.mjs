@@ -1447,3 +1447,76 @@ test('(résumé automatique, vu en vrai) modèles Claude : FS déclare ~0 jeton 
   assert.equal((await call(gw, ccReq(m))).sse.text, 'Trois.');
   checkInvariants(fake);
 });
+
+test('(effort) GPT ajouté au sélecteur de l\'app (alias local) : son effort règle la réflexion GPT du compte, une fois ; rien pour Claude', async t => {
+  const fsm = await import('node:fs');
+  const f = path.join(process.env.FS_CLI_HOME, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-astra': -1004 }));
+  t.after(() => fsm.rmSync(f, { force: true }));
+  const fake = fakeFs({ turns: ['Un.', 'Deux.', 'Trois.'] });
+  const calls = [];
+  fake.deps.getGptReasoning = async () => 'xhigh';
+  fake.deps.setGptReasoning = async level => { calls.push(level); return true; };
+  const { gw, lines } = await setup(t, {}, {}, { fake });
+  const m = [user('salut')];
+  const r1 = await call(gw, ccReq(m, { model: 'claude-fs-astra', body: { output_config: { effort: 'low' } } }));
+  assert.equal(fake.sent[0].agentId, -1004, 'l\'alias mène au bon modèle');
+  assert.deepEqual(calls, ['low']);
+  assert.ok(lines.some(l => l.event === 'effort' && l.avant === 'xhigh' && l['après'] === 'low'));
+  m.push(asst(r1), user('encore'));
+  const r2 = await call(gw, ccReq(m, { model: 'claude-fs-astra', body: { output_config: { effort: 'low' } } }));
+  assert.deepEqual(calls, ['low'], 'déjà réglé : pas de nouvel appel');
+  m.push(asst(r2), user('avec opus'));
+  await call(gw, ccReq(m, { model: 'claude-opus-5-5', body: { output_config: { effort: 'high' } } }));
+  assert.deepEqual(calls, ['low'], 'modèle Claude : le compte n\'est pas touché');
+});
+
+test('(vu en vrai, Discord 29/11) GPT et connecteur MCP nommé : rien n\'est joint au modèle (il refusait toute la demande), une ligne claire pour l\'utilisateur ; Claude garde la note', async t => {
+  const fsm = await import('node:fs');
+  const f = path.join(process.env.FS_CLI_HOME, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => fsm.rmSync(f, { force: true }));
+  const { fake, gw } = await setup(t, { turns: ['Oui.', 'Encore.', 'Avec Claude.'] });
+  const tools = [...structuredClone(BASE.body.tools || []),
+    { name: 'mcp__blender__get_objects_summary', description: 'Liste les objets de la scène Blender.', input_schema: { type: 'object', properties: {} } }];
+  const m = [user('mcp blender connecté ?')];
+  const r1 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.equal(fake.sent[0].agentId, -1004);
+  assert.doesNotMatch(fake.sent[0].content, /Info de FS-CLI|fs-mcp|serveur MCP/, 'rien sur le connecteur pour GPT');
+  assert.match(r1.sse.text, /^\(Les modèles GPT de France Student refusent les connecteurs MCP de ton PC \(blender\)/);
+  assert.match(r1.sse.text, /Oui\.$/);
+  m.push(asst(r1), user('et avec blender maintenant ?'));
+  const r2 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.doesNotMatch(r2.sse.text, /connecteurs MCP/, 'la ligne n\'est montrée qu\'une fois');
+  m.push(asst(r2), user('vas-y avec blender'));
+  await call(gw, ccReq(m, { model: 'claude-opus-5-5', body: { tools } }));
+  assert.match(fake.sent.at(-1).content, /serveur MCP « blender »/, 'modèle Claude : la note du connecteur part');
+  checkInvariants(fake);
+});
+
+test('(vu en vrai) image générée par GPT (« dessine un humain ») : enregistrée sur le PC et signalée, plus « aucune réponse » ; le modèle apprend où elle est', async t => {
+  const { fake, gw, lines } = await setup(t, { turns: [{ text: '', images: [{ id: 'img12345678', url: '/chats/chat-1/files/img12345678', ext: 'png', contentType: 'image/png' }] }, 'Ok.'] });
+  const saved = [];
+  const IMG = 'C:\\Users\\bob\\.fs-cli\\images\\image-img12345.png';
+  fake.deps.saveImage = async (im, dir) => { saved.push([im.url, dir]); return IMG; };
+  const m = [user('dessine un humain')];
+  const r1 = await call(gw, ccReq(m));
+  assert.deepEqual(saved, [['/chats/chat-1/files/img12345678', null]], 'hors Cowork : dossier d\'images de FS-CLI');
+  assert.doesNotMatch(r1.sse.text, /aucune réponse/);
+  assert.ok(r1.sse.text.includes(`Image générée, enregistrée ici : ${IMG}`), r1.sse.text);
+  assert.ok(lines.some(l => l.event === 'image' && l.n === 1));
+  m.push(asst(r1), user('mets-la en fond d\'écran'));
+  await call(gw, ccReq(m));
+  assert.ok(fake.sent[1].content.includes(`L'image générée a été enregistrée sur le PC de l'utilisateur : ${IMG}`), fake.sent[1].content);
+  checkInvariants(fake);
+});
+
+test('image générée mais téléchargement impossible : message clair (visible sur le site), pas « aucune réponse »', async t => {
+  const { fake, gw } = await setup(t, { turns: [{ text: '', images: [{ id: 'img1', url: '/chats/chat-1/files/img1', ext: 'png' }] }] });
+  fake.deps.saveImage = async () => { throw new Error('HTTP 403'); };
+  const r = await call(gw, ccReq([user('dessine un chat')]));
+  assert.match(r.sse.text, /a généré une image, mais elle n'a pas pu être récupérée/);
+  checkInvariants(fake);
+});

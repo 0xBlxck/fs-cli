@@ -268,6 +268,9 @@ Ce que tu obtiens :
 - au-dessus de la zone de message : le modèle qui répond, ton budget de chat restant et tes conversations du jour ;
 - tes skills (`~/.claude/skills`) et tes serveurs MCP de Claude Code dans l'app, plus `/fs-usage`, `/fs-conversations`, `/fs-reprendre` ;
 - tes conversations France Student dans la barre de gauche, avec leurs projets (synchronisées chaque minute, affichées au prochain démarrage de l'app) ; une conversation reprise continue dans la même conversation du site ;
+- les plugins officiels d'Anthropic dans **Répertoire › Plugins** (bibliothèques Claude Code, Cowork, Finance, Juridique, Sciences de la vie) ;
+- les images générées par GPT, affichées dans la conversation ;
+- une conversation supprimée dans l'app n'y revient plus ; pour la supprimer aussi sur le site (définitif, copie gardée dans `~/.fs-cli/claude-app/corbeille`) : `fs-cli app-sync --supprimer-sur-le-site oui` ;
 - `Ctrl+Alt+R` : synchronise tout de suite et relance l'app.
 
 À savoir :
@@ -277,6 +280,8 @@ Ce que tu obtiens :
 3. **Le sélecteur de l'app n'accepte que des modèles Claude** (règle de l'app) : pour GPT, utilise `/fs-modele`.
 4. **L'app ne relit ses conversations qu'à son démarrage** : une conversation créée ailleurs apparaît à la prochaine ouverture (ou `Ctrl+Alt+R`).
 5. **Les commandes de l'app sont des skills** : tape `/fs-modele`, pas `/fs:modele`.
+6. **Mode « Auto » de l'app : les commandes sont bloquées** (sa vérification de sécurité ne passe pas par France Student). Choisis « Demander les autorisations » ; pour un outil qui revient souvent, autorise-le une fois pour toutes.
+7. **Les modèles GPT de France Student refusent les connecteurs MCP** (Blender, Roblox Studio…) : c'est une règle du site. Pour eux, prends un modèle Claude.
 
 ---
 

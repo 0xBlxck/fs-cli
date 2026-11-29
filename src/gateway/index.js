@@ -24,6 +24,9 @@ import { synthId } from './ids.js';
 import { textCleaner } from '../native.js';
 import { hookVerdict } from '../goal.js';
 import { readImports } from '../fsexport.js';
+
+/** connecteur MCP demandé avec un modèle GPT de France Student (qui refuse les outils externes) */
+export const gptMcpNote = servers => `(Les modèles GPT de France Student refusent les connecteurs MCP de ton PC (${servers.join(', ')}) : c'est une règle de France Student. Pour ça, choisis un modèle Claude.)`;
 import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
 
 const MAX_IMAGES = 4;
@@ -223,6 +226,25 @@ export function createGateway(deps, opts = {}) {
     }
     if (cls.kind === 'main' && entry.conv?.agentId != null) lastAgentId = entry.conv.agentId;   // modèle qui vient de répondre (ligne d'état)
     return { outcome: out.outcome, chatId: entry.conv?.chatId || out.chatId || null };
+  }
+
+  /**
+   * Effort choisi dans le sélecteur de l'app pour un modèle GPT qu'on y a ajouté (alias local) → niveau de réflexion GPT du
+   * compte France Student (le seul réglage de FS, le même que sur le site et que /effort de FS-CLI). Rien pour les modèles
+   * Claude, ni pour un GPT choisi par /fs-modele (l'effort affiché est alors celui d'un modèle Claude). Réglage changé
+   * seulement quand il diffère de celui du compte.
+   */
+  let accountEffort;                                                     // undefined : pas encore lu
+  const EFFORT_TO_FS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'xhigh' };
+  async function applyEffort(agent, cls, body) {
+    const want = EFFORT_TO_FS[String(body?.output_config?.effort || '').toLowerCase()];
+    if (!want || agent?.provider !== 'openai' || typeof models.isAlias !== 'function' || !models.isAlias(cls.model)) return;
+    if (typeof deps.getGptReasoning !== 'function' || typeof deps.setGptReasoning !== 'function') return;
+    try {
+      if (accountEffort === undefined) accountEffort = await deps.getGptReasoning();
+      if (accountEffort === want) return;
+      if (await deps.setGptReasoning(want)) { line({ event: 'effort', avant: accountEffort ?? null, après: want }); accountEffort = want; }
+    } catch {}
   }
 
   /** Agent FS de la requête : le modèle demandé, sauf passage à Sonnet après un refus (gardé tant que /model ne change pas). */
@@ -497,6 +519,7 @@ export function createGateway(deps, opts = {}) {
     }
 
     const agent = await agentFor(found, cls);
+    await applyEffort(agent, cls, body);
     let conv = found;
     let kind = delta.kind;
     if (kind === 'join') kind = 'resume';                    // génération acceptée par un processus précédent : on se rattache
@@ -635,8 +658,19 @@ export function createGateway(deps, opts = {}) {
       return { outcome: 'local', chatId: conv.chatId };
     }
     // serveur MCP nommé par l'utilisateur (« avec le mcp leboncoin ») : ses outils et la commande fs-mcp, une fois par conversation
-    for (const s of mcpNamed(u.text, tools).filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
-    aiguillage(conv, u.text, body, tools, env);
+    // GPT de France Student : ses consignes FS lui font refuser tout ce qui ressemble à un outil externe (MCP, fs-mcp, guide à
+    // suivre) et il refusait alors TOUTE la demande (vu en vrai, Discord 29/11) : rien n'est joint, un connecteur nommé est
+    // signalé à l'utilisateur. Les modèles Claude gardent les connecteurs et l'aiguillage.
+    if (agent?.provider === 'openai') {
+      const named = mcpNamed(u.text, tools);
+      if (named.length && !(conv.gptMcpWarned || []).some(x => named.includes(x))) {
+        prefix.push(gptMcpNote(named));
+        conv.gptMcpWarned = [...(conv.gptMcpWarned || []), ...named];
+      }
+    } else {
+      for (const s of mcpNamed(u.text, tools).filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
+      aiguillage(conv, u.text, body, tools, env);
+    }
     extras.images = await uploadImages(u.images);
 
     const send = buildSend(conv, delta, agent, env, extras);

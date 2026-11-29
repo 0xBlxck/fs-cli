@@ -46,8 +46,30 @@ export function keepUserModels(claudeModels, current, aliasNames) {
   return [...claudeModels, ...kept];
 }
 
+/**
+ * Bibliothèques de plugins officielles d'Anthropic (celles que l'app propose elle-même aux organisations : réglage
+ * allowedPluginMarketplaces). Sans elles, le Répertoire › Plugins de l'app est vide en mode passerelle (« Votre organisation
+ * n'a pas fourni de plugins »). « available » : listées dans le Répertoire, chacun installe ce qu'il veut ; l'app les
+ * télécharge elle-même depuis GitHub et les tient à jour.
+ */
+export const PLUGIN_MARKETPLACES = [
+  { source: 'github', repo: 'anthropics/claude-plugins-official' },   // plugins Claude Code (claude.com/marketplace)
+  { source: 'github', repo: 'anthropics/knowledge-work-plugins' },    // plugins Cowork
+  { source: 'github', repo: 'anthropics/financial-services' },
+  { source: 'github', repo: 'anthropics/claude-for-legal' },
+  { source: 'github', repo: 'anthropics/life-sciences' },
+];
+
+/** bibliothèques officielles + celles déjà déclarées (par l'utilisateur ou son administrateur), sans doublon */
+export function keepMarketplaces(current) {
+  const id = m => String(m?.repo || m?.url || '').trim().toLowerCase().replace(/^https?:\/\/github\.com\//, '').replace(/\/+$/, '').replace(/\.git$/, '');
+  const have = new Set(PLUGIN_MARKETPLACES.map(id));
+  const kept = (Array.isArray(current) ? current : []).filter(m => m && typeof m === 'object' && id(m) && !have.has(id(m)));
+  return [...PLUGIN_MARKETPLACES, ...kept];
+}
+
 /** valeurs des réglages gérés (texte ; JSON pour les objets) */
-export function policyValues({ url, token, version, statusCommand, claudeModels }) {
+export function policyValues({ url, token, version, statusCommand, claudeModels, marketplaces = PLUGIN_MARKETPLACES }) {
   return {
     inferenceProvider: 'gateway',
     inferenceGatewayBaseUrl: url,
@@ -55,6 +77,7 @@ export function policyValues({ url, token, version, statusCommand, claudeModels 
     inferenceGatewayAuthScheme: 'bearer',
     ...managedSettings({ version, statusLauncher: statusCommand, claudeModels }),
     claudeAiImport: JSON.stringify({ enabled: true }),
+    allowedPluginMarketplaces: JSON.stringify(marketplaces),
   };
 }
 
@@ -145,12 +168,12 @@ export function shortcutDirs(env = process.env) {
 /**
  * Plan d'installation (rien n'est fait ici). → { values, files, programDir, statusCommand, gateway, refresh, backupFile, url }
  */
-export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, port = APP_PORT, env = process.env }) {
+export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, marketplaces, port = APP_PORT, env = process.env }) {
   const programDir = statusProgramDir({ env, platform: 'win32' });
   const stage = path.join(fsHome, 'claude-app', 'programme');
   const prog = writeStatusProgram({ dir: stage, target: programDir, node, platform: 'win32' });
   const url = `http://127.0.0.1:${port}`;
-  const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels });
+  const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels, marketplaces: keepMarketplaces(marketplaces) });
   return {
     url, values, programDir, statusCommand: prog.command,
     files: prog.files.map(f => ({ from: f, to: path.win32.join(programDir, path.basename(f)) })),

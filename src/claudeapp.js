@@ -16,7 +16,17 @@ export const MARKETPLACE_NAME = 'france-student';
 export function appDirs({ env = process.env, home = os.homedir(), platform = process.platform } = {}) {
   if (platform === 'win32') {
     const local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
-    return { thirdParty: path.join(local, 'Claude-3p') };
+    const real = path.join(local, 'Claude-3p');
+    // app du Microsoft Store : Windows peut ranger ses données dans le dossier du paquet (LocalCache) au lieu du vrai dossier
+    if (!fs.existsSync(real)) {
+      try {
+        for (const p of fs.readdirSync(path.join(local, 'Packages')).filter(n => /^Claude_/i.test(n))) {
+          const v = path.join(local, 'Packages', p, 'LocalCache', 'Local', 'Claude-3p');
+          if (fs.existsSync(v)) return { thirdParty: v };
+        }
+      } catch {}
+    }
+    return { thirdParty: real };
   }
   if (platform === 'darwin') return { thirdParty: path.join(home, 'Library', 'Application Support', 'Claude-3p') };
   return { thirdParty: path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Claude-3p') };

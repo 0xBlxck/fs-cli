@@ -493,6 +493,20 @@ export async function realDeps() {
     fetchChat: api.fetchChat,
     searchChats: api.searchChats,
     compactChat: api.compactChat,
+    /** image générée par France Student → fichier (dossier donné : livrables de Cowork ; sinon ~/.fs-cli/images) → chemin */
+    saveImage: async (im, dir) => {
+      const data = await api.fetchApiFile(im.url);
+      const ext = String(im.ext || 'png').replace(/[^\w]/g, '') || 'png';
+      const name = `image-${new Date().toISOString().slice(0, 10)}-${String(im.id || Date.now()).replace(/[^\w-]/g, '').slice(0, 8)}.${ext}`;
+      const target = dir || path.join(HOME_DIR, 'images');
+      fs.mkdirSync(target, { recursive: true });
+      const file = path.join(target, name);
+      fs.writeFileSync(file, data);
+      return file;
+    },
+    /** niveau de réflexion GPT du compte France Student (réglage du site, comme /effort) */
+    getGptReasoning: async () => (await api.requestJson('GET', '/user/instructions')).data?.gptReasoning ?? null,
+    setGptReasoning: async level => { const r = await api.requestJson('PATCH', '/user/instructions', { gptReasoning: level }); return r.status >= 200 && r.status < 300; },
     /** occupation réelle du contexte d'un chat : { usedTokens, contextWindow, compactThreshold } | null */
     chatContext: async id => { const r = await api.requestJson('GET', `/chats/${encodeURIComponent(id)}/context`); return r.status === 200 ? r.data : null; },
     uploadFile: api.uploadFile,
@@ -758,7 +772,7 @@ export async function runGatewayCmd(argv, io = {}) {
         const pend = await import('../appinstall-run.js');
         const refresher = startAppRefresher({ thirdParty, activity, log: o2 => file.line(o2), onStopped: () => { const r = pend.installPendingSkills({ thirdParty }); if (r.done) file.line({ event: 'app-skills', added: r.added, updated: r.updated }); } });
         if (pend.skillsPending()) { const r = pend.installPendingSkills({ thirdParty }); if (!r.done) refresher.markDirty(); }
-        const stopLoop = startAutoSync({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id) },
+        const stopLoop = startAutoSync({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id), deleteChat: id => api.deleteChat(id) },
           { thirdParty, fsHome: HOME_DIR, log: o2 => file.line(o2), onChange: () => refresher.markDirty() });
         stopSync = () => { stopLoop(); refresher.stop(); };
         file.line({ event: 'app-sync', démarrée: true });

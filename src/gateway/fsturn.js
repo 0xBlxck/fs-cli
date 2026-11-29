@@ -5,13 +5,13 @@
 // documents du site écrits par des Write synthétiques, puis émission des tool_use APRÈS la sauvegarde de l'état (I4).
 // Ce module n'écrit rien sur le disque lui-même : tout passe par ctx.store, et le réseau par ctx.deps (injectables).
 import { textCleaner, FIREWALL_NOTE } from '../native.js';
-import { documentsOf, FIREWALL_NETWORK } from '../api.js';
+import { documentsOf, imagesOf, FIREWALL_NETWORK } from '../api.js';
 import { firewallContentMessage } from '../firewall.js';
 import { tag } from '../chats.js';
 import { CONTINUE_FR } from './context.js';
 import { fpAssistant } from './transcript.js';
 import { pushAnchor } from './store.js';
-import { planToolUses, planDocuments, LOCAL } from './toolmap.js';
+import { planToolUses, planDocuments, planImages, imagesDir, LOCAL } from './toolmap.js';
 import { assertClean } from './outbound.js';
 import { isRefusal, nextRefusalStep, switchAgentId, switchNote, modelKeptNote, errorKind, httpErrorFor, MESSAGES, CLARIFY } from './recover.js';
 
@@ -342,7 +342,7 @@ async function readBack(conv, h, st, ctx) {
   const content = String(last.content ?? '');
   const missing = content.startsWith(st.received) ? content.slice(st.received.length) : (st.received ? '' : content);
   if (missing) h.onText(missing);
-  return { last, result: { text: content, toolCalls: Array.isArray(last.toolCalls) ? last.toolCalls : [], usage: last.tokenUsage || null, documents: documentsOf(last.parts) } };
+  return { last, result: { text: content, toolCalls: Array.isArray(last.toolCalls) ? last.toolCalls : [], usage: last.tokenUsage || null, documents: documentsOf(last.parts), images: imagesOf(last.parts) } };
 }
 
 /**
@@ -514,12 +514,14 @@ async function turn(conv, send, reply, ctx) {
   if (calls.length) conv.refusal.toolsSeen = true;
   if (docs.text) reply.text((reply.emittedText ? '\n\n' : '') + docs.text);
   if (r.lost) reply.text((reply.emittedText ? '\n\n' : '') + String(r.lostText || MESSAGES.lost).replace(/^\n+/, ''));
+  const imgs = await takeImages(conv, r, ctx);
+  if (imgs?.text) reply.text((reply.emittedText ? '\n\n' : '') + imgs.text);
 
-  const uses = r.lost ? [] : [...plan.uses, ...docs.uses];
+  const uses = r.lost ? [] : [...plan.uses, ...docs.uses, ...(imgs?.uses || [])];
   if (!uses.length && !reply.hasContent) reply.text(EMPTY_TEXT);
   conv.fs.pending = r.lost ? [] : plan.pending;
   conv.fs.state = r.lost ? 'uncertain' : plan.pending.length ? 'pending' : 'idle';
-  conv.fs.synthetic = r.lost ? [] : [...plan.synthetic, ...docs.synthetic];
+  conv.fs.synthetic = r.lost ? [] : [...plan.synthetic, ...docs.synthetic, ...(imgs?.synthetic || [])];
   conv.fs.partial = null;
   conv.fs.inflightKey = null;
   if (Number.isFinite(r.usage?.promptTokenCount)) conv.fsPromptTokens = r.usage.promptTokenCount;
@@ -541,6 +543,30 @@ async function turn(conv, send, reply, ctx) {
 /** Contexte de toolmap pour ce chat (le chatId peut avoir changé : nouveau chat, emprunt, chat bare). */
 // artifacts : pages déjà ouvertes en artefact dans l'app Claude (chemin → identifiant), pour les mettre à jour au lieu d'en recréer
 const toolCtx = (conv, ctx) => ({ ...ctx.toolCtx, chatId: conv.chatId, readSet: conv.readSet, artifacts: (conv.artifacts ||= {}) });
+
+/**
+ * Images générées par France Student à ce tour (GPT « dessine… ») : enregistrées par deps.saveImage (livrables de Cowork,
+ * sinon le dossier d'images de FS-CLI) puis montrées dans l'app. Avant, la réponse n'avait pas de texte : « aucune réponse ».
+ * Le modèle apprend au tour suivant où est le fichier. → { uses, synthetic, text } | null
+ */
+async function takeImages(conv, r, ctx) {
+  if (r.lost || (!r.sawImage && !r.images?.length) || typeof ctx.deps.saveImage !== 'function') return null;
+  let list = r.images || [];
+  if (!list.length && conv.chatId) {                                       // image encore en cours à la fin du flux : relue sur le site
+    try { const last = messagesOf(await ctx.deps.fetchChat(conv.chatId)).at(-1); if (last?.role === 'assistant') list = imagesOf(last.parts); } catch {}
+  }
+  if (!list.length) return null;
+  const tc = toolCtx(conv, ctx);
+  const files = [];
+  for (const im of list.slice(0, 4)) {
+    try { const f = await ctx.deps.saveImage(im, imagesDir(tc)); if (f) files.push(f); }
+    catch (e) { ctx.log?.({ event: 'image', erreur: String(e?.message || e).slice(0, 120) }); }
+  }
+  if (!files.length) return { uses: [], synthetic: [], text: MESSAGES.imageLost };
+  conv.laterNotes = [...(conv.laterNotes || []), `(L'image générée a été enregistrée sur le PC de l'utilisateur : ${files.join(', ')}.)`];
+  ctx.log?.({ event: 'image', n: files.length });
+  return planImages(files, tc);
+}
 
 /**
  * Réponse que Claude Code n'a pas reçue en entier : on garde l'empreinte de la réponse d'AVANT (celle qui terminera son

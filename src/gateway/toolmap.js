@@ -681,6 +681,40 @@ export function planDocuments(docs, ctx) {
 }
 
 /**
+ * Dossier où ranger une image générée par France Student : livrables de la session de l'app (les seuls fichiers que
+ * present_files accepte, avec les dossiers connectés), sinon null (l'appelant choisit). Vu en vrai : une conversation venue du
+ * site n'a pas de montages Cowork, son dossier de travail est …\local-agent-mode-sessions\<compte>\<org>\<session>\host-cwd
+ * → le dossier « outputs » à côté (« Files must be under …\<session>\outputs »).
+ */
+export function imagesDir(ctx) {
+  const out = ctx.env?.sandbox?.mounts?.find(m => m.outputs)?.host;
+  if (out) return out;
+  const cwd = String(ctx.env?.cwd || '');
+  const m = /^(.*[\\/]local-agent-mode-sessions[\\/][^\\/]+[\\/][^\\/]+[\\/][^\\/]+)[\\/](?:host-cwd|outputs)(?:[\\/].*)?$/i.exec(cwd);
+  return m ? `${m[1]}${cwd.includes('\\') ? '\\' : '/'}outputs` : null;
+}
+
+/**
+ * Images générées par France Student (GPT « dessine… »), déjà enregistrées sur le PC (files : chemins) → montrées dans
+ * l'app : carte de fichier (present_files, seulement pour un fichier du dossier des livrables), sinon une ligne avec le chemin.
+ * → { uses, synthetic, text }
+ */
+export function planImages(files, ctx) {
+  const avail = availOf(ctx);
+  const list = (files || []).filter(Boolean).slice(0, 12);
+  if (!list.length) return { uses: [], synthetic: [], text: '' };
+  const dir = imagesDir(ctx);
+  const inside = f => !!dir && String(f).toLowerCase().startsWith(String(dir).toLowerCase());
+  if (avail.has(PRESENT_TOOL) && list.every(inside)) {
+    const id = synthId('present');
+    const P_ = P(ctx.env || {});
+    return { uses: [{ id, name: PRESENT_TOOL, input: { files: list.map(file_path => ({ file_path })) } }],
+      synthetic: [{ ccId: id, purpose: 'present', path: list[0], name: P_.basename(list[0]), title: '' }], text: '' };
+  }
+  return { uses: [], synthetic: [], text: list.map(f => `(Image générée, enregistrée ici : ${f})`).join('\n') };
+}
+
+/**
  * Micro-tour local (§ 3.6) : pour chaque appel Edit/Write refusé faute de lecture, [Read (id s|read), même Edit/Write
  * (id r|chatId|callId|1)]. Met à jour p.ccId et p.retried. Renvoie { uses, synthetic }.
  */

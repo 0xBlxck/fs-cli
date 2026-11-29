@@ -1,6 +1,13 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.58.0', items: [
+    'App Claude : les plugins officiels d’Anthropic dans Répertoire › Plugins (relance `fs-cli app-install` une fois pour les avoir)',
+    'App Claude : les images générées par GPT s’affichent dans la conversation (avant : « aucune réponse »)',
+    'App Claude : GPT ne refuse plus tout quand tu nommes un connecteur (Blender, Roblox…), il te dit de prendre un modèle Claude pour ça',
+    'App Claude : une conversation supprimée dans l’app ne revient plus ; `fs-cli app-sync --supprimer-sur-le-site oui` la supprime aussi sur le site',
+    '`fs-cli app-sync` dit quoi faire quand l’app n’a encore aucune conversation',
+  ] },
   { version: '3.57.3', items: [
     'Longues conversations : résumées automatiquement à 100 000 jetons, pour consommer beaucoup moins de budget (`fs claude` et app Claude)',
   ] },

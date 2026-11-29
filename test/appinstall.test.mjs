@@ -27,12 +27,14 @@ test('plan : réglages complets de l\'app, programme de ligne d\'état sous Prog
   const p = A.planInstall({ fsHome: home, node: 'C:\\Program Files\\nodejs\\node.exe', cliJs: 'C:\\fs\\cli.js', token: 'jeton', version: '9.9.9',
     claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' } });
   assert.equal(p.url, 'http://127.0.0.1:8787');
-  assert.deepEqual(Object.keys(p.values).sort(), ['claudeAiImport', 'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceGatewayBaseUrl', 'inferenceModels',
+  assert.deepEqual(Object.keys(p.values).sort(), ['allowedPluginMarketplaces', 'claudeAiImport', 'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceGatewayBaseUrl', 'inferenceModels',
     'inferenceProvider', 'managedMcpServers', 'organizationAnnouncement', 'sessionStatusLine'].sort());
   assert.equal(p.values.inferenceProvider, 'gateway');
   assert.equal(p.values.inferenceGatewayApiKey, 'jeton');
   assert.deepEqual(JSON.parse(p.values.sessionStatusLine), { command: 'C:\\Program Files\\FS-CLI\\statusline.cmd' });
   assert.deepEqual(JSON.parse(p.values.claudeAiImport), { enabled: true });
+  assert.deepEqual(JSON.parse(p.values.allowedPluginMarketplaces).map(m => m.repo), ['anthropics/claude-plugins-official', 'anthropics/knowledge-work-plugins',
+    'anthropics/financial-services', 'anthropics/claude-for-legal', 'anthropics/life-sciences'], 'Répertoire › Plugins : les bibliothèques officielles');
   assert.ok(Object.values(p.values).every(v => typeof v === 'string'), 'réglages Windows : du texte');
   assert.deepEqual(p.files.map(f => path.win32.basename(f.to)).sort(), ['statusline.cmd', 'statusline.mjs']);
   assert.ok(p.files.every(f => fs.existsSync(f.from)), 'fichiers préparés avant l\'accord administrateur');
@@ -73,4 +75,18 @@ test('installation relancée : les modèles ajoutés par l\'utilisateur (son fic
   assert.deepEqual(out.map(m => m.name), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'mon-modele']);
   assert.deepEqual(A.keepUserModels(claude, current, []).length, 3, 'sans fichier d\'alias : la liste Claude seule');
   assert.deepEqual(A.keepUserModels(claude, null, ['x']).length, 3);
+});
+
+test('installation relancée : les bibliothèques de plugins déjà déclarées sont gardées, les officielles pas en double', () => {
+  const out = A.keepMarketplaces([
+    { source: 'github', repo: 'Anthropics/claude-plugins-official' },
+    { source: 'git', url: 'https://github.com/anthropics/knowledge-work-plugins.git' },
+    { source: 'github', repo: 'salesforce/salesforce-skills', ref: 'claude-prod' },
+    null, 'texte',
+  ]);
+  assert.deepEqual(out.map(m => m.repo || m.url), ['anthropics/claude-plugins-official', 'anthropics/knowledge-work-plugins', 'anthropics/financial-services',
+    'anthropics/claude-for-legal', 'anthropics/life-sciences', 'salesforce/salesforce-skills']);
+  assert.equal(out.at(-1).ref, 'claude-prod', 'entrée de l\'utilisateur gardée telle quelle');
+  assert.equal(A.keepMarketplaces(null).length, 5);
+  assert.ok(A.PLUGIN_MARKETPLACES.every(m => !m.installationPreference), 'rien n\'est installé de force : chacun choisit dans le Répertoire');
 });

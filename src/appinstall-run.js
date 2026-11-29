@@ -59,11 +59,12 @@ export function installSkillsNow({ thirdParty = appDirs().thirdParty, skillsDir 
 export function installPendingSkills(opts) { return fs.existsSync(pendingFile()) ? installSkillsNow(opts) : { done: false, why: 'rien à faire' }; }
 export const skillsPending = () => fs.existsSync(pendingFile());
 
-/** liste « inferenceModels » actuelle des réglages de l'app ([] si aucune) */
-async function currentModels() {
-  const r = await powershell(`try { (Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop).inferenceModels } catch { '' }`);
+/** liste JSON actuelle d'un réglage de l'app (inferenceModels, allowedPluginMarketplaces) ; [] si aucune */
+async function currentPolicyList(name) {
+  const r = await powershell(`try { (Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop).${name} } catch { '' }`);
   try { const j = JSON.parse(r.stdout.trim() || '[]'); return Array.isArray(j) ? j : []; } catch { return []; }
 }
+const currentModels = () => currentPolicyList('inferenceModels');
 /** noms de modèles définis par l'utilisateur dans son fichier d'alias local (claude-app/model-aliases.json) */
 function userAliases() {
   try { const j = JSON.parse(fs.readFileSync(path.join(HOME_DIR, 'claude-app', 'model-aliases.json'), 'utf8')); return Object.keys(j || {}); } catch { return []; }
@@ -87,7 +88,8 @@ export async function runAppInstall() {
   const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
   const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
   const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version,
-    claudeModels: A.keepUserModels(A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []), await currentModels(), userAliases()) });
+    claudeModels: A.keepUserModels(A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []), await currentModels(), userAliases()),
+    marketplaces: await currentPolicyList('allowedPluginMarketplaces') });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
 
   // 1. réglages de l'app + programme de ligne d'état (un accord administrateur)
