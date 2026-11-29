@@ -34,7 +34,7 @@ test('plan : réglages complets de l\'app, programme de ligne d\'état sous Prog
   assert.deepEqual(JSON.parse(p.values.sessionStatusLine), { command: 'C:\\Program Files\\FS-CLI\\statusline.cmd' });
   assert.deepEqual(JSON.parse(p.values.claudeAiImport), { enabled: true });
   assert.ok(Object.values(p.values).every(v => typeof v === 'string'), 'réglages Windows : du texte');
-  assert.deepEqual(p.files.map(f => path.basename(f.to)).sort(), ['statusline.cmd', 'statusline.mjs']);
+  assert.deepEqual(p.files.map(f => path.win32.basename(f.to)).sort(), ['statusline.cmd', 'statusline.mjs']);
   assert.ok(p.files.every(f => fs.existsSync(f.from)), 'fichiers préparés avant l\'accord administrateur');
   assert.deepEqual(p.gateway, { target: 'conhost.exe', args: ['--headless', 'C:\\Program Files\\nodejs\\node.exe', 'C:\\fs\\cli.js', 'gateway', '--fs-port', '8787'] });
   assert.deepEqual(p.refresh.args.slice(-1), ['app-refresh']);
