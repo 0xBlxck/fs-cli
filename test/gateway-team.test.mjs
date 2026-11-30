@@ -39,7 +39,9 @@ test('projet existant sans fichier cité → une part par fichier de travail du 
     'C:\\proj\\css': ['style.css'], 'C:\\proj\\js': ['main.js', 'api.js'],
     'C:\\proj\\node_modules': ['x.js'], 'C:\\proj\\.git': ['y.js'],
   });
-  assert.deepEqual(T.projectFiles('C:\\proj', { readdir, sep: '\\' }), ['index.html', 'css\\style.css', 'js\\api.js', 'js\\main.js']);
+  assert.deepEqual(T.projectFiles('C:\\proj', { readdir, pathMod: 'win32' }), ['index.html', 'css\\style.css', 'js\\api.js', 'js\\main.js']);
+  const posix = fakeDir({ '/home/bob/site': ['index.html', 'css/'], '/home/bob/site/css': ['style.css'] });
+  assert.deepEqual(T.projectFiles('/home/bob/site', { readdir: posix, pathMod: 'posix' }), ['index.html', 'css/style.css'], 'chemins du PC de l\'utilisateur, pas de la machine des tests');
   const tp = T.planTeam({ text: 'lance 3 agents pour améliorer mon site stp', env, tools: TOOLS, quota, readdir });
   assert.equal(tp.mode, 'fichiers du projet');
   assert.equal(tp.n, 3);

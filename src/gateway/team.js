@@ -32,22 +32,26 @@ function defaultReaddir(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).map(e => ({ name: e.name, dir: e.isDirectory(), file: e.isFile() }));
 }
 
+/** module path du PC de l'utilisateur (env.pathMod), jamais celui de la machine qui fait tourner la passerelle */
+const P = pathMod => (pathMod === 'win32' ? path.win32 : pathMod === 'posix' ? path.posix : path);
+
 /**
  * Fichiers de travail d'un projet existant (chemins relatifs au dossier, séparateur du PC), profondeur ≤ 3, dossiers
  * techniques ignorés, fichiers de premier niveau d'abord. [] si le dossier est illisible. readdir injectable (tests).
  */
-export function projectFiles(dir, { readdir = defaultReaddir, sep = path.sep, depth = 3 } = {}) {
+export function projectFiles(dir, { readdir = defaultReaddir, pathMod = null, depth = 3 } = {}) {
+  const M = P(pathMod);
   const out = [];
   let scanned = 0;
   const walk = (abs, rel, d) => {
     let entries;
     try { entries = readdir(abs); } catch { return; }
     const files = entries.filter(e => e.file && PRIMARY.test(e.name)).map(e => e.name).sort();
-    for (const f of files) { out.push(rel ? `${rel}${sep}${f}` : f); if (++scanned >= MAX_SCAN) return; }
+    for (const f of files) { out.push(rel ? `${rel}${M.sep}${f}` : f); if (++scanned >= MAX_SCAN) return; }
     if (d >= depth) return;
     for (const e of entries.filter(e => e.dir && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.')).sort((a, b) => a.name.localeCompare(b.name))) {
       if (scanned >= MAX_SCAN) return;
-      walk(path.join(abs, e.name), rel ? `${rel}${sep}${e.name}` : e.name, d + 1);
+      walk(M.join(abs, e.name), rel ? `${rel}${M.sep}${e.name}` : e.name, d + 1);
     }
   };
   walk(dir, '', 1);
@@ -60,7 +64,7 @@ function projectUnits(task, dir, opts) {
   if (files.length < 2 || files.length > MAX_FILES) return null;
   return files.map(f => {
     const role = roleOf(f);
-    return { titre: path.basename(f).slice(0, 24), files: [f], consigne: `fais ta part de « ${task} » sur ${f}${role ? ` (${role})` : ''}` };
+    return { titre: P(opts.pathMod).basename(f).slice(0, 24), files: [f], consigne: `fais ta part de « ${task} » sur ${f}${role ? ` (${role})` : ''}` };
   });
 }
 
@@ -86,7 +90,7 @@ export function planTeam({ text, env, tools = [], provider = 'anthropic', quota 
   const want = team.agents ? Math.min(team.agents, allowed) : null;
   let { task, plan, mode, note } = buildPlan(team.task, { n: want });
   if (!/^(explicite|automatique)$/.test(mode)) {                                // rien de précis dans la demande : les fichiers du projet existant
-    const units = projectUnits(task, dir, { readdir });
+    const units = projectUnits(task, dir, { readdir, pathMod: env?.pathMod || null });
     if (units) {
       const k = Math.min(units.length, want ?? Math.min(units.length, 4), allowed);
       plan = k >= units.length ? units : roundRobin(units, k).map(g => ({ titre: g.length > 1 ? `${g[0].titre}+${g.length - 1}` : g[0].titre, files: g.flatMap(u => u.files), consigne: g.map(u => u.consigne).join(' ; ') }));
