@@ -229,6 +229,12 @@ export function openStore(dir, { now = Date.now, log = () => {}, flows = 3, maxC
    * @param {(import('./types.js').UserTurn|import('./types.js').AssistantTurn)[]} turns
    * @returns {Conv|null}
    */
+  /** conversation d'une clé « session|agent » exactement, sans repli (ancre, marqueur, ids) ; null sinon */
+  function findKey(key) {
+    refreshIndex();
+    return get(index.sessions[key]) || null;
+  }
+
   function find(cls, turns = []) {
     const key = `${cls?.sessionId}|${cls?.agentId || 'main'}`;
     refreshIndex();
@@ -362,7 +368,7 @@ export function openStore(dir, { now = Date.now, log = () => {}, flows = 3, maxC
 
   function flowState() { return { active, waiting: waiting.length, max: maxFlows }; }
 
-  return { find, create, save, lock, acquireFlow, recentGatewayChat, prune, get, list, setFlows, flowState, dir };
+  return { find, findKey, create, save, lock, acquireFlow, recentGatewayChat, prune, get, list, setFlows, flowState, dir };
 }
 
 function abortError() {

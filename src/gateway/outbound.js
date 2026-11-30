@@ -106,7 +106,7 @@ export function buildSend(conv, delta, agent, env, extras = {}) {
   if (agent.native) send.clientTools = conv.planMode ? [...READ_TOOLS] : [...CLIENT_TOOLS];
   const pre = () => preamble(env, {
     sid: conv.sid, claudeMd: u.claudeMd, provider: agent.provider, shellTool: extras.shellTool, date: extras.date ?? u.date, claudeTools: extras.claudeTools || '',
-    forceClaudeMd: !!extras.forceClaudeMd, bare: !!conv.bare,
+    forceClaudeMd: !!extras.forceClaudeMd, bare: !!conv.bare, memory: extras.memory || '',
   });
   if (!send.chatId) {
     const head = conv.bare ? tag(conv.sid, 'cc') : pre();

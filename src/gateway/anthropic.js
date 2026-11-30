@@ -163,6 +163,7 @@ export class Reply {
   text(delta) {
     const t = delta == null ? '' : String(delta);
     if (!t || this._phase !== 'open') return;
+    if (this._open !== null && this._blocks[this._open].type === 'thinking') this._closeText();   // la réflexion précède le texte
     if (this._open === null) {
       const index = this._blocks.length;
       this._blocks.push({ type: 'text' });
@@ -171,6 +172,20 @@ export class Reply {
     }
     this._text += t;
     this._push('content_block_delta', { type: 'content_block_delta', index: this._open, delta: { type: 'text_delta', text: t } });
+  }
+
+  /** Réflexion du modèle (résumé de raisonnement de France Student) : bloc « thinking », affiché replié par Claude Code. */
+  thinking(delta) {
+    const t = delta == null ? '' : String(delta);
+    if (!t || this._phase !== 'open') return;
+    if (this._open !== null && this._blocks[this._open].type !== 'thinking') this._closeText();
+    if (this._open === null) {
+      const index = this._blocks.length;
+      this._blocks.push({ type: 'thinking' });
+      this._open = index;
+      this._push('content_block_start', { type: 'content_block_start', index, content_block: { type: 'thinking', thinking: '' } });
+    }
+    this._push('content_block_delta', { type: 'content_block_delta', index: this._open, delta: { type: 'thinking_delta', thinking: t } });
   }
 
   /** Émet un bloc tool_use complet : start (input {}), un seul input_json_delta analysable, stop. */
@@ -325,6 +340,8 @@ export class Reply {
     if (this._open === null) return;
     const index = this._open;
     this._open = null;
+    // bloc de réflexion : signature vide (pas de signature Anthropic ici ; Claude Code l'affiche, la passerelle l'ignore au retour)
+    if (this._blocks[index].type === 'thinking') this._push('content_block_delta', { type: 'content_block_delta', index, delta: { type: 'signature_delta', signature: '' } });
     this._push('content_block_stop', { type: 'content_block_stop', index });
   }
 

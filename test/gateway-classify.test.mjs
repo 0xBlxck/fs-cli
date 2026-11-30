@@ -151,9 +151,17 @@ test('/btw (querySource side_question) → side_question, même avec le system, 
   assert.equal(kind(fork('Ceci est une question : <system-reminder> ? non')), 'main');
 });
 
-test('forks et agents internes avec outils (mémoire, rêve, hooks, recherche de sessions) → background_other, jamais main', () => {
-  assert.equal(kind(fork('You are now acting as the memory extraction subagent. Analyze the most recent ~6 messages above and use them to update your persistent memory systems.')), 'background_other');
-  assert.equal(kind(fork('# Dream: Memory Consolidation\n\nYou are performing a dream — a reflective pass over your memory files.')), 'background_other');
+test('forks et agents internes avec outils : mémoire et rêve → memory (clé « memory », tâche extract/dream) ; hooks, recherche de sessions → background_other, jamais main', () => {
+  const ext = fork('You are now acting as the memory extraction subagent. Analyze the most recent ~6 messages above and use them to update your persistent memory systems.');
+  const c1 = classify(ext.body, ext.headers);
+  assert.equal(c1.kind, 'memory');
+  assert.equal(c1.agentId, 'memory', 'sa propre conversation de passerelle, jamais celle de la session principale');
+  assert.equal(c1.memory, 'extract');
+  const dr = fork('# Dream: Memory Consolidation\n\nYou are performing a dream — a reflective pass over your memory files.');
+  assert.equal(classify(dr.body, dr.headers).memory, 'dream');
+  const noTools = fork('You are now acting as the memory extraction subagent. Analyze the most recent ~6 messages above and use them to update your persistent memory systems.');
+  noTools.body.tools = [];
+  assert.equal(kind(noTools), 'background_other', 'sans outils : rien à écrire, réponse locale');
   for (const sys of ['You are verifying a stop condition in Claude Code. Your task is to verify that the agent completed the given plan.',
     'You are evaluating a PreToolUse hook in Claude Code. Your task is to evaluate the condition described in the user message.',
     'You are searching for past Claude Code conversation sessions on behalf of the user.']) {

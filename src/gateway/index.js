@@ -29,6 +29,7 @@ import { readImports } from '../fsexport.js';
 export const gptMcpNote = servers => `(Les modèles GPT de France Student refusent les connecteurs MCP de ton PC (${servers.join(', ')}) : c'est une règle de France Student. Pour ça, choisis un modèle Claude.)`;
 import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
 import { planTeam, teamUses, teamReport } from './team.js';
+import { MEMORY_MIN_MS, memoryDirFrom, memoryFromMessages, memoryExcerpt, memoryNote, memoryInstruction, recentExchanges, readMemoryChat, saveMemoryChat } from './memory.js';
 
 const MAX_IMAGES = 4;
 const LOCAL_KINDS_WITH_CONV = new Set(['compact', 'away_summary']);
@@ -165,30 +166,53 @@ export function createGateway(deps, opts = {}) {
   }
 
   /** --fs-web : recherche web dans un chat annexe réutilisé (side.json), texte seul, réponse en un bloc texte. */
-  async function webSearch(res, body, cls, est) {
+  /**
+   * Recherche web par France Student, dans la conversation « web » du jour (une seule, réutilisée : 1 conversation du quota
+   * au plus par jour). → { text, sources:[{title,url}], usage } ; onText(delta) facultatif pour le flux. Lève en cas d'échec.
+   */
+  async function searchWeb(query, { onText = null, onAccepted = null } = {}) {
     const sideFile = path.join(dir, 'side.json');
     let side = null;
     try { side = JSON.parse(fs.readFileSync(sideFile, 'utf8')); } catch {}
+    const cleaner = textCleaner();
+    const sources = [];
+    let text = '';
+    const r = await deps.stream({
+      agentId: SIDE_AGENT, chatId: side?.chatId || null, webSearch: true,
+      content: `Recherche sur le web, puis réponds en français avec un court résumé et les liens utiles en markdown : ${query}`,
+      ...(side?.chatId ? {} : { register: { sid: 'web0', role: 'cc' } }),
+      onAccepted: () => onAccepted?.(),
+      onChat: id => { if (id && id !== side?.chatId) { side = { chatId: id, day: isoDay(now()) }; try { atomicWrite(sideFile, JSON.stringify(side)); } catch {} } },
+      onEvent: (type, d) => {                                          // sources des recherches (événements du flux FS)
+        if (type !== 'response.output_item.done' || d?.item?.type !== 'web_search_call') return;
+        for (const s of Array.isArray(d.item.action?.sources) ? d.item.action.sources : []) {
+          const url = typeof s === 'string' ? s : s?.url;
+          if (typeof url === 'string' && /^https?:\/\//.test(url) && !sources.some(x => x.url === url)) sources.push({ title: String((typeof s === 'object' && (s.title || s.name)) || '').trim(), url });
+        }
+      },
+      onText: d => { const t = cleaner.push(d); text += t; onText?.(t); },
+    });
+    const tail = cleaner.flush();
+    text += tail; onText?.(tail);
+    // liens markdown de la réponse : sources aussi (quand FS n'envoie pas d'événement de sources)
+    for (const m of text.matchAll(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)/g)) if (!sources.some(x => x.url === m[2])) sources.push({ title: m[1].trim(), url: m[2] });
+    return { text, sources, usage: r?.usage || null };
+  }
+
+  /** outil serveur web_search de Claude Code (fs claude --fs-web) : réponse en texte, en flux */
+  async function webSearch(res, body, cls, est) {
     const reply = new Reply({ model: body.model, inputTokens: est, ...replyOpts });
     reply.subscribe(res, cls.stream);
-    const cleaner = textCleaner();
     const query = lastUserText(body.messages).replace(/^Perform a web search for the query:\s*/i, '').trim();
     const release = await store.acquireFlow(() => reply.headersIfWaiting());
     try {
-      const r = await deps.stream({
-        agentId: SIDE_AGENT, chatId: side?.chatId || null, webSearch: true,
-        content: `Recherche sur le web, puis réponds en français avec un court résumé et les liens utiles en markdown : ${query}`,
-        ...(side?.chatId ? {} : { register: { sid: 'web0', role: 'cc' } }),
-        onAccepted: () => reply.headers(),
-        onChat: id => { if (id && id !== side?.chatId) { side = { chatId: id, day: isoDay(now()) }; try { atomicWrite(sideFile, JSON.stringify(side)); } catch {} } },
-        onText: d => reply.text(cleaner.push(d)),
-      });
-      reply.text(cleaner.flush());
-      reply.finish('end_turn', r?.usage || null);
+      const r = await searchWeb(query, { onAccepted: () => reply.headers(), onText: t => reply.text(t) });
+      reply.finish('end_turn', r.usage);
     } catch (e) {
       reply.fail(reply.hasContent ? 'api_error' : 'overloaded_error', `Recherche web indisponible : ${String(e?.message || e).slice(0, 200)}`);
     } finally { release(); }
   }
+
 
   // ── Moteur (requête principale et sous-agents) ──
 
@@ -201,6 +225,9 @@ export function createGateway(deps, opts = {}) {
       if (cur.key === key) { cur.reply.subscribe(res, cls.stream); return { outcome: 'rejointe', chatId: cur.conv?.chatId }; }   // I5
       if (!cur.reply.listeners) cur.abandon();                // Échap puis nouveau message : on n'attend pas les 8 s
     }
+    // tâche de mémoire : sa conversation par clé exacte (jamais le repli par ancre : la transcription est celle de la
+    // conversation principale), et un seul envoi à la fois dans le fil « mémoire » partagé par toutes les sessions
+    if (cls.kind === 'memory') return store.lock('memory|chat', () => store.lock(sessionKey, () => withConv(store.findKey(sessionKey), res, body, cls, turns, sessionKey)));
     return store.lock(sessionKey, async () => {
       const conv = store.find(cls, turns);
       if (conv && conv.key !== sessionKey) return store.lock(conv.key, () => withConv(conv, res, body, cls, turns, sessionKey));
@@ -261,6 +288,10 @@ export function createGateway(deps, opts = {}) {
 
   /** Agent FS de la requête : le modèle demandé, sauf passage à Sonnet après un refus (gardé tant que /model ne change pas). */
   async function agentFor(conv, cls) {
+    if (cls.kind === 'memory') {                              // fil « mémoire » : Claude Haiku, le moins cher (notes courtes)
+      const a = await models.fromAgentId(SIDE_AGENT).catch(() => null);
+      if (a) return { ...a, native: !!a.native };
+    }
     const { agent, unknown } = await models.resolveMain(cls.model, o.defaultAgentId ?? cfg.agentId);
     if (unknown) line({ event: 'modèle', note: 'modèle inconnu', model: cls.model });
     let a = agent;
@@ -585,6 +616,28 @@ export function createGateway(deps, opts = {}) {
     const cmd = cls.kind === 'main' && !u.results.length ? fsCommand(u.text) : null;
     if (cmd) { await runFsCommand(conv, cmd, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }
     const extras = { web: !!o.web, date: isoDay(now()), shellTool, forceClaudeMd: !!o.claudeMd };
+    // tâche de mémoire de Claude Code (extraction après quelques messages, consolidation) : confiée à France Student dans le
+    // fil « mémoire » partagé, avec NOTRE consigne (jamais le prompt interne) et les derniers échanges ; au plus une extraction
+    // par session toutes les 10 min, une consolidation par jour. Une continuation (résultats d'outils) suit le chemin normal.
+    if (cls.kind === 'memory') {
+      const mk = cls.memory || 'extract';
+      const skip = !o.memory ? 'désactivée' : mk === 'extract' && now() - (Number(conv.memoryAt) || 0) < MEMORY_MIN_MS ? 'trop tôt'
+        : mk === 'dream' && conv.dreamDay === isoDay(now()) ? 'déjà faite aujourd\'hui' : null;
+      if (skip && !['append', 'resume', 'join', 'replay'].includes(kind)) {
+        line({ event: 'mémoire', passée: skip });
+        reply.finish('end_turn');
+        return { outcome: 'mémoire passée', cache: false };
+      }
+      if (!['append', 'resume', 'join', 'replay'].includes(kind)) {
+        kind = 'memory';
+        const text = memoryInstruction({ kind: mk, memDir: memoryDirFrom(body.system), recent: recentExchanges(turns.slice(0, ia + 1)) });
+        const last = delta.userTurns.filter(t => t.role === 'user' && t.text).at(-1);
+        if (last) { last.text = text; last.results = []; last.notes = []; } else delta.userTurns.push({ role: 'user', text, results: [], notes: [], images: [] });
+        Object.assign(u, { text, results: [], notes: [], images: [] });
+        if (mk === 'extract') conv.memoryAt = now(); else conv.dreamDay = isoDay(now());
+        line({ event: 'mémoire', tâche: mk });
+      }
+    }
     // équipe d'agents (« lance 3 agents pour améliorer mon site ») : la passerelle découpe et lance les sous-agents de
     // Claude Code elle-même ; le modèle FS ne voit jamais « lance des agents » (il refuserait, voir team.js)
     if (cls.kind === 'main' && !u.results.length && u.text && !conv.planMode) {
@@ -668,6 +721,20 @@ export function createGateway(deps, opts = {}) {
       prefix.push(MESSAGES.freshAfterRefusals);
       line({ event: 'chat neuf', raison: 'refus des outils dans l\'historique', fois: conv.refusalResets });
     }
+    // fil « mémoire » : une seule conversation France Student pour toutes les sessions (gateway/memory.json) ; chaque tâche y
+    // est une nouvelle tâche (note « sans rapport avec ce qui précède »), jamais un chat neuf par extraction
+    if (cls.kind === 'memory' && kind === 'memory') {
+      if (!conv.chatId) {
+        const shared = readMemoryChat(dir);
+        if (shared) {
+          conv.chatId = shared;
+          conv.resumedChat = shared;
+          conv.fs = { state: 'uncertain', pending: [], lastEventId: null, inflightKey: null };
+          fresh = false;
+        }
+      }
+      if (conv.chatId) extras.borrowed = true;
+    }
     if (fresh && kind === 'new' && cls.kind === 'main' && attach && !attach.used) {
       attach.used = true;
       const owner = store.list().find(c => c.id !== conv.id && c.chatId === attach.id);
@@ -745,9 +812,21 @@ export function createGateway(deps, opts = {}) {
         prefix.push(gptMcpNote(named));
         conv.gptMcpWarned = [...(conv.gptMcpWarned || []), ...named];
       }
-    } else {
+    } else if (cls.kind !== 'memory') {
       for (const s of mcpNamed(u.text, tools).filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
       aiguillage(conv, u.text, body, tools, env);
+    }
+    // notes de mémoire de l'app (MEMORY.md, jointes par Claude Code au premier message) : dans le préambule d'un chat neuf,
+    // puis en note quand elles changent (--fs-memoire ; modèles Claude seulement, comme le CLAUDE.md)
+    let memHash = null;
+    if (o.memory && cls.kind === 'main' && agent.provider === 'anthropic') {
+      const mem = memoryFromMessages(body.messages);
+      const ex = mem ? memoryExcerpt(mem.text) : '';
+      if (ex) {
+        memHash = mem.hash;
+        if (fresh) extras.memory = memoryNote(ex);
+        else if (conv.memoryHash && conv.memoryHash !== mem.hash) extras.notes = [...(extras.notes || []), memoryNote(ex)];
+      }
     }
     extras.images = await uploadImages(u.images);
 
@@ -770,6 +849,8 @@ export function createGateway(deps, opts = {}) {
       },
     };
     const result = await runFsTurn(conv, send, reply, ctx);
+    if (result.accepted && memHash) conv.memoryHash = memHash;
+    if (cls.kind === 'memory' && result.accepted && conv.chatId && readMemoryChat(dir) !== conv.chatId) saveMemoryChat(dir, conv.chatId);
     return finishTurn(conv, result, env, u, shellTool);
   }
 
@@ -852,7 +933,7 @@ export function createGateway(deps, opts = {}) {
     if (disabled) return sendError(res, 400, 'invalid_request_error', MESSAGES.accountDisabled);
     debug(`requete-${cls.kind}`, body);
     if (cls.kind === 'hook_check') return hookCheck(res, body, cls);
-    if (cls.kind !== 'main' && cls.kind !== 'subagent') return local(res, body, cls);
+    if (cls.kind !== 'main' && cls.kind !== 'subagent' && cls.kind !== 'memory') return local(res, body, cls);
     const out = await engine(res, body, cls);
     line({ event: 'request', kind: cls.kind, chatId: out?.chatId || null, ms: Date.now() - t0, outcome: out?.outcome || '' });
     refreshStatus();

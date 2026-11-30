@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { managedSettings, writeStatusProgram, statusProgramDir } from './claudeapp.js';
+import { webSearchServer } from './gateway/websearch.js';
 
 export const POLICY_KEY = 'HKLM:\\SOFTWARE\\Policies\\Claude';
 export const APP_PORT = 8787;
@@ -70,14 +71,14 @@ export function keepMarketplaces(current) {
   return [...PLUGIN_MARKETPLACES, ...kept];
 }
 
-/** valeurs des réglages gérés (texte ; JSON pour les objets) */
-export function policyValues({ url, token, version, statusCommand, claudeModels, marketplaces = PLUGIN_MARKETPLACES }) {
+/** valeurs des réglages gérés (texte ; JSON pour les objets). webSearch : 'fs' (défaut : France Student cherche, aucune entrée), 'off' ou { provider, key } */
+export function policyValues({ url, token, version, statusCommand, claudeModels, marketplaces = PLUGIN_MARKETPLACES, webSearch = 'fs' }) {
   return {
     inferenceProvider: 'gateway',
     inferenceGatewayBaseUrl: url,
     inferenceGatewayApiKey: token,
     inferenceGatewayAuthScheme: 'bearer',
-    ...managedSettings({ version, statusLauncher: statusCommand, claudeModels }),
+    ...managedSettings({ version, statusLauncher: statusCommand, claudeModels, webSearch: webSearchServer(webSearch) }),
     claudeAiImport: JSON.stringify({ enabled: true }),
     allowedPluginMarketplaces: JSON.stringify(marketplaces),
   };
@@ -192,14 +193,14 @@ export function shortcutDirs(env = process.env) {
 /**
  * Plan d'installation (rien n'est fait ici). → { values, files, programDir, statusCommand, gateway, refresh, backupFile, url }
  */
-export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, marketplaces, port = APP_PORT, env = process.env, platform = 'win32' }) {
+export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, marketplaces, port = APP_PORT, env = process.env, platform = 'win32', webSearch = 'fs' }) {
   const win = platform === 'win32';
   const P = win ? path.win32 : path.posix;
   const programDir = statusProgramDir({ env, platform });
   const stage = path.join(fsHome, 'claude-app', 'programme');
   const prog = writeStatusProgram({ dir: stage, target: programDir, node, platform });
   const url = `http://127.0.0.1:${port}`;
-  const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels, marketplaces: keepMarketplaces(marketplaces) });
+  const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels, marketplaces: keepMarketplaces(marketplaces), webSearch });
   return {
     url, values, programDir, statusCommand: prog.command, platform,
     files: prog.files.map(f => ({ from: f, to: P.join(programDir, path.basename(f)) })),

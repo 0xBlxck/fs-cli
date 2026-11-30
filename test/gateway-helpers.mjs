@@ -174,6 +174,7 @@ function apply(st, { event, data }) {
       need(data.index === blocks.length, `index ${data.index} au lieu de ${blocks.length}`);
       const cb = data.content_block || {};
       if (cb.type === 'text') { need(typeof cb.text === 'string', 'content_block.text attendu'); blocks.push({ type: 'text', text: cb.text }); }
+      else if (cb.type === 'thinking') { need(typeof cb.thinking === 'string', 'content_block.thinking attendu'); blocks.push({ type: 'thinking', thinking: cb.thinking, signature: null }); }
       else if (cb.type === 'tool_use') {
         need(typeof cb.id === 'string' && TOOL_ID.test(cb.id), `id tool_use invalide « ${cb.id} »`);
         need(typeof cb.name === 'string' && cb.name.length > 0, 'nom d\'outil attendu');
@@ -187,6 +188,8 @@ function apply(st, { event, data }) {
       need(st.open !== null && data.index === st.open, `index ${data.index} alors que le bloc ouvert est ${st.open}`);
       const b = blocks[data.index], d = data.delta || {};
       if (d.type === 'text_delta') { need(b.type === 'text' && typeof d.text === 'string', 'text_delta hors d\'un bloc text'); b.text += d.text; }
+      else if (d.type === 'thinking_delta') { need(b.type === 'thinking' && typeof d.thinking === 'string', 'thinking_delta hors d\'un bloc thinking'); b.thinking += d.thinking; }
+      else if (d.type === 'signature_delta') { need(b.type === 'thinking' && typeof d.signature === 'string', 'signature_delta hors d\'un bloc thinking'); b.signature = (b.signature || '') + d.signature; }
       else if (d.type === 'input_json_delta') { need(b.type === 'tool_use' && typeof d.partial_json === 'string', 'input_json_delta hors d\'un bloc tool_use'); st.json[data.index] += d.partial_json; }
       else need(false, `delta inattendu « ${d.type} »`);
       return;
@@ -397,6 +400,8 @@ export function fakeFs(script = {}) {
     const umid = t.userMessageId || `msg-${++state.msgSeq}`;
     opts.onUserMessageId?.(umid);
     if (t.reasoning) opts.onReasoning?.(t.reasoning);
+    // recherche web de FS : sources d'une recherche (événement du flux), comme GPT/Claude les envoient
+    if (Array.isArray(t.sources)) opts.onEvent?.('response.output_item.done', { type: 'response.output_item.done', item: { type: 'web_search_call', action: { query: t.query || '', sources: t.sources } } });
 
     // côté serveur, la génération va jusqu'au bout même si le client est coupé : le journal d'événements est complet
     const chunks = chunksOf(t);

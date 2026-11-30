@@ -172,6 +172,16 @@ function handlersFor(conv, reply, ctx, st) {
     onUserMessageId: id => { conv.pendingUserMessageId = id ?? null; },
     onChat: id => { if (id && !conv.chatId) { conv.chatId = String(id); ctx.store.save(conv); } },
     onText: d => { const s = String(d ?? ''); st.received += s; emit(st, reply, st.cleaner.push(s)); },
+    // résumé de raisonnement (GPT) : montré replié dans Claude Code, jamais retenu par le garde-fou des refus
+    onReasoning: d => { if (!st.guard) reply.thinking(d); },
+    // recherche web faite par France Student (globe du site, autorisée par la passerelle) : visible dans le bloc replié
+    onEvent: (type, d) => {
+      if (type !== 'response.output_item.done' || d?.item?.type !== 'web_search_call') return;
+      const a = d.item.action || {};
+      const q = a.query || (Array.isArray(a.queries) ? a.queries[0] : '') || '';
+      const n = Array.isArray(a.sources) ? a.sources.length : 0;
+      if (q || n) reply.thinking(`Recherche web${q ? ` : « ${String(q).slice(0, 120)} »` : ''}${n ? ` (${n} source${n > 1 ? 's' : ''})` : ''}\n`);
+    },
   };
 }
 

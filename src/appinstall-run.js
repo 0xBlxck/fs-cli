@@ -123,6 +123,13 @@ function userAliases() {
   try { const j = JSON.parse(fs.readFileSync(path.join(HOME_DIR, 'claude-app', 'model-aliases.json'), 'utf8')); return Object.keys(j || {}); } catch { return []; }
 }
 
+const webSearchFile = () => path.join(HOME_DIR, 'claude-app', 'recherche-web.json');
+/** choix de recherche web de l'app, gardé d'une installation à l'autre : 'fs' (défaut), 'off' ou { provider, key } */
+export function webSearchChoice({ set = null } = {}) {
+  if (set !== null) { fs.mkdirSync(path.dirname(webSearchFile()), { recursive: true }); fs.writeFileSync(webSearchFile(), JSON.stringify(set) + '\n'); return set; }
+  try { const j = JSON.parse(fs.readFileSync(webSearchFile(), 'utf8')); return j === 'off' || j === 'fs' || (j && typeof j === 'object' && j.provider && j.key) ? j : 'fs'; } catch { return 'fs'; }
+}
+
 async function appPresentWin() {
   const r = await powershell(`(Get-StartApps | Where-Object { $_.AppID -eq '${APP_ID}' } | Measure-Object).Count`);
   return Number(r.stdout.trim()) > 0;
@@ -185,8 +192,9 @@ function writeRestorePosix(restore) {
 
 // ── Commandes ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export async function runAppInstall() {
+export async function runAppInstall({ webSearch = null } = {}) {
   if (!SUPPORTED.includes(PLAT)) { err('L\'installation dans l\'app Claude est pour Windows, macOS et Linux.'); return 1; }
+  const web = webSearch !== null ? webSearchChoice({ set: webSearch }) : webSearchChoice();
   const api = await import('./api.js');
   const { gatewayToken } = await import('./gateway/launch.js');
   const ctl = isWin ? null : X.appControl(PLAT);
@@ -199,7 +207,7 @@ export async function runAppInstall() {
   const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
   const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
   const current = await currentLists();
-  const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version, platform: PLAT,
+  const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version, platform: PLAT, webSearch: web,
     claudeModels: A.keepUserModels(A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []), current.models, userAliases()),
     marketplaces: current.markets });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
@@ -264,6 +272,7 @@ export async function runAppInstall() {
   if (startupHow) out(`  Démarrage automatique : ${startupHow}`);
   out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')} (GPT et autres : /fs-modele)`);
   out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
+  out(`  Recherche web : ${(await import('./gateway/websearch.js')).webSearchSummary(web)}`);
   out(`  Skills : ${sk.done ? `${sk.added} ajoutés, ${sk.updated} mis à jour` : `installés dès que possible (${sk.why})`}`);
   out('  Tes conversations France Student arrivent dans la barre de gauche (synchro chaque minute).');
   if (isWin) out(`  Raccourci ${A.REFRESH_HOTKEY.replace(/\+/g, '+')} : synchronise et relance l'app tout de suite.`);

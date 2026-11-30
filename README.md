@@ -59,6 +59,14 @@ Au premier lancement, un **assistant** connecte ton compte France Student : il o
 
 ## Installation sur Mac (Apple Silicon et Intel) et Linux
 
+**En une commande** (Node.js vérifié, FS-CLI, connexion au compte, panneau dans les éditeurs, app Claude si tu le veux) :
+
+```bash
+curl -fsSLO https://github.com/0xBlxck/fs-cli/releases/latest/download/installer-fs-cli.sh && bash installer-fs-cli.sh
+```
+
+(`bash installer-fs-cli.sh --essai` montre ce qu'il ferait sans rien installer.) Ou à la main :
+
 **1. Installe Node.js 20 ou plus récent** (une seule fois). Sur Mac, le plus simple est [Homebrew](https://brew.sh) :
 
 ```bash
@@ -245,12 +253,12 @@ En PowerShell : `$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8787"; $env:ANTHROPIC
 1. **Six actions seulement.** Le modèle France Student peut lister, lire, chercher, modifier et écrire des fichiers, et lancer des commandes (les « outils client » officiels de France Student). Il ne peut pas lancer lui-même la liste de tâches, WebFetch, les notebooks, les tâches planifiées ni les worktrees de Claude Code ; les commandes slash qui en dépendent (`/review`, `/security-review`) marchent mal. En revanche : **plusieurs agents** (« fais ça avec 3 agents », voir ci-dessous), tes **skills** (proposés quand ils correspondent à la demande) et tes **serveurs MCP** (« avec le mcp blender… », modèles Claude seulement) marchent, parce que c'est FS-CLI qui s'en charge.
 2. **Les actions arrivent à la fin de chaque réponse** du modèle, pas au fil de l'eau. Avec GPT, le début du texte est retenu un instant pour détecter un refus.
 3. **Quota de 50 nouvelles conversations par jour.** Une session neuve coûte 1. Un refus de GPT au 1er message peut coûter 1 de plus. Un retour en arrière coûte 1 tant qu'il en reste plus de 10, ensuite c'est une note dans la même conversation. Chaque sous-agent coûte 1. Les titres, suggestions, résumés et `/compact` ne coûtent rien. Quand la limite est atteinte, la passerelle continue dans une conversation existante. Chaque tour d'outil compte aussi comme un message dans les limites de France Student : les longues sessions coûtent cher.
-4. **Le prompt système de Claude Code n'est pas transmis.** Le CLAUDE.md du projet n'est envoyé qu'aux modèles Claude (un extrait). Ta mémoire automatique et ton e-mail ne sont jamais envoyés. Le contenu des fichiers lus et la sortie des commandes, eux, partent tels quels.
+4. **Le prompt système de Claude Code n'est pas transmis.** Le CLAUDE.md du projet n'est envoyé qu'aux modèles Claude (un extrait). Ton e-mail n'est jamais envoyé. Ta mémoire automatique ne l'est qu'avec `--fs-memoire` (active par défaut dans l'app Claude, pas dans `fs claude`) : les tâches de mémoire de Claude Code sont alors faites par France Student dans un seul fil « mémoire » (une conversation du quota en tout), et tes notes MEMORY.md sont jointes aux nouvelles conversations, comme le CLAUDE.md. Le contenu des fichiers lus et la sortie des commandes, eux, partent tels quels.
 5. **Permissions : ce sont celles de Claude Code.** Si tes réglages autorisent toutes les commandes Bash (`"allow": ["Bash"]`), les commandes proposées par le modèle France Student s'exécuteront **sans te demander**. Ajoute `--fs-demander` pour confirmer chaque commande.
 6. **`/context` et le coût affichés par Claude Code** sont des estimations, pas la facturation France Student. Après `/compact`, France Student garde toute la conversation.
 7. **GPT** peut encore refuser malgré la récupération automatique ; **Gemini** répond en texte seul. Dans `/model`, les modèles qui ne sont pas des Claude apparaissent sous `claude-fs/…`.
-8. Pas de réflexion visible, pas d'images en sortie.
-9. La recherche web passe seulement par `--fs-web`.
+8. La réflexion des modèles GPT (résumé de raisonnement de France Student) s'affiche repliée, comme celle de Claude ; les modèles Claude de France Student n'en renvoient pas. Les images générées sont enregistrées sur le PC (et affichées dans l'app Claude).
+9. Dans `fs claude`, la recherche web passe par `--fs-web` ; dans l'app Claude (`fs-cli gateway`) elle est active par défaut (`--fs-web=off` pour la couper). Chaque message part alors avec la recherche de France Student autorisée, comme le globe du site : le modèle cherche quand il en a besoin, rien de plus n'est consommé sinon.
 10. Prévu pour Claude Code 2.1.2xx : une mise à jour de Claude Code peut demander une mise à jour de FS-CLI. La passerelle n'écoute qu'en local, avec un jeton. Client communautaire non officiel, soutenu ni par Anthropic ni par France Student.
 
 ---
@@ -272,6 +280,8 @@ Ce que tu obtiens :
 - au-dessus de la zone de message : le modèle qui répond, ton budget de chat restant et tes conversations du jour ;
 - tes skills (`~/.claude/skills`) et tes serveurs MCP de Claude Code dans l'app, plus `/fs-usage`, `/fs-conversations`, `/fs-reprendre` ;
 - **plusieurs agents** : « améliore mon site avec 3 agents » lance 3 sous-agents en parallèle, visibles dans l'app (voir la section Claude Code ci-dessus) ;
+- **la mémoire automatique**, comme avec l'abonnement officiel : l'app retient tes préférences et le contexte de tes projets d'une conversation à l'autre (ses tâches de mémoire sont faites par France Student dans un seul fil « mémoire » ; `fs-cli gateway --fs-memoire=off` pour la couper) ;
+- **la recherche web de France Student** dans toutes tes conversations, comme le globe du site : le modèle cherche quand il en a besoin, et la recherche apparaît dans le bloc replié de sa réponse. Il n'y a pas de bouton dans le menu « + » (il n'y en a pas non plus dans Cowork avec l'abonnement officiel). L'outil de recherche propre à l'app, lui, reste coupé en mode tiers sauf avec un fournisseur à clé : `fs-cli app-install --recherche-web tavily:<clé>` (ou `brave:<clé>`, `exa:<clé>`), gardé pour les prochaines installations ;
 - tes conversations France Student dans la barre de gauche, avec leurs projets (synchronisées chaque minute, affichées au prochain démarrage de l'app) ; une conversation reprise continue dans la même conversation du site ;
 - les plugins officiels d'Anthropic dans **Répertoire › Plugins** (bibliothèques Claude Code, Cowork, Finance, Juridique, Sciences de la vie) ;
 - les images générées par GPT, affichées dans la conversation ;

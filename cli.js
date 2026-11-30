@@ -101,7 +101,14 @@ if (sub === 'app-export') {
 // fs-cli app-install / app-refresh / app-uninstall : l'app Claude de bureau branchée sur France Student en une commande (Windows, macOS, Linux)
 if (['app-install', 'app-refresh', 'app-uninstall'].includes(sub)) {
   const R = await import('./src/appinstall-run.js');
-  const code = await (sub === 'app-install' ? R.runAppInstall() : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall());
+  // fs-cli app-install --recherche-web fs | off | tavily:<clé> | brave:<clé> | exa:<clé> : recherche web de l'app (gardé pour les prochaines fois)
+  let webSearch = null;
+  const wi = process.argv.indexOf('--recherche-web');
+  if (wi >= 0) {
+    webSearch = (await import('./src/gateway/websearch.js')).parseWebSearchChoice(process.argv[wi + 1]);
+    if (!webSearch) { process.stderr.write('Usage : fs-cli app-install --recherche-web fs | off | tavily:<clé> | brave:<clé> | exa:<clé>\n'); process.exit(1); }
+  }
+  const code = await (sub === 'app-install' ? R.runAppInstall({ webSearch }) : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall());
   // lancé depuis un raccourci du menu Démarrer (« Revenir à Claude officiel ») : la fenêtre reste ouverte pour lire le résultat
   if (process.argv.includes('--pause') && process.stdin.isTTY) {
     process.stdout.write('\nAppuie sur Entrée pour fermer cette fenêtre.');

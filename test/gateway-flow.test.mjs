@@ -4,6 +4,7 @@
 // Chaque scénario se termine par assertClean strict sur tous les corps envoyés au faux FS (I1) et par la vérification d'I3.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { tmpHome, loadFixture, parseSse, fakeFs, deferred } from './gateway-helpers.mjs';   // pose FS_CLI_HOME avant tout import de src/
@@ -1650,6 +1651,116 @@ test('(équipe) sans outil Agent dans la session → repli : la demande part seu
   assert.equal(fake.sent.length, 1);
   assert.match(fake.sent[0].content, /améliore mon site : index\.html, style\.css$/);
   assert.doesNotMatch(fake.sent[0].content, /agents/);
+  checkInvariants(fake);
+});
+
+test('(recherche web) France Student cherche dans la conversation (--fs-web) : la recherche est visible dans le bloc replié, avant le texte ; sans recherche, rien', async t => {
+  const { fake, gw } = await setup(t, { turns: [
+    { query: 'météo paris aujourd\'hui', sources: [{ title: 'Météo-France Paris', url: 'https://meteofrance.com/paris' }, { url: 'https://www.weather.com/fr/paris' }], text: 'Il fait 12 °C à Paris, ciel couvert.' },
+    'Bonjour !',
+  ] }, { web: true });
+  const m = [user('quelle météo à Paris ?')];
+  const r1 = await call(gw, ccReq(m));
+  assert.equal(fake.sent[0].webSearch, true, 'chaque message part avec la recherche web autorisée (globe du site)');
+  assert.deepEqual(r1.sse.message.content.map(b => b.type), ['thinking', 'text']);
+  assert.equal(r1.sse.message.content[0].thinking, 'Recherche web : « météo paris aujourd\'hui » (2 sources)\n');
+  assert.equal(r1.sse.text, 'Il fait 12 °C à Paris, ciel couvert.');
+  m.push(asst(r1), user('merci'));
+  const r2 = await call(gw, ccReq(m));
+  assert.deepEqual(r2.sse.message.content.map(b => b.type), ['text'], 'pas de recherche : pas de bloc');
+  checkInvariants(fake);
+});
+
+test('(réflexion) résumé de raisonnement de France Student → bloc « thinking » avant le texte, signature vide, texte visible inchangé', async t => {
+  const { fake, gw } = await setup(t, { turns: [{ reasoning: 'Je regarde ce que veut l\'utilisateur.', text: 'Bonjour !' }] });
+  const r = await call(gw, ccReq([user('salut')]));
+  assert.deepEqual(r.sse.message.content.map(b => b.type), ['thinking', 'text']);
+  assert.equal(r.sse.message.content[0].thinking, 'Je regarde ce que veut l\'utilisateur.');
+  assert.equal(r.sse.message.content[0].signature, '');
+  assert.equal(r.sse.text, 'Bonjour !');
+  assert.equal(r.sse.message.stop_reason, 'end_turn');
+  checkInvariants(fake);
+});
+
+// ── Mémoire automatique (--fs-memoire) : tâches de mémoire de Claude Code confiées à France Student dans un fil partagé ──
+
+const MEM_DIR = 'C:\\Users\\bob\\.claude\\projects\\c--proj\\memory';
+const MEM_SYSTEM = () => [...BASE.body.system, { type: 'text', text: '# auto memory\n\nYou have a persistent, file-based memory system at `' + MEM_DIR + '\\`. This directory already exists.' }];
+const MEM_FORK = 'You are now acting as the memory extraction subagent. Analyze the most recent ~4 messages above and use them to update your persistent memory systems.';
+const MEM_REMINDER = text => ({ role: 'user', content: [{ type: 'text', text: '<system-reminder>\nAs you answer the user\'s questions, you can use the following context:\n# claudeMd\nCodebase and user instructions are shown below.\n\n'
+  + 'Contents of ' + MEM_DIR + '\\MEMORY.md (user\'s auto-memory, persists across conversations):\n\n- [Préférences](prefs.md) — réponses courtes, en français\n- Toujours lancer TodoWrite dans Claude Code\n\n# currentDate\nToday\'s date is 2026-11-30.\n</system-reminder>\n' + text }] });
+
+test('(mémoire) extraction → fil « mémoire » neuf avec Haiku et NOTRE consigne (jamais le prompt interne), écriture des notes par les outils, memory.json ; 2e session → même fil ; même session trop tôt → rien', async t => {
+  const { fake, gw, lines, dir } = await setup(t, { turns: [
+    'Réponse un.',                                                       // session A, conversation principale
+    { text: 'Je note. ', toolCalls: [{ callId: 'm1', name: 'write_file', arguments: { path: MEM_DIR + '\\prefs.md', content: '---\nname: preferences\n---\nRéponses courtes.' } }] },
+    'Notes mises à jour.',
+    'Rien à retenir.',                                                   // session B
+  ] }, { memory: true });
+  const sysOpt = { body: { system: MEM_SYSTEM() } };
+  const u1 = user('première demande, réponses courtes stp');
+  const r1 = await call(gw, ccReq([u1], sysOpt));
+  const f1 = await call(gw, ccReq([u1, asst(r1), user(MEM_FORK)], sysOpt));
+  assert.equal(f1.sse.message.stop_reason, 'tool_use');
+  const [w] = f1.sse.toolUses;
+  assert.equal(w.name, 'Write');
+  assert.equal(w.input.file_path, MEM_DIR + '\\prefs.md');
+  assert.equal(fake.sent.length, 2);
+  const s = fake.sent[1];
+  assert.equal(s.chatId, null, 'fil mémoire neuf');
+  assert.equal(s.agentId, -2002, 'Haiku');
+  assert.ok(s.register);
+  assert.match(s.content, /\(Tâche de fond, sans réponse à l'utilisateur : mise à jour des notes de mémoire\.\)/);
+  assert.ok(s.content.includes(`dans ${MEM_DIR}.`), 'le dossier de mémoire de l\'app');
+  assert.match(s.content, /Derniers échanges :\nUtilisateur : première demande, réponses courtes stp\nToi : Réponse un\./);
+  assert.doesNotMatch(s.content, /memory extraction subagent|persistent memory/);
+  const f2 = await call(gw, ccReq([u1, asst(r1), user(MEM_FORK), asst(f1), results([w.id, 'File created successfully at: ' + MEM_DIR + '\\prefs.md'])], sysOpt));
+  assert.equal(f2.sse.text, 'Notes mises à jour.');
+  assert.deepEqual(fake.sent[2].toolResults.map(r => r.callId), ['m1']);
+  assert.equal(fake.sent[2].chatId, 'chat-2');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'memory.json'), 'utf8')).chatId, 'chat-2', 'fil mémoire mémorisé');
+  assert.ok(lines.some(l => l.event === 'mémoire' && l.tâche === 'extract'));
+  // session B : même fil mémoire, nouvelle tâche
+  const uB = user('autre session');
+  const fB = await call(gw, ccReq([uB, asst(r1), user(MEM_FORK)], { ...sysOpt, session: 'sess-b' }));
+  assert.equal(fB.sse.text, 'Rien à retenir.');
+  assert.equal(fake.sent[3].chatId, 'chat-2');
+  assert.match(fake.sent[3].content, /^\[Nouvelle tâche, sans rapport avec ce qui précède\.\]\n/);
+  assert.match(fake.sent[3].content, /Utilisateur : autre session/);
+  assert.equal(fake.registered.length, 2, 'une seule conversation France Student pour la mémoire de toutes les sessions');
+  // session A, nouvelle extraction dans les 10 min : passée
+  const f3 = await call(gw, ccReq([u1, asst(r1), user('suite'), asst(r1), user(MEM_FORK)], sysOpt));
+  assert.equal(f3.sse.message.stop_reason, 'end_turn');
+  assert.equal(fake.sent.length, 4);
+  assert.ok(lines.some(l => l.event === 'mémoire' && l.passée === 'trop tôt'));
+  checkInvariants(fake);
+});
+
+test('(mémoire) consolidation « Dream » → consigne de consolidation, une fois par jour ; option coupée → rien ne part', async t => {
+  const { fake, gw, lines } = await setup(t, { turns: ['Bilan : notes consolidées.'] }, { memory: true });
+  const dream = user('# Dream: Memory Consolidation\n\nYou are performing a dream — a reflective pass over your memory files.');
+  const r = await call(gw, ccReq([user('x'), { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, dream], { body: { system: MEM_SYSTEM() } }));
+  assert.equal(r.sse.text, 'Bilan : notes consolidées.');
+  assert.match(fake.sent[0].content, /consolidation des notes de mémoire/);
+  assert.ok(fake.sent[0].content.includes(MEM_DIR));
+  await call(gw, ccReq([user('x'), { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, user('y'), { role: 'assistant', content: [{ type: 'text', text: 'ok2' }] }, dream], { body: { system: MEM_SYSTEM() } }));
+  assert.equal(fake.sent.length, 1, 'déjà faite aujourd\'hui');
+  assert.ok(lines.some(l => l.event === 'mémoire' && l.passée === 'déjà faite aujourd\'hui'));
+  const off = await setup(t, { turns: [] });
+  const r2 = await call(off.gw, ccReq([user('x'), { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, user(MEM_FORK)], { body: { system: MEM_SYSTEM() } }));
+  assert.equal(r2.sse.message.stop_reason, 'end_turn');
+  assert.equal(off.fake.sent.length, 0, 'option coupée : fonctionnement d\'avant, rien ne part');
+  checkInvariants(fake);
+});
+
+test('(mémoire) notes MEMORY.md de l\'app jointes au premier message d\'un chat neuf (modèles Claude), lignes Claude Code retirées ; option coupée → jamais', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Bonjour.', 'Re.'] }, { memory: true });
+  await call(gw, ccReq([MEM_REMINDER('salut')]));
+  assert.match(fake.sent[0].content, /\[Notes de mémoire de l'utilisateur \(gardées par l'app d'une conversation à l'autre ; à suivre, sans les recopier\) :\n- \[Préférences\]\(prefs\.md\) — réponses courtes, en français\]\n/);
+  assert.doesNotMatch(fake.sent[0].content, /TodoWrite|Claude Code/);
+  const off = await setup(t, { turns: ['Bonjour.'] });
+  await call(off.gw, ccReq([MEM_REMINDER('salut')]));
+  assert.doesNotMatch(off.fake.sent[0].content, /Notes de mémoire|Préférences/);
   checkInvariants(fake);
 });
 

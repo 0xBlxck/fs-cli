@@ -35,6 +35,12 @@ test('plan : réglages complets de l\'app, programme de ligne d\'état sous Prog
   assert.deepEqual(JSON.parse(p.values.claudeAiImport), { enabled: true });
   assert.deepEqual(JSON.parse(p.values.allowedPluginMarketplaces).map(m => m.repo), ['anthropics/claude-plugins-official', 'anthropics/knowledge-work-plugins',
     'anthropics/financial-services', 'anthropics/claude-for-legal', 'anthropics/life-sciences'], 'Répertoire › Plugins : les bibliothèques officielles');
+  const mcp = JSON.parse(p.values.managedMcpServers);
+  assert.deepEqual(mcp.map(c => c.name), ['Notion', 'Trendtrack', 'Meta Ads'], 'par défaut : aucun serveur de recherche (France Student cherche dans la conversation ; un fournisseur local est refusé par l\'app : https exigé)');
+  const off = A.planInstall({ fsHome: home, node: 'n', cliJs: 'c', token: 'jeton', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, webSearch: 'off' });
+  assert.equal(JSON.parse(off.values.managedMcpServers)[0].name, 'Notion', '--recherche-web off : aucun serveur de recherche');
+  const tav = A.planInstall({ fsHome: home, node: 'n', cliJs: 'c', token: 'jeton', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, webSearch: { provider: 'tavily', key: 'tvly-1' } });
+  assert.deepEqual(JSON.parse(tav.values.managedMcpServers)[0], { name: 'Recherche web (Tavily)', server: 'websearch', provider: 'tavily', headers: { Authorization: 'Bearer tvly-1' } });
   assert.ok(Object.values(p.values).every(v => typeof v === 'string'), 'réglages Windows : du texte');
   assert.deepEqual(p.files.map(f => path.win32.basename(f.to)).sort(), ['statusline.cmd', 'statusline.mjs']);
   assert.ok(p.files.every(f => fs.existsSync(f.from)), 'fichiers préparés avant l\'accord administrateur');

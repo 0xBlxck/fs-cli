@@ -101,9 +101,32 @@ export function globalDirWritable(root, access = p => fs.accessSync(p, fs.consta
  * (VS Code, Cursor, Antigravity…). Pas de question : c'est une commande explicite. → code de sortie (0 si tout va bien).
  * deps (tests) : { root, run(cmd, args) → { status }, check(), log(texte), platform, writable(root) }
  */
-/** app Claude installée par fs-cli app-install (raccourci de démarrage de la passerelle) → { restart() } ; null sinon */
+/** app Claude installée par fs-cli app-install (démarrage de la passerelle installé) → { restart() } ; null sinon */
 export async function realApp(platform) {
-  if (platform !== 'win32') return null;
+  if (platform !== 'win32') {
+    if (!['darwin', 'linux'].includes(platform)) return null;
+    const X = await import('./appinstall-posix.js');
+    const up = X.userPaths(platform);
+    const unit = fs.existsSync(up.startup), auto = !!up.autostart && fs.existsSync(up.autostart);
+    if (!unit && !auto) return null;
+    const A = await import('./appinstall.js');
+    return {
+      async restart() {
+        try { (await import('./appinstall-run.js')).markSkillsPending(); } catch {}
+        const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
+        if (platform === 'darwin') return spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${X.AGENT_LABEL}`], { encoding: 'utf8', timeout: 60_000 }).status === 0;
+        if (unit) return spawnSync('systemctl', ['--user', 'restart', `${X.UNIT_NAME}.service`], { encoding: 'utf8', timeout: 60_000 }).status === 0;
+        // démarrage automatique XDG : la passerelle est arrêtée puis relancée détachée, d'après l'entrée de démarrage
+        spawnSync('pkill', ['-f', `gateway --fs-port ${A.APP_PORT}`], { encoding: 'utf8', timeout: 20_000 });
+        const exec = /^Exec=(.+)$/m.exec(fs.readFileSync(up.autostart, 'utf8'))?.[1] || '';
+        const parts = [...exec.matchAll(/'([^']*)'|(\S+)/g)].map(m => m[1] ?? m[2]);
+        if (parts.length < 2) return false;
+        const child = (await import('node:child_process')).spawn(parts[0], parts.slice(1), { detached: true, stdio: 'ignore' });
+        child.unref();
+        return true;
+      },
+    };
+  }
   const A = await import('./appinstall.js');
   const lnk = path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME);
   if (!fs.existsSync(lnk)) return null;
@@ -162,7 +185,7 @@ export async function updateAll(deps = {}) {
   if (app) {
     const ok = await app.restart().catch(() => false);
     log(ok ? '     app Claude : passerelle relancée sur la nouvelle version, commandes /fs-… rafraîchies'
-      : '     app Claude : passerelle pas relancée, elle le sera au prochain démarrage de Windows');
+      : '     app Claude : passerelle pas relancée, elle le sera au prochain démarrage de ta session');
   }
   // pas de ✓ / ✗ : l'invite de commandes de Windows les affiche en « ? »
   log(r2?.status === 0 ? 'Terminé : tout est à jour. Recharge la fenêtre de ton éditeur (Ctrl+Maj+P › « Reload Window ») et relance fs-cli / fs-cli claude.'

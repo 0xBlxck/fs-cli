@@ -33,11 +33,11 @@ test('tmpHome : dossier neuf à chaque appel ; { env: true } change FS_CLI_HOME'
 
 // ── types.js ──
 
-test('KINDS : les 14 sortes de requêtes du § 3.1 plus side_question (/btw) hook_check (/goal) et session_title (app Claude), figées et uniques', () => {
-  assert.equal(KINDS.length, 17);
-  assert.equal(new Set(KINDS).size, 17);
+test('KINDS : les 14 sortes de requêtes du § 3.1 plus side_question (/btw), hook_check (/goal), session_title (app Claude) et memory (--fs-memoire), figées et uniques', () => {
+  assert.equal(KINDS.length, 18);
+  assert.equal(new Set(KINDS).size, 18);
   assert.ok(Object.isFrozen(KINDS));
-  for (const k of ['main', 'subagent', 'title', 'name', 'probe', 'suggestion', 'compact', 'away_summary', 'agent_summary',
+  for (const k of ['main', 'subagent', 'memory', 'title', 'name', 'probe', 'suggestion', 'compact', 'away_summary', 'agent_summary',
     'tool_summary', 'bash_prefix', 'web_search', 'web_fetch', 'side_question', 'hook_check', 'session_title', 'background_other']) assert.ok(KINDS.includes(k), k);
 });
 

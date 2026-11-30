@@ -122,6 +122,21 @@ function turnBlock(t, ko) {
   return lines.join('\n');
 }
 
+/** les derniers tours d'une transcription en texte (« Utilisateur : … », « Toi : … », actions), les plus récents gardés */
+export function recentTurnsText(turns, { maxTurns = 10, maxChars = 7000 } = {}) {
+  const list = Array.isArray(turns) ? turns : [];
+  const ko = failedIds(list);
+  const blocks = list.slice(-maxTurns).map(t => turnBlock(t, ko)).filter(Boolean);
+  const kept = [];
+  let budget = maxChars;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    if (blocks[i].length + 1 > budget) break;
+    kept.unshift(blocks[i]);
+    budget -= blocks[i].length + 1;
+  }
+  return kept.join('\n');
+}
+
 /**
  * Récapitulatif texte d'une transcription canonique (UserTurn | AssistantTurn), ≤ maxChars caractères.
  * La première demande est toujours gardée ; ensuite les échanges les plus récents, le milieu est omis si besoin.

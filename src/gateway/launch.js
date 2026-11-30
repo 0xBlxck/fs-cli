@@ -28,6 +28,7 @@ const NOT_FOUND = 'Claude Code est introuvable. Installe-le (npm i -g @anthropic
 const FS_FLAGS = {
   '--fs-projet': { key: 'project', type: 'string' },
   '--fs-web': { key: 'web', type: 'bool' },
+  '--fs-memoire': { key: 'memory', type: 'bool' },
   '--fs-claude-md': { key: 'claudeMd', type: 'bool' },
   '--fs-retour': { key: 'rewind', type: 'enum', values: ['auto', 'note', 'chat'] },
   '--fs-sous-agents': { key: 'subagents', type: 'int', min: 0, max: 50 },
@@ -49,7 +50,7 @@ export const GPT_WARNING = name => `⚠ ${name || 'Ce modèle GPT'} refuse souve
 
 /** Valeurs par défaut des options de la passerelle (opts de createGateway / startGateway). */
 export const FS_DEFAULTS = Object.freeze({
-  project: null, web: false, claudeMd: false, rewind: 'auto', subagents: 3, flows: 3,
+  project: null, web: false, memory: false, claudeMd: false, rewind: 'auto', subagents: 3, flows: 3,
   ask: false, port: null, newToken: false, journal: false, debug: false, mcp: true, chat: null, pickChat: false, history: 'separe',
 });
 
@@ -381,9 +382,9 @@ export function childEnv(base, { url, token, model = null, opts = {} } = {}) {
     ANTHROPIC_CUSTOM_MODEL_OPTION: m.custom.id, ANTHROPIC_CUSTOM_MODEL_OPTION_NAME: m.custom.name,
     CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY: '1',
     CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: 'false', CLAUDE_CODE_ATTRIBUTION_HEADER: '0',
-    // auto-mémoire coupée à la source : ses forks d'arrière-plan (extract_memories, auto_dream) n'ont rien à faire chez
-    // France Student, et la mémoire n'y est de toute façon jamais envoyée
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
+    // auto-mémoire coupée à la source, sauf --fs-memoire : ses tâches de fond (extract_memories, auto_dream) sont alors
+    // confiées à France Student dans le fil « mémoire » (gateway/memory.js), et les notes jointes aux conversations
+    ...(opts.memory ? {} : { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' }),
     DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
     API_TIMEOUT_MS: '1800000', CLAUDE_CODE_MAX_RETRIES: '4',
   });
@@ -722,6 +723,11 @@ export async function runGatewayCmd(argv, io = {}) {
   const { o, rest } = p;
   if (rest.length) h.err(`Arguments ignorés par fs-cli gateway : ${rest.join(' ')}\n`);
   if (o.chat || o.pickChat) h.err('--fs-conversation(s) ne marche qu\'avec fs-cli claude : ignoré ici.\n');
+  // passerelle seule (app Claude) : la recherche web de France Student est active par défaut (une conversation « web » par jour,
+  // seulement quand le modèle cherche) ; --fs-web=off pour la couper. fs-cli claude garde --fs-web explicite.
+  if (!sv.argv.some(a => /^--fs-web\b/.test(String(a)))) o.web = true;
+  // et sa mémoire automatique (fil « mémoire » France Student, notes jointes aux conversations) ; --fs-memoire=off pour la couper
+  if (!sv.argv.some(a => /^--fs-memoire\b/.test(String(a)))) o.memory = true;
   const port = o.port ?? DEFAULT_GATEWAY_PORT;
   const token = gatewayToken(path.join(GW_DIR(), 'token'), { renew: o.newToken });
   if (!(await h.token())) h.err('Pas encore de session France Student : lance fs-cli --login dans un autre terminal (inutile de redémarrer la passerelle).\n');

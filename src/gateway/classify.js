@@ -26,6 +26,29 @@ function lastUserBlocks(messages) {
   return [];
 }
 
+// Tâches de mémoire de Claude Code (prompts internes exacts) : extraction après quelques messages, consolidation « Dream ».
+export const MEMORY_FORK = /^You are now acting as the memory extraction subagent/;
+export const DREAM_FORK = /^# Dream: Memory Consolidation/;
+/** « extract » | « dream » | null d'après le texte brut du dernier message user */
+export function memoryForkKind(rawLastUser) {
+  const t = String(rawLastUser || '').trimStart();
+  return MEMORY_FORK.test(t) ? 'extract' : DREAM_FORK.test(t) ? 'dream' : null;
+}
+
+// Texte brut du dernier message user QUI A DU TEXTE (un message fait de tool_result seuls est sauté) : la suite d'une tâche de
+// mémoire (résultats d'outils) se reconnaît à son message de tâche, resté le dernier message texte de la transcription.
+function lastUserTextRaw(messages) {
+  if (!Array.isArray(messages)) return '';
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (!m || m.role !== 'user') continue;
+    const t = typeof m.content === 'string' ? m.content
+      : Array.isArray(m.content) ? m.content.filter(b => b?.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n') : '';
+    if (t.trim()) return t;
+  }
+  return '';
+}
+
 // Texte brut (rappels compris) du dernier message de rôle user : certains prompts internes tiennent dans un rappel.
 function lastUserRaw(messages) {
   if (!Array.isArray(messages)) return '';
@@ -102,6 +125,9 @@ export function classify(body, headers) {
   if (props.title) return k('title');
   if (props.name) return k('name');
   if (SIDE_QUESTION.test(lastUserRaw(b.messages))) return k('side_question');   // avant unremind : le rappel EST le marqueur
+  // tâches de mémoire de Claude Code (extraction, consolidation), avec outils : confiées à France Student dans le fil
+  // « mémoire » (index.js, --fs-memoire) ; sans outils, rien à faire
+  if (tools.length) { const mk = memoryForkKind(lastUserTextRaw(b.messages)); if (mk) return { ...k('memory'), agentId: 'memory', memory: mk }; }
   for (const [re, kind] of FORKS) if (starts(re)) return k(kind);
   // vérificateur d'un crochet « prompt » (dont /goal : « Condition: … ») : il FAUT une vraie réponse {"ok": …}, sinon
   // /goal ne s'arrête jamais ou s'arrête au hasard (avant : réponse vide, /goal cassé dans fs claude)

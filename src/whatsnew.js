@@ -1,6 +1,12 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.61.0', items: [
+    'Mac et Linux : installation en une commande (installer-fs-cli.sh, page des versions) ; `fs-cli update` relance la passerelle de l’app Claude sur la nouvelle version (LaunchAgent, systemd)',
+    'App Claude : la recherche web de France Student est active dans toutes tes conversations (comme le globe du site : le modèle cherche quand il en a besoin, la recherche s’affiche dans le bloc replié) ; `fs-cli gateway --fs-web=off` pour la couper. L’outil de recherche propre à l’app reste coupé en mode tiers sauf avec un fournisseur à clé : `fs-cli app-install --recherche-web tavily:<clé>` (ou brave, exa)',
+    'App Claude et `fs claude` : la réflexion des modèles GPT s’affiche repliée, comme celle de Claude',
+    'App Claude : la mémoire automatique marche, comme avec l’abonnement officiel. Les tâches de mémoire que l’app lance en arrière-plan sont confiées à France Student dans un seul fil « mémoire » (une conversation du quota en tout), et tes notes (MEMORY.md) sont jointes à chaque nouvelle conversation. `fs-cli gateway --fs-memoire=off` pour la couper ; dans `fs claude`, `--fs-memoire` pour l’activer',
+  ] },
   { version: '3.60.0', items: [
     'App Claude sur macOS (Apple Silicon et Intel) et Linux : `fs-cli app-install` branche l’app de bureau sur France Student comme sur Windows (réglages gérés de l’app, passerelle au démarrage de la session, connecteurs, skills, conversations synchronisées) ; retour avec `fs-cli app-uninstall` ou le lanceur « Revenir à Claude officiel ». Nouveau : dis-nous si quelque chose coince',
     'macOS et Linux : `fs-cli app-refresh` synchronise et relance l’app tout de suite (le Ctrl+Alt+R de Windows)',

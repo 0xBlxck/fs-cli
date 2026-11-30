@@ -327,12 +327,13 @@ export function announcement(version) {
   };
 }
 
-/** valeurs à poser dans la configuration gérée de l'app (chaque valeur est écrite en texte : JSON pour les objets) */
-export function managedSettings({ version, statusLauncher, connectors = REMOTE_CONNECTORS, claudeModels = [] }) {
+/** valeurs à poser dans la configuration gérée de l'app (chaque valeur est écrite en texte : JSON pour les objets) ;
+ *  webSearch : entrée « serveur de recherche intégré » (gateway/websearch.js), null = aucune */
+export function managedSettings({ version, statusLauncher, connectors = REMOTE_CONNECTORS, claudeModels = [], webSearch = null }) {
   return {
     organizationAnnouncement: JSON.stringify(announcement(version)),
     sessionStatusLine: JSON.stringify({ command: statusLauncher }),
-    managedMcpServers: JSON.stringify(connectors),
+    managedMcpServers: JSON.stringify([...(webSearch ? [webSearch] : []), ...connectors]),
     ...(claudeModels.length ? { inferenceModels: JSON.stringify(claudeModels) } : {}),
   };
 }
