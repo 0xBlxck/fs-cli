@@ -1,19 +1,26 @@
-// Commandes « fs-cli app-install », « fs-cli app-refresh » et « fs-cli app-uninstall » (Windows) : voir src/appinstall.js.
+// Commandes « fs-cli app-install », « fs-cli app-refresh » et « fs-cli app-uninstall » : Windows (src/appinstall.js),
+// macOS et Linux (src/appinstall-posix.js). Mêmes étapes partout : réglages gérés de l'app (un accord administrateur),
+// passerelle au démarrage de la session, connecteurs, relance de l'app et skills.
 
 import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { HOME_DIR } from './config.js';
 import * as A from './appinstall.js';
+import * as X from './appinstall-posix.js';
 import { appDirs, skillsPluginDirs, installAppSkills, addDesktopMcp, claudeCodeMcp } from './claudeapp.js';
 import { runRefreshScript, APP_ID } from './apprefresh.js';
 import { appRunning } from './appsync.js';
 
 const out = s => process.stdout.write(s + '\n');
 const err = s => process.stderr.write(s + '\n');
+const PLAT = process.platform;
+const isWin = PLAT === 'win32';
+const SUPPORTED = ['win32', 'darwin', 'linux'];
+const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function powershell(script, { file = null, timeout = 10 * 60_000 } = {}) {
   return new Promise(resolve => {
@@ -23,7 +30,12 @@ function powershell(script, { file = null, timeout = 10 * 60_000 } = {}) {
   });
 }
 
-/** lance un script avec les droits administrateur : il est écrit dans un fichier (trop long pour une ligne de commande) */
+/** commande POSIX sans shell → { ok, stdout, stderr } (jamais d'exception) */
+const run = (cmd, args, opts = {}) => new Promise(resolve => {
+  execFile(cmd, args, { timeout: 60_000, encoding: 'utf8', ...opts }, (e, stdout, stderr) => resolve({ ok: !e, stdout: String(stdout || ''), stderr: String(stderr || '') }));
+});
+
+/** Windows : lance un script avec les droits administrateur (fenêtre d'accord) ; écrit dans un fichier (trop long pour une ligne de commande) */
 async function elevated(script, name) {
   const dir = path.join(HOME_DIR, 'claude-app');
   fs.mkdirSync(dir, { recursive: true });
@@ -35,11 +47,37 @@ async function elevated(script, name) {
   return /refusé/.test(r.stdout) ? 'refusé' : 'lancé';
 }
 
+/** macOS, Linux : lance un script bash avec les droits administrateur (mot de passe du système, pkexec ou sudo) */
+async function elevatedPosix(script, name) {
+  const dir = path.join(HOME_DIR, 'claude-app');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${name}.sh`);
+  fs.writeFileSync(file, script, { mode: 0o700 });
+  const { cmd, args, interactive } = X.elevateCommand(PLAT, file);
+  const r = await new Promise(resolve => {
+    if (interactive) {                                                   // sudo : mot de passe dans le terminal
+      const c = spawn(cmd, args, { stdio: 'inherit' });
+      c.on('exit', code => resolve({ code: code ?? 1 }));
+      c.on('error', () => resolve({ code: 1 }));
+    } else {
+      execFile(cmd, args, { timeout: 10 * 60_000, encoding: 'utf8' }, e => resolve({ code: e ? (Number(e.code) || 1) : 0 }));
+    }
+  });
+  try { fs.rmSync(file, { force: true }); } catch {}
+  return r.code === 0 ? 'lancé' : 'refusé';                              // osascript annulé (-128), pkexec refusé (126/127), sudo échoué
+}
+
 const portOpen = port => new Promise(resolve => {
   const s = net.connect({ host: '127.0.0.1', port }, () => { s.destroy(); resolve(true); });
   s.on('error', () => resolve(false));
   s.setTimeout(1500, () => { s.destroy(); resolve(false); });
 });
+async function waitPort(port, tries = 30) {
+  let up = await portOpen(port);
+  for (let i = 0; i < tries && !up; i++) { await sleep(500); up = await portOpen(port); }
+  return up;
+}
+const readResult = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^﻿/, '').trim() : 'pas de résultat');
 
 const pendingFile = () => path.join(HOME_DIR, 'claude-app', 'skills-a-installer');
 /** skills et commandes France Student à ranger de nouveau dans l'app (après une mise à jour) : au prochain redémarrage caché */
@@ -59,58 +97,145 @@ export function installSkillsNow({ thirdParty = appDirs().thirdParty, skillsDir 
 export function installPendingSkills(opts) { return fs.existsSync(pendingFile()) ? installSkillsNow(opts) : { done: false, why: 'rien à faire' }; }
 export const skillsPending = () => fs.existsSync(pendingFile());
 
-/** liste JSON actuelle d'un réglage de l'app (inferenceModels, allowedPluginMarketplaces) ; [] si aucune */
+/** Windows : liste JSON actuelle d'un réglage de l'app (inferenceModels, allowedPluginMarketplaces) ; [] si aucune */
 async function currentPolicyList(name) {
   const r = await powershell(`try { (Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop).${name} } catch { '' }`);
   try { const j = JSON.parse(r.stdout.trim() || '[]'); return Array.isArray(j) ? j : []; } catch { return []; }
 }
-const currentModels = () => currentPolicyList('inferenceModels');
+const listOf = v => { if (Array.isArray(v)) return v; if (typeof v === 'string') { try { const j = JSON.parse(v); return Array.isArray(j) ? j : []; } catch {} } return []; };
+/** macOS, Linux : réglages actuels de l'app (fichier de réglages gérés), {} s'il n'y en a pas */
+async function readPolicyPosix() {
+  const file = X.POLICY_FILE[PLAT];
+  if (!file || !fs.existsSync(file)) return {};
+  try {
+    if (PLAT === 'darwin') { const r = await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file]); return r.ok ? JSON.parse(r.stdout) : {}; }
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch { return {}; }
+}
+/** listes actuelles à garder (modèles ajoutés par l'utilisateur, bibliothèques de plugins déclarées) */
+async function currentLists() {
+  if (isWin) return { models: await currentPolicyList('inferenceModels'), markets: await currentPolicyList('allowedPluginMarketplaces') };
+  const p = await readPolicyPosix();
+  return { models: listOf(p.inferenceModels), markets: listOf(p.allowedPluginMarketplaces) };
+}
 /** noms de modèles définis par l'utilisateur dans son fichier d'alias local (claude-app/model-aliases.json) */
 function userAliases() {
   try { const j = JSON.parse(fs.readFileSync(path.join(HOME_DIR, 'claude-app', 'model-aliases.json'), 'utf8')); return Object.keys(j || {}); } catch { return []; }
 }
 
-async function appPresent() {
+async function appPresentWin() {
   const r = await powershell(`(Get-StartApps | Where-Object { $_.AppID -eq '${APP_ID}' } | Measure-Object).Count`);
   return Number(r.stdout.trim()) > 0;
 }
 
+// ── macOS, Linux : passerelle au démarrage de la session, raccourci de retour ────────────────────────────────────────
+
+const uid = () => (typeof process.getuid === 'function' ? process.getuid() : 501);
+
+/** passerelle lancée à l'ouverture de session (et tout de suite) → { how } */
+async function installStartupPosix(plan, { node, cliJs }) {
+  const up = X.userPaths(PLAT);
+  fs.mkdirSync(path.dirname(up.startup), { recursive: true });
+  fs.mkdirSync(path.dirname(up.logFile), { recursive: true });
+  if (PLAT === 'darwin') {
+    fs.writeFileSync(up.startup, X.launchAgentPlist({ node, cliJs, port: A.APP_PORT, workDir: os.homedir(), logFile: up.logFile }));
+    await run('launchctl', ['bootout', `gui/${uid()}/${X.AGENT_LABEL}`]);                  // ancienne version : ignorée si absente
+    const r = await run('launchctl', ['bootstrap', `gui/${uid()}`, up.startup]);
+    if (!r.ok) await run('launchctl', ['load', '-w', up.startup]);                        // anciens macOS
+    return { how: `LaunchAgent ${up.startup}` };
+  }
+  if ((await run('systemctl', ['--user', 'show-environment'])).ok) {
+    fs.writeFileSync(up.startup, X.systemdUnit({ node, cliJs, port: A.APP_PORT, workDir: os.homedir() }));
+    await run('systemctl', ['--user', 'daemon-reload']);
+    await run('systemctl', ['--user', 'enable', '--now', `${X.UNIT_NAME}.service`]);
+    await run('systemctl', ['--user', 'restart', `${X.UNIT_NAME}.service`]);
+    return { how: `service utilisateur systemd ${X.UNIT_NAME}` };
+  }
+  fs.mkdirSync(path.dirname(up.autostart), { recursive: true });
+  fs.writeFileSync(up.autostart, X.autostartDesktop({ node, cliJs, port: A.APP_PORT }));
+  if (!(await portOpen(A.APP_PORT))) {
+    const c = spawn(node, [cliJs, 'gateway', '--fs-port', String(A.APP_PORT)], { detached: true, stdio: 'ignore', cwd: os.homedir() });
+    c.unref();
+  }
+  return { how: `démarrage automatique ${up.autostart}` };
+}
+
+async function removeStartupPosix() {
+  const up = X.userPaths(PLAT);
+  if (PLAT === 'darwin') {
+    await run('launchctl', ['bootout', `gui/${uid()}/${X.AGENT_LABEL}`]);
+    try { fs.rmSync(up.startup, { force: true }); } catch {}
+  } else {
+    await run('systemctl', ['--user', 'disable', '--now', `${X.UNIT_NAME}.service`]);
+    try { fs.rmSync(up.startup, { force: true }); } catch {}
+    try { fs.rmSync(up.autostart, { force: true }); } catch {}
+    await run('systemctl', ['--user', 'daemon-reload']);
+  }
+  await run('pkill', ['-f', `gateway --fs-port ${A.APP_PORT}`]);                           // passerelle lancée hors service
+}
+
+/** « Revenir à Claude officiel » : fichier .command (macOS) ou lanceur .desktop (Linux) ; → chemin */
+function writeRestorePosix(restore) {
+  const up = X.userPaths(PLAT);
+  fs.mkdirSync(path.dirname(up.restore), { recursive: true });
+  fs.writeFileSync(up.restore, X.restoreLauncher(PLAT, { node: restore.target, cliJs: restore.args[0] }), { mode: 0o755 });
+  if (PLAT === 'linux') run('update-desktop-database', [path.dirname(up.restore)]).catch(() => {});
+  return up.restore;
+}
+
+// ── Commandes ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
 export async function runAppInstall() {
-  if (process.platform !== 'win32') { err('L\'installation dans l\'app Claude est pour Windows pour l\'instant.'); return 1; }
+  if (!SUPPORTED.includes(PLAT)) { err('L\'installation dans l\'app Claude est pour Windows, macOS et Linux.'); return 1; }
   const api = await import('./api.js');
   const { gatewayToken } = await import('./gateway/launch.js');
+  const ctl = isWin ? null : X.appControl(PLAT);
   out('Installation de France Student dans l\'app Claude…');
-  if (!(await appPresent())) { err('L\'app Claude de bureau n\'est pas installée (https://claude.ai/download), installe-la puis relance cette commande.'); return 1; }
+  if (!(isWin ? await appPresentWin() : await ctl.present())) { err('L\'app Claude de bureau n\'est pas installée (https://claude.ai/download), installe-la puis relance cette commande.'); return 1; }
   const ping = await api.requestJson('GET', '/chats?limit=1');
   if (ping.status !== 200) { err('Pas de session France Student valide : lance « fs-cli --login » puis relance cette commande.'); return 1; }
   const agents = await api.fetchAgentsFull().catch(() => null);
   const token = gatewayToken(path.join(HOME_DIR, 'gateway', 'token'));
   const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
   const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
-  const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version,
-    claudeModels: A.keepUserModels(A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []), await currentModels(), userAliases()),
-    marketplaces: await currentPolicyList('allowedPluginMarketplaces') });
+  const current = await currentLists();
+  const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version, platform: PLAT,
+    claudeModels: A.keepUserModels(A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []), current.models, userAliases()),
+    marketplaces: current.markets });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
 
   // 1. réglages de l'app + programme de ligne d'état (un accord administrateur)
-  out('1/5 Réglages de l\'app (Windows va te demander l\'accord administrateur)…');
   const resultFile = path.join(HOME_DIR, 'claude-app', 'resultat-installation.txt');
   try { fs.rmSync(resultFile, { force: true }); } catch {}
-  if ((await elevated(A.elevatedInstallScript({ ...plan, resultFile }), 'installation-admin')) === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
-  const res = fs.existsSync(resultFile) ? fs.readFileSync(resultFile, 'utf8').replace(/^﻿/, '').trim() : 'pas de résultat';
+  if (isWin) {
+    out('1/5 Réglages de l\'app (Windows va te demander l\'accord administrateur)…');
+    if ((await elevated(A.elevatedInstallScript({ ...plan, resultFile }), 'installation-admin')) === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
+  } else {
+    out(`1/5 Réglages de l'app (${PLAT === 'darwin' ? 'macOS va te demander ton mot de passe' : 'ton mot de passe administrateur va être demandé'}) : ${X.POLICY_FILE[PLAT]}…`);
+    if ((await elevatedPosix(X.installScript({ platform: PLAT, values: plan.values, backupFile: plan.backupFile, files: plan.files, programDir: plan.programDir, resultFile }), 'installation-admin')) === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
+  }
+  const res = readResult(resultFile);
   if (res !== 'ok') { err(`Réglages non écrits (${res}). Rien d'autre n'a été changé.`); return 1; }
 
-  // 2. passerelle au démarrage de Windows + raccourci de rafraîchissement, puis passerelle lancée tout de suite
-  out('2/5 Passerelle au démarrage de Windows et raccourci Ctrl+Alt+R…');
-  const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: plan.gateway, refresh: plan.refresh, restore: plan.restore, workDir: os.homedir() }));
-  if (!/ok/.test(sc.stdout)) err(`  raccourcis non créés : ${sc.stderr.trim().split('\n')[0] || 'erreur inconnue'}`);
-  // lancée comme le raccourci (Start-Process) : lancée directement par Node, elle s'arrêtait avec l'installation (vu en vrai)
-  let gatewayUp = await portOpen(A.APP_PORT);
-  if (!gatewayUp) {
-    const q = s => `'${String(s).replace(/'/g, "''")}'`;
-    const args = plan.gateway.args.map(a => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ');
-    await powershell(`Start-Process -FilePath ${q(plan.gateway.target)} -ArgumentList ${q(args)} -WorkingDirectory ${q(os.homedir())} -WindowStyle Hidden`);
-    for (let i = 0; i < 30 && !gatewayUp; i++) { await new Promise(r => setTimeout(r, 500)); gatewayUp = await portOpen(A.APP_PORT); }
+  // 2. passerelle au démarrage de la session + raccourcis, puis passerelle lancée tout de suite
+  let gatewayUp, startupHow = '', restorePath = '';
+  if (isWin) {
+    out('2/5 Passerelle au démarrage de Windows et raccourci Ctrl+Alt+R…');
+    const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: plan.gateway, refresh: plan.refresh, restore: plan.restore, workDir: os.homedir() }));
+    if (!/ok/.test(sc.stdout)) err(`  raccourcis non créés : ${sc.stderr.trim().split('\n')[0] || 'erreur inconnue'}`);
+    // lancée comme le raccourci (Start-Process) : lancée directement par Node, elle s'arrêtait avec l'installation (vu en vrai)
+    gatewayUp = await portOpen(A.APP_PORT);
+    if (!gatewayUp) {
+      const q = s => `'${String(s).replace(/'/g, "''")}'`;
+      const args = plan.gateway.args.map(a => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ');
+      await powershell(`Start-Process -FilePath ${q(plan.gateway.target)} -ArgumentList ${q(args)} -WorkingDirectory ${q(os.homedir())} -WindowStyle Hidden`);
+      gatewayUp = await waitPort(A.APP_PORT);
+    }
+  } else {
+    out('2/5 Passerelle au démarrage de la session et raccourci de retour…');
+    startupHow = (await installStartupPosix(plan, { node: process.execPath, cliJs })).how;
+    restorePath = writeRestorePosix(plan.restore);
+    gatewayUp = await waitPort(A.APP_PORT);
   }
 
   // 3. connecteurs locaux (ceux de Claude Code) dans l'app
@@ -120,26 +245,37 @@ export async function runAppInstall() {
 
   // 4. l'app relancée pour prendre les réglages ; skills rangés pendant qu'elle est fermée
   out('4/5 Relance de l\'app et installation des skills…');
-  const lockfile = path.join(thirdParty, 'lockfile');
-  await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
-  const sk = installSkillsNow({ thirdParty });
-  await runRefreshScript('start', { args: '' });
+  let sk;
+  if (isWin) {
+    const lockfile = path.join(thirdParty, 'lockfile');
+    await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    sk = installSkillsNow({ thirdParty });
+    await runRefreshScript('start', { args: '' });
+  } else {
+    const quit = await ctl.quit(thirdParty);
+    if (!quit) err('  l\'app ne s\'est pas fermée : quitte-la complètement puis rouvre-la pour qu\'elle prenne les réglages');
+    sk = installSkillsNow({ thirdParty });
+    if (!(await ctl.start())) err('  l\'app n\'a pas pu être relancée : ouvre-la toi-même');
+  }
 
   out('5/5 Terminé.');
   out('');
-  out(`  App Claude → passerelle France Student ${plan.url} ${gatewayUp ? '(en marche)' : '(PAS démarrée : redémarre Windows ou lance le raccourci « FS-CLI passerelle » du dossier Démarrage)'}`);
+  out(`  App Claude → passerelle France Student ${plan.url} ${gatewayUp ? '(en marche)' : `(PAS démarrée : ${isWin ? 'redémarre Windows ou lance le raccourci « FS-CLI passerelle » du dossier Démarrage' : 'ouvre une nouvelle session ou lance « fs-cli gateway --fs-port 8787 »'})`}`);
+  if (startupHow) out(`  Démarrage automatique : ${startupHow}`);
   out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')} (GPT et autres : /fs-modele)`);
   out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
   out(`  Skills : ${sk.done ? `${sk.added} ajoutés, ${sk.updated} mis à jour` : `installés dès que possible (${sk.why})`}`);
   out('  Tes conversations France Student arrivent dans la barre de gauche (synchro chaque minute).');
-  out(`  Raccourci ${A.REFRESH_HOTKEY.replace(/\+/g, '+')} : synchronise et relance l'app tout de suite.`);
-  out('  Retour à l\'app officielle : fs-cli app-uninstall');
+  if (isWin) out(`  Raccourci ${A.REFRESH_HOTKEY.replace(/\+/g, '+')} : synchronise et relance l'app tout de suite.`);
+  else out('  « fs-cli app-refresh » : synchronise et relance l\'app tout de suite.');
+  out(`  Retour à l'app officielle : fs-cli app-uninstall${restorePath ? ` (ou ${restorePath})` : ''}`);
+  if (PLAT === 'darwin') out('  Si l\'app ne voit pas les réglages : Aide › Dépannage › rapport de diagnostic (managed-config.txt), et dis-le-moi.');
   return 0;
 }
 
-/** Ctrl+Alt+R : synchro tout de suite, puis l'app relancée (fenêtre affichée) */
+/** Ctrl+Alt+R (Windows) ou fs-cli app-refresh : synchro tout de suite, puis l'app relancée (fenêtre affichée) */
 export async function runAppRefresh() {
-  if (process.platform !== 'win32') return 1;
+  if (!SUPPORTED.includes(PLAT)) return 1;
   const api = await import('./api.js');
   const { syncOnce } = await import('./appsync.js');
   const thirdParty = appDirs().thirdParty;
@@ -147,44 +283,66 @@ export async function runAppRefresh() {
     await syncOnce({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id) },
       { thirdParty, fsHome: HOME_DIR });
   } catch {}
-  const lockfile = path.join(thirdParty, 'lockfile');
-  await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+  if (isWin) {
+    const lockfile = path.join(thirdParty, 'lockfile');
+    await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    try { installPendingSkills({ thirdParty }); } catch {}
+    const r = await runRefreshScript('start', { args: '' });
+    return r?.restarted ? 0 : 1;
+  }
+  const ctl = X.appControl(PLAT);
+  await ctl.quit(thirdParty);
   try { installPendingSkills({ thirdParty }); } catch {}
-  const r = await runRefreshScript('start', { args: '' });
-  return r?.restarted ? 0 : 1;
+  return (await ctl.start()) ? 0 : 1;
 }
 
 /**
- * Raccourci « Revenir à Claude officiel » du menu Démarrer recréé s'il manque, quand l'app est branchée (raccourci de la
- * passerelle présent) : pour ceux qui ont installé avant qu'il existe. Lancé par la passerelle à son démarrage (après
- * fs-cli update, elle tourne déjà avec le nouveau code). Sans droits administrateur. → true si créé
+ * Raccourci « Revenir à Claude officiel » recréé s'il manque, quand l'app est branchée (démarrage de la passerelle installé) :
+ * pour ceux qui ont installé avant qu'il existe. Lancé par la passerelle à son démarrage (après fs-cli update, elle tourne
+ * déjà avec le nouveau code). Sans droits administrateur. → true si créé
  */
 export async function ensureRestoreShortcut() {
-  if (process.platform !== 'win32') return false;
+  if (!SUPPORTED.includes(PLAT)) return false;
+  const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
+  if (!isWin) {
+    const up = X.userPaths(PLAT);
+    if (!fs.existsSync(up.startup) || fs.existsSync(up.restore)) return false;
+    try { writeRestorePosix({ target: process.execPath, args: [cliJs, 'app-uninstall', '--pause'] }); return true; } catch { return false; }
+  }
   const { startupDir, programsDir } = A.shortcutDirs();
   if (!fs.existsSync(path.join(startupDir, A.STARTUP_NAME)) || fs.existsSync(path.join(programsDir, A.RESTORE_NAME))) return false;
-  const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
   const r = await powershell(A.restoreShortcutScript({ programsDir, restore: { target: process.execPath, args: [cliJs, 'app-uninstall', '--pause'] }, workDir: os.homedir() }), { timeout: 60_000 });
   return /ok/.test(r.stdout);
 }
 
 export async function runAppUninstall() {
-  if (process.platform !== 'win32') { err('Windows seulement.'); return 1; }
-  const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs: 'cli.js', token: '', version: '0', claudeModels: [] });
-  out('Retour à l\'app Claude officielle (Windows va te demander l\'accord administrateur)…');
+  if (!SUPPORTED.includes(PLAT)) { err('Windows, macOS ou Linux seulement.'); return 1; }
+  const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs: 'cli.js', token: '', version: '0', claudeModels: [], platform: PLAT });
+  out(`Retour à l'app Claude officielle (${isWin ? 'Windows va te demander l\'accord administrateur' : 'ton mot de passe administrateur va être demandé'})…`);
   const resultFile = path.join(HOME_DIR, 'claude-app', 'resultat-desinstallation.txt');
   try { fs.rmSync(resultFile, { force: true }); } catch {}
-  if ((await elevated(A.elevatedUninstallScript({ backupFile: plan.backupFile, programDir: plan.programDir, resultFile }), 'desinstallation-admin')) === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
-  const res = fs.existsSync(resultFile) ? fs.readFileSync(resultFile, 'utf8').replace(/^﻿/, '').trim() : 'pas de résultat';
+  const r = isWin
+    ? await elevated(A.elevatedUninstallScript({ backupFile: plan.backupFile, programDir: plan.programDir, resultFile }), 'desinstallation-admin')
+    : await elevatedPosix(X.uninstallScript({ platform: PLAT, backupFile: plan.backupFile, programDir: plan.programDir, resultFile }), 'desinstallation-admin');
+  if (r === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
+  const res = readResult(resultFile);
   if (res !== 'ok') { err(`Réglages non retirés (${res}).`); return 1; }
-  const { startupDir, programsDir } = A.shortcutDirs();
-  for (const f of [path.join(startupDir, A.STARTUP_NAME), path.join(programsDir, A.REFRESH_NAME), path.join(programsDir, A.RESTORE_NAME)]) { try { fs.rmSync(f, { force: true }); } catch {} }
-  // passerelle de l'app arrêtée (celle lancée par l'installation, sur son port)
-  await powershell(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*gateway*--fs-port ${A.APP_PORT}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`);
   const thirdParty = appDirs().thirdParty;
-  const lockfile = path.join(thirdParty, 'lockfile');
-  await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
-  await runRefreshScript('start', { args: '' });
+  if (isWin) {
+    const { startupDir, programsDir } = A.shortcutDirs();
+    for (const f of [path.join(startupDir, A.STARTUP_NAME), path.join(programsDir, A.REFRESH_NAME), path.join(programsDir, A.RESTORE_NAME)]) { try { fs.rmSync(f, { force: true }); } catch {} }
+    // passerelle de l'app arrêtée (celle lancée par l'installation, sur son port)
+    await powershell(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*gateway*--fs-port ${A.APP_PORT}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`);
+    const lockfile = path.join(thirdParty, 'lockfile');
+    await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    await runRefreshScript('start', { args: '' });
+  } else {
+    await removeStartupPosix();
+    try { fs.rmSync(X.userPaths(PLAT).restore, { force: true }); } catch {}
+    const ctl = X.appControl(PLAT);
+    await ctl.quit(thirdParty);
+    await ctl.start();
+  }
   out('Fait : l\'app Claude est redevenue l\'app officielle (reconnecte-toi avec ton compte Claude si elle le demande).');
   out('Tes conversations Claude d\'avant sont là, intactes : l\'app range celles de France Student dans un dossier à part, jamais mélangé.');
   out('Rien n\'a été supprimé (ni tes conversations France Student, ni sur le site). Pour revenir à France Student : fs-cli app-install');

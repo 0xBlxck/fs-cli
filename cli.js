@@ -98,7 +98,7 @@ if (sub === 'app-export') {
   process.exit(0);
 }
 // fs-cli app-sync : tes conversations France Student dans la barre de gauche de l'app Claude (app fermée ; la passerelle le fait seule)
-// fs-cli app-install / app-refresh / app-uninstall : l'app Claude de bureau branchée sur France Student en une commande (Windows)
+// fs-cli app-install / app-refresh / app-uninstall : l'app Claude de bureau branchée sur France Student en une commande (Windows, macOS, Linux)
 if (['app-install', 'app-refresh', 'app-uninstall'].includes(sub)) {
   const R = await import('./src/appinstall-run.js');
   const code = await (sub === 'app-install' ? R.runAppInstall() : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall());

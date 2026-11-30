@@ -1,6 +1,10 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.60.0', items: [
+    'App Claude sur macOS (Apple Silicon et Intel) et Linux : `fs-cli app-install` branche l’app de bureau sur France Student comme sur Windows (réglages gérés de l’app, passerelle au démarrage de la session, connecteurs, skills, conversations synchronisées) ; retour avec `fs-cli app-uninstall` ou le lanceur « Revenir à Claude officiel ». Nouveau : dis-nous si quelque chose coince',
+    'macOS et Linux : `fs-cli app-refresh` synchronise et relance l’app tout de suite (le Ctrl+Alt+R de Windows)',
+  ] },
   { version: '3.59.1', items: [
     'Conversation qui refusait : le fil France Student neuf ne reprend plus aucune réponse du modèle depuis son premier refus (il reprenait sa position : « je ne changerai pas d’avis »), seulement tes demandes et les actions faites ; la note de ton connecteur (Blender…) repart avec',
   ] },

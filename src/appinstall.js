@@ -134,9 +134,11 @@ try {
 `;
 }
 
-/** commande de la passerelle de l'app, sans fenêtre (conhost --headless : console sans affichage, Windows 10 2004+) */
-export function gatewayCommand({ node, cliJs, port = APP_PORT }) {
-  return { target: 'conhost.exe', args: ['--headless', node, cliJs, 'gateway', '--fs-port', String(port)] };
+/** commande de la passerelle de l'app : Windows sans fenêtre (conhost --headless, Windows 10 2004+) ; ailleurs node directement */
+export function gatewayCommand({ node, cliJs, port = APP_PORT, platform = 'win32' }) {
+  return platform === 'win32'
+    ? { target: 'conhost.exe', args: ['--headless', node, cliJs, 'gateway', '--fs-port', String(port)] }
+    : { target: node, args: [cliJs, 'gateway', '--fs-port', String(port)] };
 }
 
 const quoteArg = a => (/[\s"]/.test(a) ? `"${String(a).replace(/"/g, '\\"')}"` : String(a));
@@ -190,18 +192,21 @@ export function shortcutDirs(env = process.env) {
 /**
  * Plan d'installation (rien n'est fait ici). → { values, files, programDir, statusCommand, gateway, refresh, backupFile, url }
  */
-export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, marketplaces, port = APP_PORT, env = process.env }) {
-  const programDir = statusProgramDir({ env, platform: 'win32' });
+export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, marketplaces, port = APP_PORT, env = process.env, platform = 'win32' }) {
+  const win = platform === 'win32';
+  const P = win ? path.win32 : path.posix;
+  const programDir = statusProgramDir({ env, platform });
   const stage = path.join(fsHome, 'claude-app', 'programme');
-  const prog = writeStatusProgram({ dir: stage, target: programDir, node, platform: 'win32' });
+  const prog = writeStatusProgram({ dir: stage, target: programDir, node, platform });
   const url = `http://127.0.0.1:${port}`;
   const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels, marketplaces: keepMarketplaces(marketplaces) });
   return {
-    url, values, programDir, statusCommand: prog.command,
-    files: prog.files.map(f => ({ from: f, to: path.win32.join(programDir, path.basename(f)) })),
-    backupFile: path.join(fsHome, 'claude-app', 'sauvegardes', 'reglages-app-avant-fs-cli.reg'),
-    gateway: gatewayCommand({ node, cliJs, port }),
-    refresh: { target: 'conhost.exe', args: ['--headless', node, cliJs, 'app-refresh'] },
+    url, values, programDir, statusCommand: prog.command, platform,
+    files: prog.files.map(f => ({ from: f, to: P.join(programDir, path.basename(f)) })),
+    // sauvegarde des réglages d'avant : export du registre (Windows), copie du fichier de réglages (macOS : plist, Linux : json)
+    backupFile: path.join(fsHome, 'claude-app', 'sauvegardes', win ? 'reglages-app-avant-fs-cli.reg' : platform === 'darwin' ? 'reglages-app-avant-fs-cli.plist' : 'reglages-app-avant-fs-cli.json'),
+    gateway: gatewayCommand({ node, cliJs, port, platform }),
+    refresh: win ? { target: 'conhost.exe', args: ['--headless', node, cliJs, 'app-refresh'] } : { target: node, args: [cliJs, 'app-refresh'] },
     restore: { target: node, args: [cliJs, 'app-uninstall', '--pause'] },
   };
 }

@@ -12,36 +12,47 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { uuidV5, toClaudeAiConversation, fromClaudeSide, saveImports, readImports, cleanTitle, titleIsCut } from './fsexport.js';
+import { appRunningPosix } from './appinstall-posix.js';
 
 export const IMPORTED_FROM = 'claude-ai-chat';                       // valeur posée par l'import officiel (export claude.ai)
 const VERSION = 'claude-export-import';
 const FORMAT = 3;                                                     // 2 : titres complets (plus « Combien de... »)
 
-/** l'app tourne : elle garde son fichier « lockfile » ouvert (EBUSY) */
-export function appRunning(thirdParty) {
+/** l'app tourne : Windows, elle garde son fichier « lockfile » ouvert (EBUSY) ; macOS et Linux, lien « SingletonLock » vers un pid vivant */
+export function appRunning(thirdParty, { platform = process.platform } = {}) {
+  if (platform !== 'win32') return appRunningPosix(thirdParty);
   const f = path.join(thirdParty, 'lockfile');
   try { fs.closeSync(fs.openSync(f, 'r+')); return false; }
   catch (e) { return e.code === 'EBUSY' || e.code === 'EPERM'; }
+}
+
+/** journaux possibles de l'app : dans son dossier de données (Windows, Linux) ; sur macOS aussi ~/Library/Logs/<nom> */
+export function appLogFiles(thirdParty, { platform = process.platform, home = os.homedir() } = {}) {
+  const logs = [path.join(thirdParty, 'logs', 'main.log')];
+  if (platform === 'darwin') logs.push(path.join(home, 'Library', 'Logs', 'Claude-3p', 'main.log'), path.join(home, 'Library', 'Logs', 'Claude', 'main.log'));
+  return logs;
 }
 
 /**
  * Dossier des sessions que l'app a chargé en dernier, d'après son journal (« Loaded N persisted sessions from <dossier> »,
  * écrit à chaque démarrage, même sans aucune conversation). Seulement un dossier sous local-agent-mode-sessions.
  */
-export function sessionsDirFromLog(thirdParty) {
-  const log = path.join(thirdParty, 'logs', 'main.log');
-  let text = '';
-  try {
-    const st = fs.statSync(log), len = Math.min(st.size, 4 * 1024 * 1024);
-    const fd = fs.openSync(log, 'r');
-    try { const buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, st.size - len); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
-  } catch { return null; }
-  let last = null;
-  for (const m of text.matchAll(/Loaded \d+ persisted sessions from (.+?)\s*$/gm)) last = m[1];
-  if (!last) return null;
+export function sessionsDirFromLog(thirdParty, opts = {}) {
   const base = path.resolve(thirdParty, 'local-agent-mode-sessions').toLowerCase() + path.sep;
-  const d = path.resolve(last.trim());
-  return d.toLowerCase().startsWith(base) && fs.existsSync(d) ? d : null;
+  for (const log of appLogFiles(thirdParty, opts)) {
+    let text = '';
+    try {
+      const st = fs.statSync(log), len = Math.min(st.size, 4 * 1024 * 1024);
+      const fd = fs.openSync(log, 'r');
+      try { const buf = Buffer.alloc(len); fs.readSync(fd, buf, 0, len, st.size - len); text = buf.toString('utf8'); } finally { fs.closeSync(fd); }
+    } catch { continue; }
+    let last = null;
+    for (const m of text.matchAll(/Loaded \d+ persisted sessions from (.+?)\s*$/gm)) last = m[1];
+    if (!last) continue;
+    const d = path.resolve(last.trim());
+    if (d.toLowerCase().startsWith(base) && fs.existsSync(d)) return d;
+  }
+  return null;
 }
 
 /**

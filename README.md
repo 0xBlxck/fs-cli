@@ -255,16 +255,16 @@ En PowerShell : `$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8787"; $env:ANTHROPIC
 
 ---
 
-## Utiliser l'app Claude de bureau avec France Student (expérimental, Windows)
+## Utiliser l'app Claude de bureau avec France Student (expérimental : Windows, macOS, Linux)
 
 L'app Claude officielle (chat, Cowork, Code) peut passer par la passerelle de FS-CLI, avec son mode « fournisseur tiers » prévu par Anthropic.
 
 ```powershell
-fs-cli app-install      # une fois : Windows demande l'accord administrateur, l'app se relance
+fs-cli app-install      # une fois : accord administrateur (Windows) ou mot de passe (macOS, Linux), l'app se relance
 fs-cli app-uninstall    # retour à l'app officielle (les réglages d'avant sont remis)
 ```
 
-**Tout annuler en un clic** : menu Démarrer › **Revenir à Claude officiel (FS-CLI)**. L'app redevient l'app officielle, avec tes conversations Claude d'avant telles quelles : en mode France Student, l'app range tout dans un dossier à part (`%LOCALAPPDATA%\Claude-3p`), jamais mélangé avec tes conversations officielles. Rien n'est supprimé, et `fs-cli app-install` te ramène sur France Student.
+**Tout annuler en un clic** : menu Démarrer › **Revenir à Claude officiel (FS-CLI)** sur Windows ; sur Mac le fichier `~/Applications/FS-CLI/Revenir à Claude officiel (FS-CLI).command` (double-clic) ; sur Linux le lanceur « Revenir à Claude officiel (FS-CLI) » du menu des applications. L'app redevient l'app officielle, avec tes conversations Claude d'avant telles quelles : en mode France Student, l'app range tout dans un dossier à part (`%LOCALAPPDATA%\Claude-3p`, `~/Library/Application Support/Claude-3p`, `~/.config/Claude-3p`), jamais mélangé avec tes conversations officielles. Rien n'est supprimé, et `fs-cli app-install` te ramène sur France Student.
 
 Ce que tu obtiens :
 
@@ -276,12 +276,12 @@ Ce que tu obtiens :
 - les plugins officiels d'Anthropic dans **Répertoire › Plugins** (bibliothèques Claude Code, Cowork, Finance, Juridique, Sciences de la vie) ;
 - les images générées par GPT, affichées dans la conversation ;
 - une conversation supprimée dans l'app n'y revient plus ; pour la supprimer aussi sur le site (définitif, copie gardée dans `~/.fs-cli/claude-app/corbeille`) : `fs-cli app-sync --supprimer-sur-le-site oui` ;
-- `Ctrl+Alt+R` : synchronise tout de suite et relance l'app.
+- `Ctrl+Alt+R` (Windows) ou `fs-cli app-refresh` (macOS, Linux) : synchronise tout de suite et relance l'app.
 
 À savoir :
 
-1. **Windows seulement pour l'instant.** Le Mac arrive (il faudra installer un profil de configuration).
-2. **La passerelle doit tourner** : `app-install` la lance au démarrage de Windows, sans fenêtre (port 8787).
+1. **Où vont les réglages.** Windows : clé de registre `HKLM\SOFTWARE\Policies\Claude`. macOS : `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist` (le « profil au niveau de l'appareil » que lit l'app). Linux : `/etc/claude-desktop/managed-settings.json` (app officielle en `.deb`, Ubuntu 22.04+ ou Debian 12+). À chaque fois un seul accord administrateur, et les réglages d'avant sont sauvegardés dans `~/.fs-cli/claude-app/sauvegardes`. **macOS et Linux sont nouveaux** : si l'app ne voit pas France Student, génère son rapport de diagnostic (Aide › Dépannage, fichier `managed-config.txt`) et ouvre une issue avec.
+2. **La passerelle doit tourner** : `app-install` la lance à l'ouverture de ta session, sans fenêtre (port 8787) : dossier Démarrage sur Windows, LaunchAgent `org.fs-cli.gateway` sur Mac, service utilisateur systemd `fs-cli-gateway` (ou démarrage automatique XDG) sur Linux.
 3. **Le sélecteur de l'app n'accepte que des modèles Claude** (règle de l'app) : pour GPT, utilise `/fs-modele`.
 4. **L'app ne relit ses conversations qu'à son démarrage** : une conversation créée ailleurs apparaît à la prochaine ouverture (ou `Ctrl+Alt+R`).
 5. **Les commandes de l'app sont des skills** : tape `/fs-modele`, pas `/fs:modele`.
