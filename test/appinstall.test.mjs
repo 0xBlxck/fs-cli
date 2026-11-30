@@ -51,7 +51,9 @@ test('plan : réglages complets de l\'app, programme de ligne d\'état sous Prog
 
 test('script administrateur : sauvegarde des réglages d\'avant (une seule fois), valeurs passées sans risque de guillemets, résultat écrit', () => {
   const s = A.elevatedInstallScript({ values: { a: "l'app \"x\"", b: '{"k":1}' }, backupFile: "C:\\u\\o'k.reg", files: [{ from: 'C:\\a', to: 'C:\\b' }], programDir: 'C:\\Program Files\\FS-CLI', resultFile: 'C:\\r.txt' });
-  assert.match(s, /if \(\(Test-Path \$key\) -and -not \(Test-Path \$backup\)\) \{ & reg\.exe export/);
+  assert.match(s, /if \(\(Test-Path \$key\) -and -not \$ours -and -not \(Test-Path \$backup\)\) \{ & reg\.exe export/);
+  assert.match(s, /\$ours = \$cur -and \(\(\(\[string\]\$cur\.organizationAnnouncement\) -match '"id":"fs-cli-'\) -or \(\(\[string\]\$cur\.inferenceGatewayBaseUrl\) -match '\^http:\/\/\(127/,
+    '(vu en vrai) réglages d\'une installation FS-CLI précédente (passerelle de test 8788) : jamais pris pour ceux d\'avant FS-CLI');
   assert.match(s, /\$backup = 'C:\\u\\o''k\.reg'/);
   const enc = /FromBase64String\('([^']+)'\)\) \| ConvertFrom-Json\n  foreach \(\$p/.exec(s)[1];
   assert.deepEqual(JSON.parse(Buffer.from(enc, 'base64').toString('utf8')), { a: "l'app \"x\"", b: '{"k":1}' });
@@ -59,6 +61,8 @@ test('script administrateur : sauvegarde des réglages d\'avant (une seule fois)
   const u = A.elevatedUninstallScript({ backupFile: 'C:\\b.reg', programDir: 'C:\\Program Files\\FS-CLI', resultFile: 'C:\\r.txt' });
   assert.match(u, /Remove-Item -Path \$key -Recurse -Force/);
   assert.match(u, /reg\.exe import \$backup/, 'réglages d\'avant remis s\'il y en avait');
+  assert.match(u, /if \(\(Test-Path \$backup\) -and -not \(\(Get-Content -LiteralPath \$backup -Raw\) -match 'fs-cli-\|http:\/\/\(127/,
+    '(vu en vrai) sauvegarde qui contient des réglages FS-CLI : jamais remise (le retour à l\'app officielle remettait FS-CLI sur le port 8788)');
 });
 
 test('raccourcis : passerelle dans le dossier Démarrage, rafraîchissement dans le menu Démarrer avec Ctrl+Alt+R, sans fenêtre', () => {

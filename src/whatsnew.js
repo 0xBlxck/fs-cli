@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.61.3', items: [
+    'Retour à l’app officielle (`fs-cli app-uninstall`) : ne remet plus d’anciens réglages FS-CLI pris par erreur pour ceux d’avant (l’app restait sur France Student et cherchait une passerelle de test). Une installation ne les sauvegarde plus non plus',
+  ] },
   { version: '3.61.2', items: [
     'Linux : `fs-cli app-install` ferme vraiment l’app Claude quand elle tournait en mode normal, avant de la relancer (avant, elle était juste remise au premier plan et ne prenait pas les réglages France Student)',
   ] },

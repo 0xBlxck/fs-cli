@@ -97,7 +97,10 @@ $ErrorActionPreference = 'Stop'
 try {
   $key = ${ps(POLICY_KEY)}
   $backup = ${ps(backupFile)}
-  if ((Test-Path $key) -and -not (Test-Path $backup)) { & reg.exe export 'HKLM\\SOFTWARE\\Policies\\Claude' $backup /y | Out-Null }
+  # réglages déjà posés par FS-CLI (installation précédente, passerelle de test) : jamais pris pour ceux d'avant FS-CLI
+  $cur = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
+  $ours = $cur -and ((([string]$cur.organizationAnnouncement) -match '"id":"fs-cli-') -or (([string]$cur.inferenceGatewayBaseUrl) -match '^http://(127\\.0\\.0\\.1|localhost):'))
+  if ((Test-Path $key) -and -not $ours -and -not (Test-Path $backup)) { & reg.exe export 'HKLM\\SOFTWARE\\Policies\\Claude' $backup /y | Out-Null }
   if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
   $values = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String(${ps(b64(values))})) | ConvertFrom-Json
   foreach ($p in $values.PSObject.Properties) { Set-ItemProperty -Path $key -Name $p.Name -Value ([string]$p.Value) -Type String }
@@ -117,7 +120,8 @@ try {
   $key = ${ps(POLICY_KEY)}
   if (Test-Path $key) { Remove-Item -Path $key -Recurse -Force }
   $backup = ${ps(backupFile)}
-  if (Test-Path $backup) { & reg.exe import $backup | Out-Null }
+  # sauvegarde qui contient elle-même des réglages de FS-CLI (prise par erreur sur une installation précédente) : jamais remise
+  if ((Test-Path $backup) -and -not ((Get-Content -LiteralPath $backup -Raw) -match 'fs-cli-|http://(127\\.0\\.0\\.1|localhost):')) { & reg.exe import $backup | Out-Null }
   if (Test-Path ${ps(programDir)}) { Remove-Item -LiteralPath ${ps(programDir)} -Recurse -Force }
   'ok' | Out-File -LiteralPath ${ps(resultFile)} -Encoding utf8
 } catch { ('erreur : ' + $_.Exception.Message) | Out-File -LiteralPath ${ps(resultFile)} -Encoding utf8 }

@@ -74,7 +74,7 @@ RESULT=${sh(resultFile)}
 mkdir -p "$(dirname "$RESULT")" "$(dirname "$BACKUP")" 2>/dev/null
 {
   set -e
-  if [ -f "$POLICY" ] && [ ! -f "$BACKUP" ]; then cp -p "$POLICY" "$BACKUP"; ${own('$BACKUP')}; fi
+  if [ -f "$POLICY" ] && [ ! -f "$BACKUP" ] && ! grep -Eq 'fs-cli-|http://(127\\.0\\.0\\.1|localhost):' "$POLICY"; then cp -p "$POLICY" "$BACKUP"; ${own('$BACKUP')}; fi
   mkdir -p "$(dirname "$POLICY")"
   TMP="$POLICY.fs-cli-tmp"
   cat > "$TMP" <<'FS_CLI_POLICY_EOF'
@@ -104,7 +104,7 @@ mkdir -p "$(dirname "$RESULT")" 2>/dev/null
 {
   set -e
   rm -f "$POLICY"
-  if [ -f "$BACKUP" ]; then cp -p "$BACKUP" "$POLICY"; chown root:${platform === 'darwin' ? 'wheel' : 'root'} "$POLICY"; chmod 644 "$POLICY"; fi
+  if [ -f "$BACKUP" ] && ! grep -Eq 'fs-cli-|http://(127\\.0\\.0\\.1|localhost):' "$BACKUP"; then cp -p "$BACKUP" "$POLICY"; chown root:${platform === 'darwin' ? 'wheel' : 'root'} "$POLICY"; chmod 644 "$POLICY"; fi
 ${platform === 'darwin' ? '  killall cfprefsd 2>/dev/null || true\n' : ''}  rm -rf ${sh(programDir)}
   printf 'ok\\n' > "$RESULT"
 } 2> "$RESULT.err" || { printf 'erreur : %s\\n' "$(tail -n 3 "$RESULT.err" | tr '\\n' ' ')" > "$RESULT"; }

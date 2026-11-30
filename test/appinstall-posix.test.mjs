@@ -41,7 +41,8 @@ test('script administrateur (macOS) : sauvegarde une fois, fichier écrit root:w
     files: [{ from: '/Users/bob/.fs-cli/claude-app/programme/statusline.sh', to: '/usr/local/lib/fs-cli/statusline.sh' }], programDir: '/usr/local/lib/fs-cli', resultFile: '/Users/bob/.fs-cli/claude-app/resultat.txt', owner: 'bob' });
   assert.match(s, /^#!\/bin\/bash\n/);
   assert.match(s, /POLICY='\/Library\/Managed Preferences\/com\.anthropic\.claudefordesktop\.plist'/);
-  assert.match(s, /if \[ -f "\$POLICY" \] && \[ ! -f "\$BACKUP" \]; then cp -p "\$POLICY" "\$BACKUP"; chown 'bob' '\$BACKUP'/);
+  assert.match(s, /if \[ -f "\$POLICY" \] && \[ ! -f "\$BACKUP" \] && ! grep -Eq 'fs-cli-\|http:\/\/\(127[^']*' "\$POLICY"; then cp -p "\$POLICY" "\$BACKUP"; chown 'bob' '\$BACKUP'/,
+    'réglages déjà posés par FS-CLI : jamais sauvegardés comme ceux d\'avant');
   assert.match(s, /cat > "\$TMP" <<'FS_CLI_POLICY_EOF'\n<\?xml version="1\.0"[\s\S]*<\/plist>\nFS_CLI_POLICY_EOF\n/);
   assert.match(s, /plutil -lint -s "\$TMP"/);
   assert.match(s, /chown root:wheel "\$TMP"\n\s*chmod 644 "\$TMP"\n\s*mv -f "\$TMP" "\$POLICY"/);
@@ -60,7 +61,8 @@ test('script administrateur (Linux) : /etc/claude-desktop/managed-settings.json,
   assert.doesNotMatch(s, /plutil|cfprefsd/);
   assert.match(s, /<<'FS_CLI_POLICY_EOF'\n\{\n {2}"inferenceProvider": "gateway",/);
   const u = X.uninstallScript({ platform: 'darwin', backupFile: '/Users/bob/avant.plist', programDir: '/usr/local/lib/fs-cli', resultFile: '/Users/bob/r.txt', owner: 'bob' });
-  assert.match(u, /rm -f "\$POLICY"\n\s*if \[ -f "\$BACKUP" \]; then cp -p "\$BACKUP" "\$POLICY"; chown root:wheel "\$POLICY"; chmod 644 "\$POLICY"; fi/);
+  assert.match(u, /rm -f "\$POLICY"\n\s*if \[ -f "\$BACKUP" \] && ! grep -Eq 'fs-cli-\|http:\/\/\(127[^']*' "\$BACKUP"; then cp -p "\$BACKUP" "\$POLICY"; chown root:wheel "\$POLICY"; chmod 644 "\$POLICY"; fi/,
+    'sauvegarde qui contient des réglages FS-CLI : jamais remise');
   assert.match(u, /killall cfprefsd/);
   assert.match(u, /rm -rf '\/usr\/local\/lib\/fs-cli'/);
   assert.doesNotMatch(X.uninstallScript({ platform: 'linux', backupFile: '/b', programDir: '/usr/local/lib/fs-cli', resultFile: '/r', owner: 'bob' }), /cfprefsd/);
