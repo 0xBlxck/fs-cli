@@ -238,9 +238,11 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=<jeton affiché> c
 
 En PowerShell : `$env:ANTHROPIC_BASE_URL="http://127.0.0.1:8787"; $env:ANTHROPIC_AUTH_TOKEN="<jeton>"; claude`. Pour l'extension VS Code, mets ces deux variables dans le réglage « claudeCode.environmentVariables ».
 
+**Plusieurs agents en parallèle.** Écris « améliore mon site avec 3 agents », « crée ce site avec plusieurs agents : index.html, style.css et script.js » ou « corrige tout ça avec 2 agents | api.js : les routes | db.js : les requêtes ». FS-CLI découpe le travail (un agent par fichier cité, sinon par fichier de ton projet, 12 fichiers au plus, sinon le trio index.html / style.css / script.js pour un site), lance de vrais sous-agents de Claude Code (visibles dans l'interface), chacun dans sa propre conversation France Student, puis le modèle de ta conversation relit les fichiers et fait le bilan. Le modèle France Student ne voit jamais « lance des agents » : c'est ce qu'il refusait. Avec GPT, les agents travaillent avec Claude Sonnet (GPT refuse les tâches d'une équipe) et ta conversation garde GPT. Chaque agent coûte une conversation du quota ; 3 agents en même temps au plus (`--fs-sous-agents N`).
+
 **À savoir avant de t'en servir :**
 
-1. **Six actions seulement.** Le modèle France Student peut lister, lire, chercher, modifier et écrire des fichiers, et lancer des commandes. Il ne peut pas utiliser les sous-agents, la liste de tâches, WebFetch, les skills, les notebooks, les tâches planifiées, les worktrees ni les serveurs MCP ajoutés à Claude Code. Les commandes slash qui en dépendent (`/review`, `/security-review`, `/init` avec sous-agents) marchent mal.
+1. **Six actions seulement.** Le modèle France Student peut lister, lire, chercher, modifier et écrire des fichiers, et lancer des commandes (les « outils client » officiels de France Student). Il ne peut pas lancer lui-même la liste de tâches, WebFetch, les notebooks, les tâches planifiées ni les worktrees de Claude Code ; les commandes slash qui en dépendent (`/review`, `/security-review`) marchent mal. En revanche : **plusieurs agents** (« fais ça avec 3 agents », voir ci-dessous), tes **skills** (proposés quand ils correspondent à la demande) et tes **serveurs MCP** (« avec le mcp blender… », modèles Claude seulement) marchent, parce que c'est FS-CLI qui s'en charge.
 2. **Les actions arrivent à la fin de chaque réponse** du modèle, pas au fil de l'eau. Avec GPT, le début du texte est retenu un instant pour détecter un refus.
 3. **Quota de 50 nouvelles conversations par jour.** Une session neuve coûte 1. Un refus de GPT au 1er message peut coûter 1 de plus. Un retour en arrière coûte 1 tant qu'il en reste plus de 10, ensuite c'est une note dans la même conversation. Chaque sous-agent coûte 1. Les titres, suggestions, résumés et `/compact` ne coûtent rien. Quand la limite est atteinte, la passerelle continue dans une conversation existante. Chaque tour d'outil compte aussi comme un message dans les limites de France Student : les longues sessions coûtent cher.
 4. **Le prompt système de Claude Code n'est pas transmis.** Le CLAUDE.md du projet n'est envoyé qu'aux modèles Claude (un extrait). Ta mémoire automatique et ton e-mail ne sont jamais envoyés. Le contenu des fichiers lus et la sortie des commandes, eux, partent tels quels.
@@ -269,6 +271,7 @@ Ce que tu obtiens :
 - les modèles Claude de ton compte dans le sélecteur de l'app ; GPT et Ministral avec `/fs-modele` dans une session ;
 - au-dessus de la zone de message : le modèle qui répond, ton budget de chat restant et tes conversations du jour ;
 - tes skills (`~/.claude/skills`) et tes serveurs MCP de Claude Code dans l'app, plus `/fs-usage`, `/fs-conversations`, `/fs-reprendre` ;
+- **plusieurs agents** : « améliore mon site avec 3 agents » lance 3 sous-agents en parallèle, visibles dans l'app (voir la section Claude Code ci-dessus) ;
 - tes conversations France Student dans la barre de gauche, avec leurs projets (synchronisées chaque minute, affichées au prochain démarrage de l'app) ; une conversation reprise continue dans la même conversation du site ;
 - les plugins officiels d'Anthropic dans **Répertoire › Plugins** (bibliothèques Claude Code, Cowork, Finance, Juridique, Sciences de la vie) ;
 - les images générées par GPT, affichées dans la conversation ;
@@ -283,7 +286,7 @@ Ce que tu obtiens :
 4. **L'app ne relit ses conversations qu'à son démarrage** : une conversation créée ailleurs apparaît à la prochaine ouverture (ou `Ctrl+Alt+R`).
 5. **Les commandes de l'app sont des skills** : tape `/fs-modele`, pas `/fs:modele`.
 6. **Mode « Auto » de l'app : les commandes sont bloquées** (sa vérification de sécurité ne passe pas par France Student). Choisis « Demander les autorisations » ; pour un outil qui revient souvent, autorise-le une fois pour toutes.
-7. **Les modèles GPT de France Student refusent les connecteurs MCP** (Blender, Roblox Studio…) : c'est une règle du site. Pour eux, prends un modèle Claude.
+7. **Les modèles GPT de France Student refusent les connecteurs MCP** (Blender, Roblox Studio…) : c'est une règle du site. Pour eux, prends un modèle Claude. Une conversation France Student n'a qu'un seul historique, quel que soit le modèle, et le modèle relit les refus passés à chaque message (Claude s'aligne alors sur ceux de GPT). Quand une conversation contient un refus des outils et que tu redemandes, elle continue dans l'app mais son fil France Student repart à neuf (résumé en tête, sans les refus ; sur le site, c'est une nouvelle conversation). Deux fois au plus par conversation.
 
 ---
 

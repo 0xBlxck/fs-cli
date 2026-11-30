@@ -16,7 +16,7 @@ import { Reply, wholeReply, sendError, sendJson, estimateTokens } from './anthro
 import { handleHttp, listen } from './server.js';
 import { createModels } from './models.js';
 import { answerLocally, compactFsInBackground, SUBAGENT_REFUSAL } from './background.js';
-import { recapOf, quotaState, limitMessage, MESSAGES } from './recover.js';
+import { recapOf, quotaState, limitMessage, MESSAGES, isRefusal } from './recover.js';
 import { runFsTurn, reconcile, applyReconcile, resultsText } from './fsturn.js';
 import { decodeId } from './ids.js';
 import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDetails, displayTitle } from './fschats.js';
@@ -28,6 +28,7 @@ import { readImports } from '../fsexport.js';
 /** connecteur MCP demandé avec un modèle GPT de France Student (qui refuse les outils externes) */
 export const gptMcpNote = servers => `(Les modèles GPT de France Student refusent les connecteurs MCP de ton PC (${servers.join(', ')}) : c'est une règle de France Student. Pour ça, choisis un modèle Claude.)`;
 import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
+import { planTeam, teamUses, teamReport } from './team.js';
 
 const MAX_IMAGES = 4;
 const LOCAL_KINDS_WITH_CONV = new Set(['compact', 'away_summary']);
@@ -116,7 +117,18 @@ export function createGateway(deps, opts = {}) {
     if (LOCAL_KINDS_WITH_CONV.has(cls.kind)) { try { conv = store.find(cls, turns); } catch { conv = null; } }
     const modelKnown = cls.kind === 'probe' ? !!(await models.resolve(cls.model)) : undefined;
     const a = answerLocally(cls, body, { conv, turns, est, modelKnown });
-    if (cls.kind === 'background_other') line({ event: 'background_other', unknownBackground: ++unknownBackground });
+    if (cls.kind === 'background_other') {
+      line({ event: 'background_other', unknownBackground: ++unknownBackground });
+      // journal de diagnostic (gateway/debug-background-other.jsonl, 2 Mo au plus) : de quoi sont faites les requêtes de fond
+      // non reconnues, pour en reconnaître de nouvelles (titres, vérifications de l'app…)
+      try {
+        const txt = v => (typeof v === 'string' ? v : Array.isArray(v) ? v.map(b => b?.text || '').join('\n') : '');
+        const f = path.join(dir, 'debug-background-other.jsonl');
+        if ((fs.statSync(f, { throwIfNoEntry: false })?.size || 0) > 2_000_000) fs.rmSync(f, { force: true });
+        fs.appendFileSync(f, JSON.stringify({ t: new Date().toISOString(), model: body.model,
+          sys: txt(body.system).slice(0, 4000), lastUser: txt(body.messages?.at(-1)?.content).slice(0, 2000), tools: (body.tools || []).map(t => t?.name) }) + '\n');
+      } catch {}
+    }
     line({ event: 'local', kind: cls.kind });
     if (!a) return sendError(res, 400, 'invalid_request_error', 'Requête non prise en charge par la passerelle FS-CLI.');
     if (a.error) return sendError(res, a.error.status, a.error.type, a.error.message);
@@ -269,6 +281,28 @@ export function createGateway(deps, opts = {}) {
     }
     // conv.native n'est plus consulté : le mode texte seul après un 403 vit dans models (limité dans le temps)
     return { ...a, native: !!a.native };
+  }
+
+  /**
+   * Empreinte du dernier refus d'outils de l'historique (réponse sans appel d'outil qui refuse : regex de native.js, ou avis
+   * « Le modèle a refusé… » de la passerelle), s'il n'est suivi d'aucune réponse AVEC appel d'outil (sinon le modèle s'en est
+   * remis). null s'il n'y en a pas.
+   */
+  function lastRefusalFp(turns, ia) {
+    for (let i = ia; i >= 0; i--) {
+      const t = turns[i];
+      if (t.role !== 'assistant') continue;
+      if (t.toolUses?.length) return null;
+      if (isRefusal(t.text) || String(t.text || '').startsWith(MESSAGES.giveUp.slice(0, 40))) return fpAssistant(t);
+    }
+    return null;
+  }
+
+  /** sous-agents de la session encore au travail (génération ou appel d'outil en cours, ou touchés il y a moins de 20 s) */
+  function activeSubagents(sessionId) {
+    const t = now();
+    return store.list().filter(c => c.key.startsWith(`${sessionId}|`) && !c.key.endsWith('|main')
+      && ((c.fs?.state && c.fs.state !== 'idle') || t - (Number(c.updatedAt) || 0) < 20_000)).length;
   }
 
   /** Oublie le chat FS de la conversation : le prochain envoi ouvre un nouveau chat (préambule, récapitulatif). */
@@ -507,9 +541,9 @@ export function createGateway(deps, opts = {}) {
     const q = quota();
     const prefix = [];
 
-    // sous-agents : plafond par session et quota suffisant (chaque sous-agent coûte une conversation)
+    // sous-agents : plafond d'agents EN COURS par session et quota suffisant (chaque sous-agent coûte une conversation)
     if (cls.kind === 'subagent' && !found) {
-      const n = store.list().filter(c => c.key.startsWith(`${cls.sessionId}|`) && !c.key.endsWith('|main')).length;
+      const n = activeSubagents(cls.sessionId);
       if (n >= o.subagents || q.remaining <= 10 || q.limitHit) {
         line({ event: 'sous-agent refusé', n, remaining: q.remaining });
         reply.text(SUBAGENT_REFUSAL);
@@ -550,6 +584,29 @@ export function createGateway(deps, opts = {}) {
     const cmd = cls.kind === 'main' && !u.results.length ? fsCommand(u.text) : null;
     if (cmd) { await runFsCommand(conv, cmd, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }
     const extras = { web: !!o.web, date: isoDay(now()), shellTool, forceClaudeMd: !!o.claudeMd };
+    // équipe d'agents (« lance 3 agents pour améliorer mon site ») : la passerelle découpe et lance les sous-agents de
+    // Claude Code elle-même ; le modèle FS ne voit jamais « lance des agents » (il refuserait, voir team.js)
+    if (cls.kind === 'main' && !u.results.length && u.text && !conv.planMode) {
+      const tp = planTeam({ text: u.text, env, tools, provider: agent.provider, quota: q, maxAgents: o.subagents, active: activeSubagents(cls.sessionId) });
+      if (tp?.parts) {
+        const { uses, team } = teamUses(tp, tools);
+        conv.team = team;
+        line({ event: 'équipe', agents: uses.length, mode: tp.mode, modele: tp.model || 'hérité' });
+        localTurn(conv, reply, tp.header + '\n\n', uses);
+        return { outcome: 'équipe', chatId: conv.chatId, cache: false };
+      }
+      if (tp?.fallback) {                                      // équipe impossible ici : la demande part seule, sans la consigne d'agents
+        line({ event: 'équipe', refus: tp.fallback.slice(1, 80) });
+        prefix.push(tp.fallback);
+        const last = delta.userTurns.filter(t => t.role === 'user' && t.text).at(-1);
+        if (last) last.text = tp.task;
+        u.text = tp.task;
+      }
+    }
+    // comptes rendus des agents d'une équipe → relus par le modèle de la conversation principale
+    const teamRes = conv.team ? teamReport(conv.team, Object.fromEntries(u.results.map(r => [r.id, r]))) : null;
+    if (teamRes) { line({ event: 'équipe', faits: teamRes.done, manques: teamRes.failed }); conv.team = null; }
+    else if (conv.team && (u.text || u.results.length)) conv.team = null;   // l'utilisateur a repris la main sans les comptes rendus
     // 1er envoi après /fs:reprendre : note + préambule. Le drapeau ne tombe qu'une fois l'envoi ACCEPTÉ (finishTurn) : s'il est
     // refusé (pare-feu, erreur), le message suivant porte encore le dossier de travail et les consignes
     if (conv.attachNext) { extras.borrowed = true; extras.attached = true; }
@@ -590,6 +647,21 @@ export function createGateway(deps, opts = {}) {
       fresh = true;
       conv.borrowedBy = null;
       if (ia >= 0) extras.recap = recapOf(turns.slice(0, ia + 1));
+    }
+    // L'historique de la conversation contient un refus d'utiliser les outils (GPT par consigne, ou Claude qui s'aligne sur
+    // GPT dans le même chat FS : vu en vrai le 29/11, Sonnet avait réussi puis Opus a refusé après GPT) et l'utilisateur
+    // redemande : une conversation FS n'a qu'un historique, le modèle relirait ces refus à chaque message. La conversation de
+    // l'app continue, mais son fil France Student repart à neuf avec un récapitulatif SANS les refus. Une fois par refus, deux
+    // fois au plus par conversation, quand le quota le permet. Vaut aussi pour les conversations d'avant cette version.
+    const refusedFp = !fresh && kind !== 'rewind' && u.text ? lastRefusalFp(turns, ia) : null;
+    if (refusedFp && conv.refusalResetFp !== refusedFp && (Number(conv.refusalResets) || 0) < 2 && q.remaining > 10 && !q.limitHit) {
+      conv.refusalResetFp = refusedFp;
+      conv.refusalResets = (Number(conv.refusalResets) || 0) + 1;
+      resetChat(conv);
+      fresh = true;
+      if (ia >= 0) extras.recap = recapOf(turns.slice(0, ia + 1), undefined, { dropRefusals: true });
+      prefix.push(MESSAGES.freshAfterRefusals);
+      line({ event: 'chat neuf', raison: 'refus des outils dans l\'historique', fois: conv.refusalResets });
     }
     if (fresh && kind === 'new' && cls.kind === 'main' && attach && !attach.used) {
       attach.used = true;
@@ -643,7 +715,8 @@ export function createGateway(deps, opts = {}) {
       extras.notes = [...staleNotes, ...c.notes];
       if (conv.fs.state === 'pending' && !agent.native) applyReconcile(conv, { state: 'idle' });
     }
-    if (!fresh && !extras.toolResults && !u.text && u.results.length && conv.fs.state !== 'pending' && !extras.rewind && !staleNotes.length) {
+    if (teamRes) extras.notes = [...(extras.notes || []), teamRes.note];
+    if (!fresh && !extras.toolResults && !u.text && u.results.length && conv.fs.state !== 'pending' && !extras.rewind && !staleNotes.length && !teamRes) {
       // fin de tour qui ne contient que des synthétiques (document écrit, lecture injectée) : FS n'attend rien
       conv.notes.push(...(extras.notes || []));
       const docs = (conv.fs.synthetic || []).filter(s => s.purpose === 'doc' && byId[s.ccId]);

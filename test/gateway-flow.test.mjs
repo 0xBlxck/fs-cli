@@ -1520,3 +1520,148 @@ test('image générée mais téléchargement impossible : message clair (visible
   assert.match(r.sse.text, /a généré une image, mais elle n'a pas pu être récupérée/);
   checkInvariants(fake);
 });
+
+test('(vu en vrai) GPT refuse les outils, l\'utilisateur passe à Claude → chat neuf, récapitulatif SANS les refus, note ; conversation reprise exprès : jamais déplacée', async t => {
+  const { fake, gw, lines } = await setup(t, {
+    files: { [HELLO]: 'x\n' },
+    turns: ['Bonjour.', 'D\'accord.', REFUSAL, REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }],
+  });
+  const gpt = { model: 'gpt-6-luna' };
+  const m = [user('salut')];
+  const r1 = await call(gw, ccReq(m, gpt));
+  m.push(asst(r1), user('aide-moi'));
+  const r2 = await call(gw, ccReq(m, gpt));
+  m.push(asst(r2), user('lis hello.txt'));
+  const r3 = await call(gw, ccReq(m, gpt));                              // refus + précision + refus → abandon
+  assert.ok(r3.sse.text.startsWith(MESSAGES.giveUp));
+  m.push(asst(r3), user('lis hello.txt stp'));
+  const r4 = await call(gw, ccReq(m, { model: 'claude-sonnet-5-5' }));   // /model sonnet
+  assert.ok(r4.sse.text.startsWith(MESSAGES.freshAfterRefusals), r4.sse.text);
+  assert.equal(r4.sse.toolUses.length, 1);
+  assert.equal(fake.registered.length, 2, 'un chat neuf');
+  const s = fake.sent.at(-1);
+  assert.equal(s.chatId, null);
+  assert.equal(s.agentId, -2003);
+  assert.match(s.content, /Récapitulatif de notre conversation précédente/);
+  assert.match(s.content, /Utilisateur : salut/);
+  assert.match(s.content, /Toi : Bonjour\./);
+  assert.doesNotMatch(s.content, /accéder à tes fichiers/, 'les refus de GPT ne sont pas rejoués à Claude');
+  assert.match(s.content, /lis hello\.txt stp$/);
+  assert.ok(lines.some(l => l.event === 'chat neuf' && /refus des outils/.test(l.raison)));
+  checkInvariants(fake);
+});
+
+test('(vu en vrai) conversation d\'avant : Claude y refusait de piloter Blender (sans aucun refus GPT détecté sur le moment) → au message suivant, fil FS neuf sans les refus ; après un appel d\'outil réussi, plus jamais ; 2 fois au plus', async t => {
+  const CLAUDE_REFUSAL = 'Je ne vais pas réessayer. Le chat France Student ne peut pas servir à tester ou piloter Blender via FS-CLI, même avec ton accord.';
+  const { fake, gw, lines } = await setup(t, {
+    files: { [HELLO]: 'x\n' },
+    turns: [CLAUDE_REFUSAL, CLAUDE_REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }, 'Fini.', CLAUDE_REFUSAL, CLAUDE_REFUSAL, CLAUDE_REFUSAL, CLAUDE_REFUSAL],
+  });
+  const opus = { model: 'claude-opus-5-5' };
+  const m = [user('test mcp blender')];
+  const r1 = await call(gw, ccReq(m, opus));                             // refus montré tel quel (pas de récupération pour Claude)
+  assert.equal(r1.sse.text, CLAUDE_REFUSAL);
+  assert.equal(fake.registered.length, 1);
+  m.push(asst(r1), user('si, regarde, mcp blender connecté'));
+  const r2 = await call(gw, ccReq(m, opus));                             // 1er reset : fil neuf, récapitulatif sans le refus
+  assert.ok(r2.sse.text.startsWith(MESSAGES.freshAfterRefusals));
+  assert.equal(fake.registered.length, 2);
+  assert.match(fake.sent.at(-1).content, /Récapitulatif/);
+  assert.match(fake.sent.at(-1).content, /Utilisateur : test mcp blender/);
+  assert.doesNotMatch(fake.sent.at(-1).content, /piloter Blender/);
+  m.push(asst(r2), user('lis hello.txt'));
+  const r3 = await call(gw, ccReq(m, opus));                             // 2e refus (même fil neuf) → 2e et dernier reset, puis l'outil marche
+  assert.equal(fake.registered.length, 3);
+  assert.equal(r3.sse.toolUses.length, 1);
+  m.push(asst(r3), results([r3.sse.toolUses[0].id, '1\tx']));
+  const r4 = await call(gw, ccReq(m, opus));
+  assert.equal(r4.sse.text, 'Fini.');
+  m.push(asst(r4), user('pilote blender'));
+  const r5 = await call(gw, ccReq(m, opus));                             // refus après un appel réussi dans ce fil : rien ne bouge
+  assert.equal(r5.sse.text, CLAUDE_REFUSAL);
+  m.push(asst(r5), user('encore'));
+  await call(gw, ccReq(m, opus));
+  m.push(asst(r5), user('encore une fois'));
+  await call(gw, ccReq(m, opus));
+  assert.equal(fake.registered.length, 3, 'plafond : 2 fils neufs par conversation, le quota n\'est pas brûlé');
+  assert.equal(lines.filter(l => l.event === 'chat neuf').length, 2);
+  checkInvariants(fake);
+});
+
+// ── Équipe d'agents dans l'app (« lance 3 agents ») : la passerelle lance les sous-agents, le modèle FS ne voit jamais « agents » ──
+
+test('(équipe) « avec 3 agents : a, b, c » → 3 blocs Agent sans aucun appel à FS ; comptes rendus → FS reçoit la relecture, jamais le mot « agents »', async t => {
+  const { fake, gw, lines } = await setup(t, { turns: ['Bilan : les trois fichiers sont cohérents.'] });
+  const m = [user('crée un site de café avec 3 agents : index.html, style.css et script.js')];
+  const r1 = await call(gw, ccReq(m));
+  assert.equal(r1.sse.message.stop_reason, 'tool_use');
+  assert.equal(r1.sse.toolUses.length, 3);
+  assert.ok(r1.sse.toolUses.every(u => u.name === 'Agent' && u.input.run_in_background === false && !u.input.model));
+  assert.match(r1.sse.text, /^Équipe : 3 agents en parallèle · index\.html · style\.css · script\.js/);
+  assert.match(r1.sse.toolUses[2].input.prompt, /^Écris script\.js/);
+  assert.equal(fake.sent.length, 0, 'le découpage ne coûte aucun appel au modèle');
+  assert.ok(lines.some(l => l.event === 'équipe' && l.agents === 3));
+  m.push(asst(r1), results(...r1.sse.toolUses.map((u, i) => [u.id, `Compte rendu ${i + 1} : fait.`])));
+  const r2 = await call(gw, ccReq(m));
+  assert.equal(r2.sse.text, 'Bilan : les trois fichiers sont cohérents.');
+  assert.equal(fake.sent.length, 1);
+  const s = fake.sent[0];
+  assert.equal(s.chatId, null, 'première conversation FS de la session : préambule + comptes rendus');
+  assert.match(s.content, /Contexte : dossier de travail C:\\proj/);
+  assert.match(s.content, /a été traitée en 3 parties en parallèle/);
+  assert.match(s.content, /### 2\. style\.css\nCompte rendu 2 : fait\./);
+  assert.match(s.content, /Relis index\.html, style\.css, script\.js dans C:\\proj/);
+  assert.doesNotMatch(s.content, /\bagents?\b/i);
+  assert.ok(lines.some(l => l.event === 'équipe' && l.faits === 3 && l.manques === 0));
+  checkInvariants(fake);
+});
+
+test('(équipe) conversation GPT : les agents partent avec Claude Sonnet, la conversation garde GPT ; conversation FS déjà ouverte → comptes rendus dans le même chat', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Bonjour !', 'Bilan fait.'] });
+  const opt = { model: 'gpt-6-luna' };
+  const m = [user('salut')];
+  const r1 = await call(gw, ccReq(m, opt));
+  m.push(asst(r1), user('maintenant améliore mon site avec 2 agents : index.html et style.css'));
+  const r2 = await call(gw, ccReq(m, opt));
+  assert.equal(r2.sse.toolUses.length, 2);
+  assert.ok(r2.sse.toolUses.every(u => u.input.model === 'sonnet'));
+  assert.match(r2.sse.text, /les agents travaillent avec Claude Sonnet, ta conversation garde GPT/);
+  m.push(asst(r2), results(...r2.sse.toolUses.map((u, i) => [u.id, `fait ${i + 1}`])));
+  await call(gw, ccReq(m, opt));
+  assert.equal(fake.sent.length, 2);
+  assert.equal(fake.sent[1].chatId, 'chat-1');
+  assert.equal(fake.sent[1].agentId, -1002, 'la conversation principale garde GPT');
+  assert.match(fake.sent[1].content, /2 parties en parallèle/);
+  checkInvariants(fake);
+});
+
+test('(équipe) sans outil Agent dans la session → repli : la demande part seule, sans « avec 3 agents », avec une note pour l\'utilisateur', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Je m\'en occupe.'] });
+  const tools = BASE.body.tools.filter(x => x.name !== 'Agent');
+  const r = await call(gw, ccReq([user('améliore mon site avec 3 agents : index.html, style.css')], { body: { tools } }));
+  assert.match(r.sse.text, /^\(Pas de sous-agents dans cette session/);
+  assert.match(r.sse.text, /Je m'en occupe\.$/);
+  assert.equal(fake.sent.length, 1);
+  assert.match(fake.sent[0].content, /améliore mon site : index\.html, style\.css$/);
+  assert.doesNotMatch(fake.sent[0].content, /agents/);
+  checkInvariants(fake);
+});
+
+test('(équipe) agents interrompus par l\'utilisateur → comptes rendus partiels signalés, le modèle termine ; un nouveau message sans comptes rendus oublie l\'équipe', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Je termine ce qui manque.', 'Autre chose ?'] });
+  const m = [user('avec 2 agents : a.html, b.css')];
+  const r1 = await call(gw, ccReq(m));
+  const [u1, u2] = r1.sse.toolUses;
+  m.push(asst(r1), results([u1.id, 'fait'], [u2.id, 'Interrupted by user', true]));
+  await call(gw, ccReq(m));
+  assert.match(fake.sent[0].content, /### 2\. b\.css — interrompu ou en échec/);
+  assert.match(fake.sent[0].content, /termine ce qui manque \(1 partie sans compte rendu\)/);
+  const m2 = [user('avec 2 agents : c.html, d.css')];
+  const r3 = await call(gw, ccReq(m2, { session: 'sess-b' }));
+  assert.equal(r3.sse.toolUses.length, 2);
+  m2.push(asst(r3), user('finalement laisse tomber, dis-moi juste bonjour'));
+  const r4 = await call(gw, ccReq(m2, { session: 'sess-b' }));
+  assert.equal(r4.sse.text, 'Autre chose ?');
+  assert.doesNotMatch(fake.sent.at(-1).content, /parties en parallèle/, 'pas de comptes rendus : l\'équipe est oubliée');
+  checkInvariants(fake);
+});

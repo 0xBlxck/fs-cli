@@ -25,6 +25,7 @@ export const MESSAGES = Object.freeze({
   firewall: '(Le pare-feu de France Student a refusé le contenu renvoyé au modèle, souvent à cause de ce que contient un fichier lu (ex. un SKILL.md) : le modèle reçoit une note « contenu non transmis » à la place et continue sans.)',
   accountDisabled: 'Compte France Student désactivé : la passerelle ne peut plus rien envoyer. Vérifie ton compte sur le site de France Student.',
   giveUp: '(Le modèle a refusé d\'utiliser les outils : il n\'a rien lu ni modifié. Choisis un autre modèle avec /model, par exemple sonnet, puis renvoie ta demande. Ou reformule.)',
+  freshAfterRefusals: '(Cette conversation continue, mais son fil France Student repart à neuf : l\'ancien contenait des refus d\'utiliser les outils, que le modèle relisait à chaque message. Le résumé est en tête ; sur le site, c\'est une nouvelle conversation.)',
   continueCut: 'Continue : ta réponse précédente a été coupée par une coupure réseau.',
   lost: '\n\n[FS-CLI] Connexion à France Student perdue. Renvoie ton message pour reprendre.',
   serverError: '\n\n[FS-CLI] Réponse interrompue par une erreur de France Student. Renvoie ton message pour réessayer.',
@@ -119,10 +120,11 @@ function turnBlock(t, ko) {
  * Récapitulatif texte d'une transcription canonique (UserTurn | AssistantTurn), ≤ maxChars caractères.
  * La première demande est toujours gardée ; ensuite les échanges les plus récents, le milieu est omis si besoin.
  */
-export function recapOf(turns, maxChars = 12000) {
+export function recapOf(turns, maxChars = 12000, { dropRefusals = false } = {}) {
   const list = Array.isArray(turns) ? turns : [];
   const ko = failedIds(list);
-  const blocks = list.map(t => turnBlock(t, ko)).filter(Boolean);
+  // dropRefusals : les réponses où le modèle refusait les outils sont omises (sinon le modèle suivant les reprend à son compte)
+  const blocks = list.filter(t => !(dropRefusals && t?.role === 'assistant' && !(t.toolUses || []).length && isRefusal(t.text))).map(t => turnBlock(t, ko)).filter(Boolean);
   const head = 'Récapitulatif de notre conversation précédente (reprise dans une nouvelle conversation) :';
   const tail = '(Fin du récapitulatif. Les fichiers sont dans l\'état laissé par ces actions : relis-les avant de les modifier.)';
   if (!blocks.length) return '';

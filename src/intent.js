@@ -47,7 +47,8 @@ const REVIEW = /\b(relis|relire|relecture|review|fais\s+(une\s+)?revue|contr[ôo
 const CLAUSE = new RegExp(
   `[,;]?\\s*(?:et\\s+)?(?:en\\s+)?(?:utilis\\w*|prends?|lance[rz]?|avec|fais[- ]le\\s+avec|mets?|emploie[rz]?|grâce\\s+à|via|par)?\\s*` +
   `(?:plusieurs|des|quelques|${NUM_RE.slice(1, -1)})?\\s*(?:${AGENT_RE}\\b${NOT_WORKERS}|multi[- ]?agents?|une\\s+équipe(?:\\s+d['e]\\s*${AGENT_RE})?|en\\s+équipe)` +
-  `(?:\\s+(?:en\\s+parall[eè]le|en\\s+même\\s+temps|simultanément|à\\s+la\\s+suite))?`, 'gi');
+  `(?:\\s+(?:en\\s+parall[eè]le|en\\s+même\\s+temps|simultanément|à\\s+la\\s+suite))?` +
+  `(?:\\s+pour\\s+(?:le|la|les|ça|cela)\\s+faire)?`, 'gi');                     // « lance 3 agents pour le faire »
 
 function agentCount(text) {
   const m = text.match(new RegExp(`\\b${NUM_RE}\\s+${AGENT_RE}\\b${NOT_WORKERS}`, 'i'));
@@ -126,21 +127,33 @@ export function detectIntent(raw) {
   }
 
   // ── équipe d'agents : « fais ce site avec plusieurs agents », « utilise 3 agents en parallèle »
-  if (!NO_TEAM.test(head) && !isQuestion && TEAM_PATTERNS.some(r => r.test(head))) {
-    const kept = [];                                                    // chemins mis de côté : « multi agent » dans un nom de dossier n'est pas retiré
-    const shield = shieldPaths(text, m => `\u0000${kept.push(m) - 1}\u0000`);
-    const task = shield.replace(CLAUSE, ' ').replace(/\s{2,}/g, ' ').replace(/\s+([,.;!])/g, '$1').replace(/^[\s,;.]+|[\s,;]+$/g, '').trim()
-      .replace(/\u0000(\d+)\u0000/g, (_, i) => kept[Number(i)]);
-    if (task.length >= 6) {
-      const n = agentCount(head);
-      const mode = PARALLEL.test(head) ? 'pool' : SEQUENTIAL.test(head) ? 'same' : null;
-      const review = REVIEW.test(head);
-      const arg = [n ? `-n ${n}` : '', mode === 'pool' ? '--pool' : mode === 'same' ? '--same' : '', review ? '--review' : '', task].filter(Boolean).join(' ');
-      const label = `équipe ${n ? 'de ' + n + ' agents' : "d'agents"}${mode === 'pool' ? ' en parallèle' : mode === 'same' ? ' à la suite' : ''}${review ? ' + relecture' : ''}`;
-      return { cmd: '/team', arg, label, team: { agents: n, mode, review, task } };   // team : options déjà lues (contexte de l'éditeur ajouté sans être relu comme options)
-    }
+  const team = detectTeam(text, { head });
+  if (team) {
+    const { agents: n, mode, review, task } = team;
+    const arg = [n ? `-n ${n}` : '', mode === 'pool' ? '--pool' : mode === 'same' ? '--same' : '', review ? '--review' : '', task].filter(Boolean).join(' ');
+    const label = `équipe ${n ? 'de ' + n + ' agents' : "d'agents"}${mode === 'pool' ? ' en parallèle' : mode === 'same' ? ' à la suite' : ''}${review ? ' + relecture' : ''}`;
+    return { cmd: '/team', arg, label, team };   // team : options déjà lues (contexte de l'éditeur ajouté sans être relu comme options)
   }
   return null;
+}
+
+/**
+ * Demande d'équipe d'agents dans une phrase (« fais ce site avec plusieurs agents », « lance 3 agents pour améliorer mon
+ * site ») → { agents: n|null, mode: 'pool'|'same'|null, review, task } où task est la demande SANS la consigne d'agents
+ * (« améliore mon site ») ; null sinon. Partagée par le CLI (/team) et la passerelle de l'app Claude.
+ */
+export function detectTeam(raw, { head = null } = {}) {
+  const text = String(raw || '').trim();
+  if (!text || text.startsWith('/') || text.startsWith('!')) return null;
+  head ??= shieldPaths(text.slice(0, 600), () => ' ');
+  if (/\?\s*$/.test(head.split('\n')[0]) || NO_TEAM.test(head) || !TEAM_PATTERNS.some(r => r.test(head))) return null;
+  const kept = [];                                                      // chemins mis de côté : « multi agent » dans un nom de dossier n'est pas retiré
+  const shield = shieldPaths(text, m => `\u0000${kept.push(m) - 1}\u0000`);
+  const task = shield.replace(CLAUSE, ' ').replace(/\s{2,}/g, ' ').replace(/\s+([,.;!])/g, '$1').replace(/^[\s,;.]+|[\s,;]+$/g, '').trim()
+    .replace(/^(?:pour|afin\s+d['’]?e?)\s+/i, '')                           // « lance 3 agents pour améliorer mon site » → « améliorer mon site »
+    .replace(/\u0000(\d+)\u0000/g, (_, i) => kept[Number(i)]);
+  if (task.length < 6) return null;
+  return { agents: agentCount(head), mode: PARALLEL.test(head) ? 'pool' : SEQUENTIAL.test(head) ? 'same' : null, review: REVIEW.test(head), task };
 }
 
 /**

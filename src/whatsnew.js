@@ -1,6 +1,12 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.59.0', items: [
+    'App Claude et `fs claude` : « améliore mon site avec 3 agents » lance vraiment 3 sous-agents en parallèle (un par fichier), chacun dans sa conversation France Student, puis le modèle relit le tout. Le découpage est fait par FS-CLI, le modèle ne voit jamais « lance des agents » (il refusait)',
+    'Avec GPT, les agents travaillent avec Claude Sonnet (GPT refuse les tâches d’une équipe) ; ta conversation garde GPT',
+    'Une conversation où le modèle a refusé les outils (GPT par consigne, ou Claude qui s’alignait sur GPT) continue dans l’app, mais son fil France Student repart à neuf au message suivant, résumé en tête sans les refus. Vaut aussi pour tes conversations d’avant : plus besoin d’en ouvrir une nouvelle',
+    'Sous-agents : le plafond (3) compte les agents en cours, plus tous ceux de la session',
+  ] },
   { version: '3.58.1', items: [
     'App Claude : tes conversations France Student arrivent toutes seules, même sur un PC où l’app n’en a encore aucune (plus besoin de `fs-cli app-sync`)',
     'App Claude : « Revenir à Claude officiel (FS-CLI) » dans le menu Démarrer remet l’app officielle en un clic, avec tes conversations Claude d’avant (jamais mélangées)',
