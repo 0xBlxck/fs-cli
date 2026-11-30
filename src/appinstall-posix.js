@@ -229,6 +229,18 @@ export function appRunningPosix(thirdParty, { readlink = fs.readlinkSync, alive 
   } catch { return false; }
 }
 
+/** pids vivants des instances de l'app d'après le lien « SingletonLock » de chaque dossier de données (sans doublon) */
+export function runningPids(dataDirs, { readlink = fs.readlinkSync, alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } } } = {}) {
+  const out = [];
+  for (const d of dataDirs) {
+    try {
+      const pid = Number(String(readlink(path.join(d, 'SingletonLock'))).split('-').pop());
+      if (Number.isInteger(pid) && pid > 0 && !out.includes(pid) && alive(pid)) out.push(pid);
+    } catch {}
+  }
+  return out;
+}
+
 /** candidats du programme Linux de l'app */
 export function linuxAppCandidates({ env = process.env, home = os.homedir() } = {}) {
   const fromPath = (env.PATH || '').split(':').filter(Boolean).map(d => path.join(d, LINUX_PROGRAM));
@@ -261,16 +273,18 @@ export function appControl(platform, { home = os.homedir(), env = process.env } 
     };
   }
   const program = () => linuxAppCandidates({ env, home }).find(p => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || null;
+  const config = env.XDG_CONFIG_HOME || path.join(home, '.config');
+  // l'app tourne sous l'un de ses dossiers de données : France Student (Claude-3p) ou officiel (Claude) : vu en vrai, une app
+  // ouverte en mode officiel n'était jamais fermée, la « relance » ne faisait que la remettre au premier plan, sans relire ses réglages
+  const dirs = tp => [...new Set([tp, path.join(config, 'Claude'), path.join(config, 'Claude-Data')])];
   return {
-    async present() { return !!program() || fs.existsSync(path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Claude')); },
+    async present() { return !!program() || fs.existsSync(path.join(config, 'Claude')); },
     running: tp => appRunningPosix(tp),
     async quit(tp) {
-      try {
-        const pid = Number(String(fs.readlinkSync(path.join(tp, 'SingletonLock'))).split('-').pop());
-        if (pid > 0) process.kill(pid, 'SIGTERM');
-      } catch {}
-      for (let i = 0; i < 40 && appRunningPosix(tp); i++) await new Promise(r => setTimeout(r, 250));
-      return !appRunningPosix(tp);
+      const pids = runningPids(dirs(tp));
+      for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch {} }
+      for (let i = 0; i < 60 && runningPids(dirs(tp)).length; i++) await new Promise(r => setTimeout(r, 250));
+      return runningPids(dirs(tp)).length === 0;
     },
     async start({ hidden = false } = {}) {
       const p = program();

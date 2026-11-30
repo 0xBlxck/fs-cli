@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.61.2', items: [
+    'Linux : `fs-cli app-install` ferme vraiment l’app Claude quand elle tournait en mode normal, avant de la relancer (avant, elle était juste remise au premier plan et ne prenait pas les réglages France Student)',
+  ] },
   { version: '3.61.1', items: [
     'App Claude : la mémoire marche aussi dans Cowork. Le modèle sait maintenant où sont tes notes et en écrit tout seul quand tu lui dis de retenir quelque chose ou qu’il apprend une préférence durable ; tes notes sont jointes à chaque conversation, y compris celles déjà ouvertes',
   ] },

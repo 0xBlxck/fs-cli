@@ -116,6 +116,15 @@ test('app ouverte ? lien SingletonLock d\'Electron vers « machine-pid » : pid 
   assert.ok(X.linuxAppCandidates({ env: { PATH: '/usr/local/bin:/usr/bin' }, home: '/home/bob' }).map(p => p.replace(/\\/g, '/')).includes('/usr/bin/claude-desktop'));
 });
 
+test('(vu en vrai, Linux) l\'app ouverte en mode officiel (~/.config/Claude) est trouvée aussi : pids de tous les dossiers de données, sans doublon, vivants seulement', () => {
+  const locks = { '/home/bob/.config/Claude-3p': null, '/home/bob/.config/Claude': 'pc-bob-5151', '/home/bob/.config/Claude-Data': 'pc-bob-5151', '/home/bob/.config/Autre': 'pc-bob-77' };
+  const readlink = f => { const d = f.replace(/\\/g, '/').replace(/\/SingletonLock$/, ''); if (locks[d]) return locks[d]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
+  assert.deepEqual(X.runningPids(['/home/bob/.config/Claude-3p', '/home/bob/.config/Claude', '/home/bob/.config/Claude-Data'], { readlink, alive: () => true }), [5151],
+    'instance officielle trouvée (avant : seul Claude-3p était regardé, l\'app n\'était jamais fermée)');
+  assert.deepEqual(X.runningPids(['/home/bob/.config/Claude'], { readlink, alive: () => false }), [], 'lien resté après un plantage : rien');
+  assert.deepEqual(X.runningPids([], { readlink, alive: () => true }), []);
+});
+
 test('plan d\'installation macOS et Linux : programme de ligne d\'état sous /usr/local/lib/fs-cli (statusline.sh), passerelle lancée par node (pas de conhost), sauvegarde .plist ou .json', () => {
   for (const [platform, ext] of [['darwin', 'plist'], ['linux', 'json']]) {
     const p = A.planInstall({ fsHome: path.join(tmp, `fshome-${platform}`), node: '/usr/local/bin/node', cliJs: '/usr/local/lib/node_modules/fs-cli/cli.js', token: 'jeton', version: '9.9.9', claudeModels: A.claudeModelsFrom(null), platform });
