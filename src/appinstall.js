@@ -39,6 +39,35 @@ export function claudeModelsFrom(agents) {
 }
 
 /**
+ * Modèles GPT et Ministral du compte → entrées du sélecteur de l'app, avec un alias en « claude-fs-… » (l'app retire de son
+ * sélecteur tout nom qui n'est pas celui d'un modèle Claude) que la passerelle traduit vers le vrai modèle (model-aliases.json).
+ * Un alias déjà défini pour un modèle est réutilisé (les conversations gardent leur modèle). GPT : menu « Effort » (behavesAs,
+ * la passerelle règle la réflexion GPT du compte). → { entries, aliases (fichier fusionné : ceux d'avant + les nouveaux) }
+ */
+export function otherModelsFrom(agents, aliases = {}, { behavesAs = 'claude-opus-5-5' } = {}) {
+  const merged = { ...(aliases && typeof aliases === 'object' ? aliases : {}) };
+  const byId = new Map(Object.entries(merged).map(([n, id]) => [Number(id), n]));
+  const entries = [];
+  for (const a of agents || []) {
+    const model = String(a?.model || '');
+    const provider = String(a?.modelProvider || a?.namespace || '').toLowerCase();
+    if (!model || /^claude-/i.test(model) || a?.isActive === false || !['openai', 'mistral'].includes(provider)) continue;
+    const id = Number(a.id);
+    let name = byId.get(id);
+    if (!name) {
+      const base = `claude-fs-${model.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`;
+      name = base;
+      for (let n = 2; Object.hasOwn(merged, name) && Number(merged[name]) !== id; n++) name = `${base}-${n}`;
+      merged[name] = id;
+      byId.set(id, name);
+    }
+    if (entries.some(e => e.name === name)) continue;
+    entries.push({ name, labelOverride: String(a.name || model), ...(provider === 'openai' ? { maxEffort: 'xhigh', behavesAs } : {}) });
+  }
+  return { entries, aliases: merged };
+}
+
+/**
  * Modèles ajoutés par l'utilisateur lui-même (noms de son fichier d'alias local) : gardés quand l'installation est relancée,
  * au lieu d'être écrasés par la liste des modèles Claude.
  */

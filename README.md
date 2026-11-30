@@ -276,7 +276,7 @@ fs-cli app-uninstall    # retour à l'app officielle (les réglages d'avant sont
 
 Ce que tu obtiens :
 
-- les modèles Claude de ton compte dans le sélecteur de l'app ; GPT et Ministral avec `/fs-modele` dans une session ;
+- tous les modèles de ton compte dans le sélecteur de l'app : Claude, GPT (avec le menu Effort) et Ministral ;
 - au-dessus de la zone de message : le modèle qui répond, ton budget de chat restant et tes conversations du jour ;
 - tes skills (`~/.claude/skills`) et tes serveurs MCP de Claude Code dans l'app, plus `/fs-usage`, `/fs-conversations`, `/fs-reprendre` ;
 - **plusieurs agents** : « améliore mon site avec 3 agents » lance 3 sous-agents en parallèle, visibles dans l'app (voir la section Claude Code ci-dessus) ;
@@ -292,7 +292,7 @@ Ce que tu obtiens :
 
 1. **Où vont les réglages.** Windows : clé de registre `HKLM\SOFTWARE\Policies\Claude`. macOS : `/Library/Managed Preferences/com.anthropic.claudefordesktop.plist` (le « profil au niveau de l'appareil » que lit l'app). Linux : `/etc/claude-desktop/managed-settings.json` (app officielle en `.deb`, Ubuntu 22.04+ ou Debian 12+). À chaque fois un seul accord administrateur, et les réglages d'avant sont sauvegardés dans `~/.fs-cli/claude-app/sauvegardes`. **macOS et Linux sont nouveaux** : si l'app ne voit pas France Student, génère son rapport de diagnostic (Aide › Dépannage, fichier `managed-config.txt`) et ouvre une issue avec.
 2. **La passerelle doit tourner** : `app-install` la lance à l'ouverture de ta session, sans fenêtre (port 8787) : dossier Démarrage sur Windows, LaunchAgent `org.fs-cli.gateway` sur Mac, service utilisateur systemd `fs-cli-gateway` (ou démarrage automatique XDG) sur Linux.
-3. **Le sélecteur de l'app n'accepte que des modèles Claude** (règle de l'app) : pour GPT, utilise `/fs-modele`.
+3. **Le sélecteur de l'app n'accepte que des noms de modèles Claude** (règle de l'app) : GPT et Ministral y sont donc sous un alias en `claude-fs-…`, avec leur vrai nom affiché, et la passerelle les traduit (`~/.fs-cli/claude-app/model-aliases.json`). Si une mise à jour de l'app retire ces entrées, `/fs-modele` reste disponible.
 4. **L'app ne relit ses conversations qu'à son démarrage** : une conversation créée ailleurs apparaît à la prochaine ouverture (ou `Ctrl+Alt+R`).
 5. **Les commandes de l'app sont des skills** : tape `/fs-modele`, pas `/fs:modele`.
 6. **Mode « Auto » de l'app : les commandes sont bloquées** (sa vérification de sécurité ne passe pas par France Student). Choisis « Demander les autorisations » ; pour un outil qui revient souvent, autorise-le une fois pour toutes.

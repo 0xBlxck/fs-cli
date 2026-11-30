@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.62.0', items: [
+    'App Claude : les modèles GPT et Ministral de ton compte sont dans le sélecteur de modèles, à côté des Claude (avec le menu Effort pour GPT). Plus besoin de /fs-modele. Relance `fs-cli app-install` une fois pour les avoir',
+  ] },
   { version: '3.61.3', items: [
     'Retour à l’app officielle (`fs-cli app-uninstall`) : ne remet plus d’anciens réglages FS-CLI pris par erreur pour ceux d’avant (l’app restait sur France Student et cherchait une passerelle de test). Une installation ne les sauvegarde plus non plus',
   ] },

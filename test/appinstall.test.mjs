@@ -91,6 +91,32 @@ test('raccourci « Revenir à Claude officiel » : dans le menu Démarrer, fenê
   assert.ok(block.includes("tes conversations Claude d''avant"));
 });
 
+test('GPT et Ministral du compte dans le sélecteur : alias « claude-fs-… » (l\'app retire les autres noms), alias existants réutilisés, menu Effort pour GPT ; Claude, Gemini et inactifs à part', () => {
+  const agents = [
+    { id: -2001, name: 'Claude Opus 5.5', model: 'claude-opus-5-5', modelProvider: 'anthropic' },
+    { id: -1007, name: 'GPT-6.2 Sol', model: 'gpt-6.2-sol', modelProvider: 'openai' },
+    { id: -1004, name: 'GPT-6 Astra', model: 'gpt-6-astra', modelProvider: 'openai' },
+    { id: -1009, name: 'GPT vieux', model: 'gpt-5', modelProvider: 'openai', isActive: false },
+    { id: -4003, name: 'Ministral 3 14B', model: 'ministral-3-14b', modelProvider: 'mistral' },
+    { id: -3001, name: 'Gemini 3 Pro', model: 'gemini-3-pro', modelProvider: 'google' },
+  ];
+  const r = A.otherModelsFrom(agents, { 'claude-fs-sol-6-2': -1007, 'mon-modele': -2001 });
+  assert.deepEqual(r.entries, [
+    { name: 'claude-fs-sol-6-2', labelOverride: 'GPT-6.2 Sol', maxEffort: 'xhigh', behavesAs: 'claude-opus-5-5' },
+    { name: 'claude-fs-gpt-6-astra', labelOverride: 'GPT-6 Astra', maxEffort: 'xhigh', behavesAs: 'claude-opus-5-5' },
+    { name: 'claude-fs-ministral-3-14b', labelOverride: 'Ministral 3 14B' },
+  ], 'alias existant de GPT-6.2 Sol réutilisé (ses conversations gardent leur modèle) ; Ministral sans menu Effort');
+  assert.deepEqual(r.aliases, { 'claude-fs-sol-6-2': -1007, 'mon-modele': -2001, 'claude-fs-gpt-6-astra': -1004, 'claude-fs-ministral-3-14b': -4003 }, 'fichier d\'alias fusionné, rien de retiré');
+  assert.ok(r.entries.every(e => /^claude-/.test(e.name)), 'noms acceptés par le sélecteur de l\'app');
+  const clash = A.otherModelsFrom([{ id: -1004, name: 'GPT-6 Astra', model: 'gpt-6-astra', modelProvider: 'openai' }], { 'claude-fs-gpt-6-astra': -9 });
+  assert.equal(clash.entries[0].name, 'claude-fs-gpt-6-astra-2', 'nom déjà pris par un autre modèle : suffixe');
+  assert.deepEqual(A.otherModelsFrom(null, null), { entries: [], aliases: {} });
+  // ordre dans le sélecteur : les Claude d'abord (le premier est le modèle par défaut de l'app)
+  const all = A.keepUserModels([...A.claudeModelsFrom(agents), ...r.entries], [], Object.keys(r.aliases));
+  assert.equal(all[0].name, 'claude-opus-5-5');
+  assert.deepEqual(all.slice(1).map(m => m.labelOverride), ['GPT-6.2 Sol', 'GPT-6 Astra', 'Ministral 3 14B']);
+});
+
 test('installation relancée : les modèles ajoutés par l\'utilisateur (son fichier d\'alias local) sont gardés, pas les autres', () => {
   const claude = A.claudeModelsFrom(null);
   const current = [...claude, { name: 'mon-modele', labelOverride: 'Mon modèle' }, { name: 'ancien-truc', labelOverride: 'Ancien' }];

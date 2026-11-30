@@ -118,9 +118,10 @@ async function currentLists() {
   const p = await readPolicyPosix();
   return { models: listOf(p.inferenceModels), markets: listOf(p.allowedPluginMarketplaces) };
 }
-/** noms de modèles définis par l'utilisateur dans son fichier d'alias local (claude-app/model-aliases.json) */
-function userAliases() {
-  try { const j = JSON.parse(fs.readFileSync(path.join(HOME_DIR, 'claude-app', 'model-aliases.json'), 'utf8')); return Object.keys(j || {}); } catch { return []; }
+const aliasesFile = () => path.join(HOME_DIR, 'claude-app', 'model-aliases.json');
+/** fichier d'alias local (claude-app/model-aliases.json : { nom dans l'app: id du modèle France Student }), {} s'il n'y en a pas */
+function readAliases() {
+  try { const j = JSON.parse(fs.readFileSync(aliasesFile(), 'utf8').replace(/^﻿/, '')); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; } catch { return {}; }
 }
 
 const webSearchFile = () => path.join(HOME_DIR, 'claude-app', 'recherche-web.json');
@@ -207,8 +208,15 @@ export async function runAppInstall({ webSearch = null } = {}) {
   const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
   const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
   const current = await currentLists();
+  const list = Array.isArray(agents) ? agents : agents?.data || [];
+  // GPT et Ministral du compte dans le sélecteur, sous un alias que la passerelle traduit (fichier d'alias écrit avant les réglages)
+  const other = A.otherModelsFrom(list, readAliases());
+  if (other.entries.length) {
+    fs.mkdirSync(path.dirname(aliasesFile()), { recursive: true });
+    fs.writeFileSync(aliasesFile(), JSON.stringify(other.aliases, null, 2) + '\n');
+  }
   const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version, platform: PLAT, webSearch: web,
-    claudeModels: A.keepUserModels(A.claudeModelsFrom(Array.isArray(agents) ? agents : agents?.data || []), current.models, userAliases()),
+    claudeModels: A.keepUserModels([...A.claudeModelsFrom(list), ...other.entries], current.models, Object.keys(other.aliases)),
     marketplaces: current.markets });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
 
@@ -270,7 +278,7 @@ export async function runAppInstall({ webSearch = null } = {}) {
   out('');
   out(`  App Claude → passerelle France Student ${plan.url} ${gatewayUp ? '(en marche)' : `(PAS démarrée : ${isWin ? 'redémarre Windows ou lance le raccourci « FS-CLI passerelle » du dossier Démarrage' : 'ouvre une nouvelle session ou lance « fs-cli gateway --fs-port 8787 »'})`}`);
   if (startupHow) out(`  Démarrage automatique : ${startupHow}`);
-  out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')} (GPT et autres : /fs-modele)`);
+  out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')}`);
   out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
   out(`  Recherche web : ${(await import('./gateway/websearch.js')).webSearchSummary(web)}`);
   out(`  Skills : ${sk.done ? `${sk.added} ajoutés, ${sk.updated} mis à jour` : `installés dès que possible (${sk.why})`}`);

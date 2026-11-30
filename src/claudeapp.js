@@ -316,7 +316,7 @@ export function announcement(version) {
     body: [
       'Cette app utilise maintenant ton abonnement France Student, grâce à FS-CLI.',
       '',
-      'Modèles : le sélecteur propose Claude Opus, Sonnet et Haiku 5.5. Pour les autres modèles de ton compte (GPT, Ministral), tape /fs-modele dans une session.',
+      'Modèles : le sélecteur propose les modèles de ton compte, Claude, GPT et Ministral. Les modèles GPT refusent les connecteurs (Blender, Roblox…) : pour eux, prends un modèle Claude.',
       '',
       'Tes conversations France Student restent séparées de cette app. Pour en continuer une ici, tape /fs-conversations dans une session et choisis-la.',
       '',
