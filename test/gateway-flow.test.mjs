@@ -1753,6 +1753,32 @@ test('(mémoire) consolidation « Dream » → consigne de consolidation, une fo
   checkInvariants(fake);
 });
 
+test('(mémoire) consigne de mémoire (dossier annoncé par l\'app) dans le préambule d\'un chat neuf ; conversation ouverte avant la mise à jour → une fois en note ; GPT → jamais', async t => {
+  const { fake, gw, lines } = await setup(t, { turns: ['Bonjour.', 'Re.', 'Encore.', 'GPT.'] }, { memory: true });
+  const sysOpt = { body: { system: MEM_SYSTEM() } };
+  const m = [user('salut')];
+  const r1 = await call(gw, ccReq(m, sysOpt));
+  assert.ok(fake.sent[0].content.includes(`[Notes de mémoire : l'utilisateur garde des notes d'une conversation à l'autre dans ${MEM_DIR} (`), fake.sent[0].content);
+  assert.ok(fake.sent[0].content.includes(`avec write_file et edit_file dans ${MEM_DIR}`));
+  assert.ok(lines.some(l => l.event === 'mémoire' && l.dossier === MEM_DIR));
+  m.push(asst(r1), user('ça va ?'));
+  await call(gw, ccReq(m, sysOpt));
+  assert.doesNotMatch(fake.sent[1].content, /Notes de mémoire/, 'une seule fois par conversation');
+  // conversation ouverte avant (passerelle sans mémoire), reprise avec la mémoire : la consigne part une fois, en note
+  const old = await setup(t, { turns: ['Avant.', 'Après.'] });
+  const mo = [user('bonjour')];
+  const ro = await call(old.gw, ccReq(mo, sysOpt));
+  const again = await setup(t, { turns: ['Après.'] }, { memory: true }, { fake: old.fake, storeDir: old.dir });
+  mo.push(asst(ro), user('et maintenant ?'));
+  await call(again.gw, ccReq(mo, sysOpt));
+  assert.match(old.fake.sent.at(-1).content, /^\[Notes de mémoire : l'utilisateur garde des notes/m);
+  assert.match(old.fake.sent.at(-1).content, /et maintenant \?$/);
+  // GPT : jamais (comme le CLAUDE.md)
+  await call(gw, ccReq([user('coucou')], { ...sysOpt, session: 'sess-gpt', model: 'gpt-6-luna' }));
+  assert.doesNotMatch(fake.sent.at(-1).content, /Notes de mémoire/);
+  checkInvariants(fake);
+});
+
 test('(mémoire) notes MEMORY.md de l\'app jointes au premier message d\'un chat neuf (modèles Claude), lignes Claude Code retirées ; option coupée → jamais', async t => {
   const { fake, gw } = await setup(t, { turns: ['Bonjour.', 'Re.'] }, { memory: true });
   await call(gw, ccReq([MEM_REMINDER('salut')]));

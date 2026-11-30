@@ -10,6 +10,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { splitReminders } from './context.js';
 import { recentTurnsText } from './recover.js';
+import { hostPath } from './toolmap.js';
 export { MEMORY_FORK, DREAM_FORK, memoryForkKind } from './classify.js';
 
 export const MEMORY_MIN_MS = 10 * 60_000;      // au plus une extraction par session toutes les 10 min
@@ -43,6 +44,35 @@ export function memoryFromMessages(messages) {
     break;                                                              // le rappel de contexte est dans le premier message user
   }
   return null;
+}
+
+/**
+ * Index des notes donné par l'app dans son system (Cowork : « memory index snapshot » après sa consigne de mémoire) : les
+ * lignes « - [Titre](fichier.md) … » qui suivent l'annonce du dossier → { text, hash } | null
+ */
+export function memoryIndexFromSystem(system) {
+  const sys = systemText(system);
+  const i = sys.search(/memory system at `/);
+  if (i < 0) return null;
+  const m = /(?:^|\n)((?:- \[[^\]\n]+\]\([^)\n]+\)[^\n]*(?:\n|$)){1,400})/.exec(sys.slice(i, i + 60000));
+  if (!m) return null;
+  const text = m[1].trim();
+  return { path: null, text, hash: crypto.createHash('sha1').update(text).digest('hex') };
+}
+
+/**
+ * Consigne de mémoire du modèle principal, en français (l'app la donne dans son system, que la passerelle ne transmet pas) :
+ * où sont les notes et quand en écrire. Cowork : dossier du Linux isolé (mnt/.auto-memory) ; s'il n'est pas parmi les dossiers
+ * montés connus, les notes s'écrivent avec run_command, sinon avec les outils de fichiers et le chemin du PC.
+ */
+export function memoryHowTo(dir, env) {
+  if (!dir) return '';
+  const host = env?.sandbox ? hostPath(dir, env) : null;
+  const at = host || dir;
+  const how = env?.sandbox && !host ? `avec run_command (le dossier ${dir} est dans le Linux isolé)` : `avec write_file et edit_file dans ${at}`;
+  return `[Notes de mémoire : l'utilisateur garde des notes d'une conversation à l'autre dans ${at} (un fichier .md par note, et l'index MEMORY.md : une ligne par note, « - [Titre](fichier.md) — résumé »). `
+    + `Quand il te demande de retenir quelque chose, ou que tu apprends une préférence, une consigne ou un fait durable sur lui ou sur son projet, enregistre-le ${how}, sans le lui demander ni en faire un sujet. `
+    + 'Relis l\'index avant d\'écrire, pas de doublon, rien de sensible (mots de passe, clés, adresses).]';
 }
 
 /** extrait des notes pour le préambule : lignes propres à Claude Code retirées, borné */

@@ -64,6 +64,29 @@ test('memoryInstruction : demande normale en français, dossier, format des note
   assert.doesNotMatch(d, /Derniers échanges/);
 });
 
+test('memoryIndexFromSystem : index donné par Cowork après sa consigne (lignes « - [Titre](fichier.md) ») ; rien sans consigne ni index', () => {
+  const sys = [{ type: 'text', text: 'Intro.\n\nYou have a persistent, file-based memory system at `/sessions/x/mnt/.auto-memory`. Save memories as `- [Title](file.md) — hook` entries.\n\n## MEMORY.md\n\n- [Préférences](prefs.md) — réponses courtes\n- [Projet](projet.md) — site vitrine\n\n# Autre section\n- [Pas une note](x) — ailleurs' }];
+  const r = M.memoryIndexFromSystem(sys);
+  assert.equal(r.text, '- [Préférences](prefs.md) — réponses courtes\n- [Projet](projet.md) — site vitrine');
+  assert.match(r.hash, /^[0-9a-f]{40}$/);
+  assert.equal(M.memoryIndexFromSystem([{ type: 'text', text: '- [a](b.md) — c' }]), null, 'sans annonce du dossier : rien');
+  assert.equal(M.memoryIndexFromSystem([{ type: 'text', text: 'You have a persistent, file-based memory system at `/m`. Rien encore.' }]), null);
+});
+
+test('memoryHowTo : dossier du PC (Code) → write_file ; Cowork : dossier monté → chemin du PC, sinon run_command dans le Linux isolé ; sans dossier → rien', () => {
+  const code = M.memoryHowTo(MEM_DIR, { cwd: 'C:\\proj', pathMod: 'win32' });
+  assert.ok(code.includes(`dans ${MEM_DIR} (un fichier .md par note`));
+  assert.ok(code.includes(`avec write_file et edit_file dans ${MEM_DIR}`));
+  assert.match(code, /Quand il te demande de retenir quelque chose/);
+  assert.match(code, /rien de sensible/);
+  assert.doesNotMatch(code, /Claude Code|memory system/);
+  const sandbox = { sandbox: { mounts: [{ host: 'C:\\Users\\bob\\AppData\\Local\\Claude-3p\\s\\outputs', guest: '/sessions/x/mnt/outputs' }, { host: 'C:\\Users\\bob\\AppData\\Local\\Claude-3p\\memory\\memory', guest: '/sessions/x/mnt/.auto-memory' }] } };
+  assert.match(M.memoryHowTo('/sessions/x/mnt/.auto-memory', sandbox), /avec write_file et edit_file dans C:[\\/]Users[\\/]bob[\\/]AppData[\\/]Local[\\/]Claude-3p[\\/]memory[\\/]memory/);
+  const unmounted = M.memoryHowTo('/sessions/x/mnt/.auto-memory', { sandbox: { mounts: sandbox.sandbox.mounts.slice(0, 1) } });
+  assert.match(unmounted, /avec run_command \(le dossier \/sessions\/x\/mnt\/\.auto-memory est dans le Linux isolé\)/);
+  assert.equal(M.memoryHowTo(null, {}), '');
+});
+
 test('fil « mémoire » partagé : memory.json lu, écrit, oublié', () => {
   const dir = path.join(tmpHome({ prefix: 'fscli-mem-' }), 'gateway');
   assert.equal(M.readMemoryChat(dir), null);

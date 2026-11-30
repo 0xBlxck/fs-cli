@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.61.1', items: [
+    'App Claude : la mémoire marche aussi dans Cowork. Le modèle sait maintenant où sont tes notes et en écrit tout seul quand tu lui dis de retenir quelque chose ou qu’il apprend une préférence durable ; tes notes sont jointes à chaque conversation, y compris celles déjà ouvertes',
+  ] },
   { version: '3.61.0', items: [
     'Mac et Linux : installation en une commande (installer-fs-cli.sh, page des versions) ; `fs-cli update` relance la passerelle de l’app Claude sur la nouvelle version (LaunchAgent, systemd)',
     'App Claude : la recherche web de France Student est active dans toutes tes conversations (comme le globe du site : le modèle cherche quand il en a besoin, la recherche s’affiche dans le bloc replié) ; `fs-cli gateway --fs-web=off` pour la couper. L’outil de recherche propre à l’app reste coupé en mode tiers sauf avec un fournisseur à clé : `fs-cli app-install --recherche-web tavily:<clé>` (ou brave, exa)',

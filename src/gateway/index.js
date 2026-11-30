@@ -29,7 +29,7 @@ import { readImports } from '../fsexport.js';
 export const gptMcpNote = servers => `(Les modèles GPT de France Student refusent les connecteurs MCP de ton PC (${servers.join(', ')}) : c'est une règle de France Student. Pour ça, choisis un modèle Claude.)`;
 import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
 import { planTeam, teamUses, teamReport } from './team.js';
-import { MEMORY_MIN_MS, memoryDirFrom, memoryFromMessages, memoryExcerpt, memoryNote, memoryInstruction, recentExchanges, readMemoryChat, saveMemoryChat } from './memory.js';
+import { MEMORY_MIN_MS, memoryDirFrom, memoryFromMessages, memoryIndexFromSystem, memoryHowTo, memoryExcerpt, memoryNote, memoryInstruction, recentExchanges, readMemoryChat, saveMemoryChat } from './memory.js';
 
 const MAX_IMAGES = 4;
 const LOCAL_KINDS_WITH_CONV = new Set(['compact', 'away_summary']);
@@ -346,7 +346,7 @@ export function createGateway(deps, opts = {}) {
     conv.readSet = { sessionId: conv.readSet?.sessionId ?? null, paths: {} };
     conv.lastReplies = [];
     conv.undelivered = null;
-    conv.mcpBriefed = []; conv.skillsBriefed = []; conv.gptMcpWarned = [];   // notes à redonner dans le nouveau chat
+    conv.mcpBriefed = []; conv.skillsBriefed = []; conv.gptMcpWarned = []; conv.memoryBriefed = false; conv.memoryHash = null;   // notes à redonner dans le nouveau chat
   }
 
   /**
@@ -818,14 +818,23 @@ export function createGateway(deps, opts = {}) {
     }
     // notes de mémoire de l'app (MEMORY.md, jointes par Claude Code au premier message) : dans le préambule d'un chat neuf,
     // puis en note quand elles changent (--fs-memoire ; modèles Claude seulement, comme le CLAUDE.md)
-    let memHash = null;
+    let memHash = null, memBriefed = false;
     if (o.memory && cls.kind === 'main' && agent.provider === 'anthropic') {
-      const mem = memoryFromMessages(body.messages);
+      // consigne de mémoire (où sont les notes, quand en écrire) : dans le préambule d'un chat neuf, ou une fois dans une
+      // conversation ouverte avant ; c'est elle qui fait écrire les notes au modèle (Cowork ne lance pas de tâche de fond)
+      const memDir = memoryDirFrom(body.system);
+      const howTo = memoryHowTo(memDir, env);
+      const mem = memoryFromMessages(body.messages) || memoryIndexFromSystem(body.system);
       const ex = mem ? memoryExcerpt(mem.text) : '';
-      if (ex) {
-        memHash = mem.hash;
-        if (fresh) extras.memory = memoryNote(ex);
-        else if (conv.memoryHash && conv.memoryHash !== mem.hash) extras.notes = [...(extras.notes || []), memoryNote(ex)];
+      if (howTo && (fresh || !conv.memoryBriefed)) {
+        memBriefed = true;
+        line({ event: 'mémoire', dossier: memDir, notes: ex ? ex.split('\n').length : 0 });
+      }
+      if (ex) memHash = mem.hash;
+      const parts = [memBriefed ? howTo : '', ex && (fresh || memBriefed || (conv.memoryHash && conv.memoryHash !== mem.hash)) ? memoryNote(ex) : ''].filter(Boolean);
+      if (parts.length) {
+        if (fresh) extras.memory = parts.join('\n');
+        else extras.notes = [...(extras.notes || []), ...parts];
       }
     }
     extras.images = await uploadImages(u.images);
@@ -850,6 +859,7 @@ export function createGateway(deps, opts = {}) {
     };
     const result = await runFsTurn(conv, send, reply, ctx);
     if (result.accepted && memHash) conv.memoryHash = memHash;
+    if (result.accepted && memBriefed) conv.memoryBriefed = true;
     if (cls.kind === 'memory' && result.accepted && conv.chatId && readMemoryChat(dir) !== conv.chatId) saveMemoryChat(dir, conv.chatId);
     return finishTurn(conv, result, env, u, shellTool);
   }
