@@ -18,12 +18,12 @@ export const IMPORTED_FROM = 'claude-ai-chat';                       // valeur p
 const VERSION = 'claude-export-import';
 const FORMAT = 3;                                                     // 2 : titres complets (plus « Combien de... »)
 
-/** l'app tourne : Windows, elle garde son fichier « lockfile » ouvert (EBUSY) ; macOS et Linux, lien « SingletonLock » vers un pid vivant */
+/** l'app tourne : elle garde son fichier « lockfile » ouvert (EBUSY, Windows) ; sur macOS et Linux, lien « SingletonLock » d'Electron vers un pid vivant */
 export function appRunning(thirdParty, { platform = process.platform } = {}) {
-  if (platform !== 'win32') return appRunningPosix(thirdParty);
   const f = path.join(thirdParty, 'lockfile');
-  try { fs.closeSync(fs.openSync(f, 'r+')); return false; }
-  catch (e) { return e.code === 'EBUSY' || e.code === 'EPERM'; }
+  try { fs.closeSync(fs.openSync(f, 'r+')); }
+  catch (e) { if (e.code === 'EBUSY' || e.code === 'EPERM') return true; }
+  return platform !== 'win32' && appRunningPosix(thirdParty);
 }
 
 /** journaux possibles de l'app : dans son dossier de données (Windows, Linux) ; sur macOS aussi ~/Library/Logs/<nom> */
