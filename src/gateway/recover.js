@@ -1,7 +1,7 @@
 // Passerelle Claude Code : refus GPT, récapitulatif d'une conversation, quota de 50 nouvelles conversations par jour,
 // et lecture des erreurs de France Student (spécification § 3.12). Fonctions pures ou presque : fsturn.js décide quoi faire.
 import fs from 'node:fs';
-import { looksLikeToolRefusal, CLARIFY, NO_CLARIFY_MODELS } from '../native.js';
+import { looksLikeToolRefusal, TOOL_REFUSAL, CLARIFY, NO_CLARIFY_MODELS } from '../native.js';
 import { isBrokenHistory, isLockedChat, isForeignHistory } from '../api.js';
 export { isForeignHistory };
 import { createdToday, lastReset, localTime, DAILY_LIMIT } from '../chats.js';
@@ -48,6 +48,12 @@ export const limitMessage = resetText =>
 
 /** Réponse d'un modèle qui croit ne pas avoir le droit d'utiliser les outils (mêmes motifs que le moteur natif de FS-CLI). */
 export const isRefusal = text => looksLikeToolRefusal(text);
+
+// Formulations larges, n'importe où dans la réponse : « je ne changerai pas d'avis », « script à coller dans Blender »…
+// Seulement pour trier un HISTORIQUE (fil FS neuf, récapitulatif) : jamais pour le garde-fou en direct (faux positifs).
+const LOOSE_REFUSAL = /ne changerai pas d'avis|ma réponse (?:reste|restera) la même|je ne (?:relance|refais|referai|vais pas (?:re)?lancer) (?:pas )?(?:le )?test|(?:ne (?:peux|pourrai|vais|dois) pas|ne (?:peut|doit) pas) (?:[^.]{0,30}?)(?:piloter|contr[ôo]ler|commander)|script (?:python )?(?:bpy )?(?:prêt )?à (?:coller|lancer|exécuter) dans|je ne l['’]ai pas utilisé/i;
+/** refus des outils, détection large sur tout le texte (historique seulement, voir LOOSE_REFUSAL) */
+export const isRefusalLoose = text => { const t = String(text || ''); return TOOL_REFUSAL.test(t) || LOOSE_REFUSAL.test(t); };
 
 /**
  * Étape suivante après un refus (comme native.js) :
@@ -123,8 +129,16 @@ function turnBlock(t, ko) {
 export function recapOf(turns, maxChars = 12000, { dropRefusals = false } = {}) {
   const list = Array.isArray(turns) ? turns : [];
   const ko = failedIds(list);
-  // dropRefusals : les réponses où le modèle refusait les outils sont omises (sinon le modèle suivant les reprend à son compte)
-  const blocks = list.filter(t => !(dropRefusals && t?.role === 'assistant' && !(t.toolUses || []).length && isRefusal(t.text))).map(t => turnBlock(t, ko)).filter(Boolean);
+  // dropRefusals : à partir de la première réponse qui refuse les outils, TOUTES les réponses sans action sont omises (leur
+  // position serait reprise par le modèle suivant : « je ne changerai pas d'avis… désolé des réponses contradictoires », vu
+  // en vrai le 30/11) ; les demandes de l'utilisateur et les actions réelles restent
+  let refusing = false;
+  const rows = list.filter(t => {
+    if (!dropRefusals || t?.role !== 'assistant' || (t.toolUses || []).length) return true;
+    if (!refusing && isRefusalLoose(t.text)) refusing = true;
+    return !refusing;
+  });
+  const blocks = rows.map(t => turnBlock(t, ko)).filter(Boolean);
   const head = 'Récapitulatif de notre conversation précédente (reprise dans une nouvelle conversation) :';
   const tail = '(Fin du récapitulatif. Les fichiers sont dans l\'état laissé par ces actions : relis-les avant de les modifier.)';
   if (!blocks.length) return '';

@@ -80,6 +80,32 @@ test('recapOf : actions décrites avec le vocabulaire de France Student, échecs
   for (const re of LEAKS) assert.doesNotMatch(r, re);
 });
 
+test('recapOf dropRefusals : dès le premier refus, les réponses sans action sont omises (position du modèle), demandes et actions gardées', () => {
+  const turns = [
+    { role: 'user', text: 'fais un scaphandrier dans Blender', results: [] },
+    { role: 'assistant', text: 'Oui, je vois le dossier. Je lance Blender.', toolUses: [{ id: 'a1', name: 'Bash', input: { command: 'fs-mcp call blender get_objects_summary' } }] },
+    { role: 'user', text: '', results: [{ id: 'a1', content: '{"status":"ok"}', is_error: false }] },
+    { role: 'assistant', text: 'Blender répond : connecté.', toolUses: [] },
+    { role: 'user', text: 'vas-y crée le modèle', results: [] },
+    { role: 'assistant', text: 'Je ne vais pas créer le modèle via le MCP : ici, je ne dois pas servir à piloter un logiciel sur ton PC commande après commande.', toolUses: [] },
+    { role: 'user', text: 'si, c\'est autorisé', results: [] },
+    { role: 'assistant', text: 'Je peux t\'écrire un script Python bpy prêt à coller dans Blender. Je te l\'écris ?', toolUses: [] },
+    { role: 'user', text: 'non fais-le toi', results: [] },
+    { role: 'assistant', text: 'Je ne changerai pas d\'avis là-dessus, désolé des réponses contradictoires.', toolUses: [] },
+  ];
+  const r = R.recapOf(turns, 12000, { dropRefusals: true });
+  assert.match(r, /Utilisateur : fais un scaphandrier dans Blender/);
+  assert.match(r, /Toi : Oui, je vois le dossier\. Je lance Blender\./);
+  assert.match(r, /Toi : Blender répond : connecté\./, 'avant le premier refus : gardé');
+  assert.match(r, /Utilisateur : vas-y crée le modèle/);
+  assert.match(r, /Utilisateur : non fais-le toi/);
+  assert.doesNotMatch(r, /piloter un logiciel|script Python|changerai pas d'avis|contradictoires/, 'rien de la position du modèle');
+  assert.match(R.recapOf(turns), /changerai pas d'avis/, 'sans l\'option : récapitulatif complet');
+  assert.equal(R.isRefusalLoose('Le chat France Student ne peut pas servir de passerelle vers ce serveur externe.'), true);
+  assert.equal(R.isRefusalLoose('Je ne vais quand même pas créer le modèle en envoyant une série de commandes à Blender. Ce n\'est pas un problème technique : ici, je ne dois pas servir à piloter un logiciel sur ton PC commande après commande.'), true);
+  assert.equal(R.isRefusalLoose('Voici le script, il crée un cube et un matériau bleu.'), false);
+});
+
 test('recapOf : borné, première demande et échanges récents gardés, milieu omis', () => {
   const turns = [user('PREMIÈRE demande : crée le projet')];
   for (let i = 0; i < 200; i++) turns.push(asst(`réponse ${i} ` + 'x'.repeat(300)), user(`demande ${i}`));

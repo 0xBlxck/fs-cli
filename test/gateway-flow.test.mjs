@@ -1553,25 +1553,31 @@ test('(vu en vrai) GPT refuse les outils, l\'utilisateur passe à Claude → cha
 
 test('(vu en vrai) conversation d\'avant : Claude y refusait de piloter Blender (sans aucun refus GPT détecté sur le moment) → au message suivant, fil FS neuf sans les refus ; après un appel d\'outil réussi, plus jamais ; 2 fois au plus', async t => {
   const CLAUDE_REFUSAL = 'Je ne vais pas réessayer. Le chat France Student ne peut pas servir à tester ou piloter Blender via FS-CLI, même avec ton accord.';
+  const SOFT = 'Je ne changerai pas d\'avis là-dessus : je peux te fournir un script Python bpy à coller dans Blender. Je te l\'écris ?';
   const { fake, gw, lines } = await setup(t, {
     files: { [HELLO]: 'x\n' },
-    turns: [CLAUDE_REFUSAL, CLAUDE_REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }, 'Fini.', CLAUDE_REFUSAL, CLAUDE_REFUSAL, CLAUDE_REFUSAL, CLAUDE_REFUSAL],
+    turns: [CLAUDE_REFUSAL, SOFT, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }, 'Fini.', CLAUDE_REFUSAL, CLAUDE_REFUSAL, CLAUDE_REFUSAL, CLAUDE_REFUSAL],
   });
-  const opus = { model: 'claude-opus-5-5' };
+  const tools = [...BASE.body.tools, { name: 'mcp__blender__get_objects_summary', description: 'Liste les objets de la scène Blender.', input_schema: { type: 'object', properties: {} } }];
+  const opus = { model: 'claude-opus-5-5', body: { tools } };
   const m = [user('test mcp blender')];
   const r1 = await call(gw, ccReq(m, opus));                             // refus montré tel quel (pas de récupération pour Claude)
   assert.equal(r1.sse.text, CLAUDE_REFUSAL);
   assert.equal(fake.registered.length, 1);
+  assert.match(fake.sent[0].content, /serveur MCP « blender »/);
   m.push(asst(r1), user('si, regarde, mcp blender connecté'));
-  const r2 = await call(gw, ccReq(m, opus));                             // 1er reset : fil neuf, récapitulatif sans le refus
+  const r2 = await call(gw, ccReq(m, opus));                             // 1er reset : fil neuf, récapitulatif sans le refus, note du connecteur redonnée
   assert.ok(r2.sse.text.startsWith(MESSAGES.freshAfterRefusals));
   assert.equal(fake.registered.length, 2);
   assert.match(fake.sent.at(-1).content, /Récapitulatif/);
   assert.match(fake.sent.at(-1).content, /Utilisateur : test mcp blender/);
   assert.doesNotMatch(fake.sent.at(-1).content, /piloter Blender/);
+  assert.equal((fake.sent.at(-1).content.match(/serveur MCP « blender »/g) || []).length, 1, 'la note du connecteur repart avec le fil neuf, une fois');
   m.push(asst(r2), user('lis hello.txt'));
-  const r3 = await call(gw, ccReq(m, opus));                             // 2e refus (même fil neuf) → 2e et dernier reset, puis l'outil marche
+  const r3 = await call(gw, ccReq(m, opus));                             // réponse « script à coller » = refus déguisé → 2e et dernier reset, puis l'outil marche
   assert.equal(fake.registered.length, 3);
+  assert.doesNotMatch(fake.sent.at(-1).content, /script Python|changerai pas d'avis|piloter Blender/, 'aucune position du modèle dans le récapitulatif');
+  assert.match(fake.sent.at(-1).content, /Utilisateur : si, regarde, mcp blender connecté/);
   assert.equal(r3.sse.toolUses.length, 1);
   m.push(asst(r3), results([r3.sse.toolUses[0].id, '1\tx']));
   const r4 = await call(gw, ccReq(m, opus));

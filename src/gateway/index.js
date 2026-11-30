@@ -16,7 +16,7 @@ import { Reply, wholeReply, sendError, sendJson, estimateTokens } from './anthro
 import { handleHttp, listen } from './server.js';
 import { createModels } from './models.js';
 import { answerLocally, compactFsInBackground, SUBAGENT_REFUSAL } from './background.js';
-import { recapOf, quotaState, limitMessage, MESSAGES, isRefusal } from './recover.js';
+import { recapOf, quotaState, limitMessage, MESSAGES, isRefusalLoose } from './recover.js';
 import { runFsTurn, reconcile, applyReconcile, resultsText } from './fsturn.js';
 import { decodeId } from './ids.js';
 import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDetails, displayTitle } from './fschats.js';
@@ -293,7 +293,7 @@ export function createGateway(deps, opts = {}) {
       const t = turns[i];
       if (t.role !== 'assistant') continue;
       if (t.toolUses?.length) return null;
-      if (isRefusal(t.text) || String(t.text || '').startsWith(MESSAGES.giveUp.slice(0, 40))) return fpAssistant(t);
+      if (isRefusalLoose(t.text) || String(t.text || '').startsWith(MESSAGES.giveUp.slice(0, 40))) return fpAssistant(t);
     }
     return null;
   }
@@ -315,6 +315,7 @@ export function createGateway(deps, opts = {}) {
     conv.readSet = { sessionId: conv.readSet?.sessionId ?? null, paths: {} };
     conv.lastReplies = [];
     conv.undelivered = null;
+    conv.mcpBriefed = []; conv.skillsBriefed = []; conv.gptMcpWarned = [];   // notes à redonner dans le nouveau chat
   }
 
   /**
@@ -660,6 +661,10 @@ export function createGateway(deps, opts = {}) {
       resetChat(conv);
       fresh = true;
       if (ia >= 0) extras.recap = recapOf(turns.slice(0, ia + 1), undefined, { dropRefusals: true });
+      if (agent.provider !== 'openai') {                    // connecteurs nommés plus tôt par l'utilisateur : leur note repart avec le fil neuf
+        const said = turns.slice(0, ia + 1).filter(t => t.role === 'user').map(t => t.text || '').join('\n');
+        for (const s of mcpNamed(said, tools)) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
+      }
       prefix.push(MESSAGES.freshAfterRefusals);
       line({ event: 'chat neuf', raison: 'refus des outils dans l\'historique', fois: conv.refusalResets });
     }

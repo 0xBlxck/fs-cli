@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.59.1', items: [
+    'Conversation qui refusait : le fil France Student neuf ne reprend plus aucune réponse du modèle depuis son premier refus (il reprenait sa position : « je ne changerai pas d’avis »), seulement tes demandes et les actions faites ; la note de ton connecteur (Blender…) repart avec',
+  ] },
   { version: '3.59.0', items: [
     'App Claude et `fs claude` : « améliore mon site avec 3 agents » lance vraiment 3 sous-agents en parallèle (un par fichier), chacun dans sa conversation France Student, puis le modèle relit le tout. Le découpage est fait par FS-CLI, le modèle ne voit jamais « lance des agents » (il refusait)',
     'Avec GPT, les agents travaillent avec Claude Sonnet (GPT refuse les tâches d’une équipe) ; ta conversation garde GPT',
