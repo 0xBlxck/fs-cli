@@ -38,6 +38,21 @@ export function claudeModelsFrom(agents) {
   ];
 }
 
+// Mots qui font retirer un modèle du sélecteur de l'app, où qu'ils soient dans son nom (copie de sa liste, app 7.37095) : vu en
+// vrai, « claude-fs-gpt-6-2-sol » était retiré alors que « claude-fs-sol-6-2 » passait.
+const APP_REFUSES = /ark-code|astron|command-r|deepseek|doubao|gemini|gemma|glm|gpt|grok|hermes|hy3|kimi|lfm|\bling\b|llama|longcat|mimo|minimax|mistral|mixtral|moonshot|nemotron|openai|phi-|qianfan|qwen|tc-code|\bunic\b|yi-|stepfun|step-3|seed-|bytedance|hunyuan|granite|amazon\.nova|nova-|devstral|ministral|ernie|codex/;
+/** nom qui contient un mot de la liste de refus de l'app : retiré de son sélecteur, quel que soit le reste du nom */
+export const appRefusesName = name => APP_REFUSES.test(String(name || '').toLowerCase());
+/** alias sûr pour le sélecteur : commence par « claude- » et aucun mot refusé */
+export const appAcceptsName = name => /^claude-/i.test(String(name || '')) && !appRefusesName(name);
+
+/** alias du sélecteur pour un modèle : son identifiant sans les mots refusés par l'app ; à défaut, son numéro */
+function aliasFor(model, id) {
+  const slug = String(model).toLowerCase().replace(new RegExp(APP_REFUSES.source, 'g'), '-').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').replace(/-{2,}/g, '-');
+  const name = `claude-fs-${slug}`;
+  return slug && appAcceptsName(name) ? name : `claude-fs-m${Math.abs(Number(id)) || 0}`;
+}
+
 /**
  * Modèles GPT et Ministral du compte → entrées du sélecteur de l'app, avec un alias en « claude-fs-… » (l'app retire de son
  * sélecteur tout nom qui n'est pas celui d'un modèle Claude) que la passerelle traduit vers le vrai modèle (model-aliases.json).
@@ -46,7 +61,8 @@ export function claudeModelsFrom(agents) {
  */
 export function otherModelsFrom(agents, aliases = {}, { behavesAs = 'claude-opus-5-5' } = {}) {
   const merged = { ...(aliases && typeof aliases === 'object' ? aliases : {}) };
-  const byId = new Map(Object.entries(merged).map(([n, id]) => [Number(id), n]));
+  // alias existant réutilisé seulement si l'app le garde (ceux de la 3.62.0 contenaient « gpt » : retirés par l'app)
+  const byId = new Map(Object.entries(merged).filter(([n]) => appAcceptsName(n)).map(([n, id]) => [Number(id), n]));
   const entries = [];
   for (const a of agents || []) {
     const model = String(a?.model || '');
@@ -55,7 +71,7 @@ export function otherModelsFrom(agents, aliases = {}, { behavesAs = 'claude-opus
     const id = Number(a.id);
     let name = byId.get(id);
     if (!name) {
-      const base = `claude-fs-${model.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`;
+      const base = aliasFor(model, id);
       name = base;
       for (let n = 2; Object.hasOwn(merged, name) && Number(merged[name]) !== id; n++) name = `${base}-${n}`;
       merged[name] = id;
@@ -74,7 +90,7 @@ export function otherModelsFrom(agents, aliases = {}, { behavesAs = 'claude-opus
 export function keepUserModels(claudeModels, current, aliasNames) {
   const own = new Set((aliasNames || []).map(n => String(n).toLowerCase()));
   const have = new Set(claudeModels.map(m => String(m.name).toLowerCase()));
-  const kept = (current || []).filter(m => m && own.has(String(m.name || '').toLowerCase()) && !have.has(String(m.name).toLowerCase()));
+  const kept = (current || []).filter(m => m && own.has(String(m.name || '').toLowerCase()) && !have.has(String(m.name).toLowerCase()) && !appRefusesName(m.name));
   return [...claudeModels, ...kept];
 }
 

@@ -103,14 +103,31 @@ test('GPT et Ministral du compte dans le sélecteur : alias « claude-fs-… » 
   const r = A.otherModelsFrom(agents, { 'claude-fs-sol-6-2': -1007, 'mon-modele': -2001 });
   assert.deepEqual(r.entries, [
     { name: 'claude-fs-sol-6-2', labelOverride: 'GPT-6.2 Sol', maxEffort: 'xhigh', behavesAs: 'claude-opus-5-5' },
-    { name: 'claude-fs-gpt-6-astra', labelOverride: 'GPT-6 Astra', maxEffort: 'xhigh', behavesAs: 'claude-opus-5-5' },
-    { name: 'claude-fs-ministral-3-14b', labelOverride: 'Ministral 3 14B' },
-  ], 'alias existant de GPT-6.2 Sol réutilisé (ses conversations gardent leur modèle) ; Ministral sans menu Effort');
-  assert.deepEqual(r.aliases, { 'claude-fs-sol-6-2': -1007, 'mon-modele': -2001, 'claude-fs-gpt-6-astra': -1004, 'claude-fs-ministral-3-14b': -4003 }, 'fichier d\'alias fusionné, rien de retiré');
-  assert.ok(r.entries.every(e => /^claude-/.test(e.name)), 'noms acceptés par le sélecteur de l\'app');
-  const clash = A.otherModelsFrom([{ id: -1004, name: 'GPT-6 Astra', model: 'gpt-6-astra', modelProvider: 'openai' }], { 'claude-fs-gpt-6-astra': -9 });
-  assert.equal(clash.entries[0].name, 'claude-fs-gpt-6-astra-2', 'nom déjà pris par un autre modèle : suffixe');
+    { name: 'claude-fs-6-astra', labelOverride: 'GPT-6 Astra', maxEffort: 'xhigh', behavesAs: 'claude-opus-5-5' },
+    { name: 'claude-fs-3-14b', labelOverride: 'Ministral 3 14B' },
+  ], 'alias existant de GPT-6.2 Sol réutilisé (ses conversations gardent leur modèle) ; « gpt » et « ministral » retirés des noms ; Ministral sans menu Effort');
+  assert.deepEqual(r.aliases, { 'claude-fs-sol-6-2': -1007, 'mon-modele': -2001, 'claude-fs-6-astra': -1004, 'claude-fs-3-14b': -4003 }, 'fichier d\'alias fusionné, rien de retiré');
+  assert.ok(r.entries.every(e => A.appAcceptsName(e.name)), 'noms gardés par le sélecteur de l\'app');
+  const clash = A.otherModelsFrom([{ id: -1004, name: 'GPT-6 Astra', model: 'gpt-6-astra', modelProvider: 'openai' }], { 'claude-fs-6-astra': -9 });
+  assert.equal(clash.entries[0].name, 'claude-fs-6-astra-2', 'nom déjà pris par un autre modèle : suffixe');
   assert.deepEqual(A.otherModelsFrom(null, null), { entries: [], aliases: {} });
+  // (vu en vrai) le sélecteur de l'app retire tout nom qui contient « gpt », « mistral », « ministral »… même en « claude-… »
+  for (const n of ['claude-fs-gpt-6-sol', 'claude-fs-ministral-14b-latest', 'claude-fs-openai-x', 'mon-modele']) assert.equal(A.appAcceptsName(n), false, n);
+  for (const n of ['claude-fs-sol-6-2', 'claude-fs-m3-14b', 'claude-opus-5-5']) assert.equal(A.appAcceptsName(n), true, n);
+  // les vrais modèles du compte : tous gardés par l'app ; alias de la 3.62.0 (refusés par l'app) remplacés, gardés dans le fichier
+  const real = [['gpt-6-sol', -1001, 'GPT 6 Sol'], ['gpt-6-luna', -1002, 'GPT 6 Luna'], ['gpt-6.1-sol', -1003, 'GPT 6.1 Sol'], ['gpt-6-astra', -1004, 'GPT-6 Astra'],
+    ['gpt-6.1-terra', -1005, 'GPT-6.1 Terra'], ['gpt-6.2-astra', -1006, 'GPT-6.2 Astra'], ['gpt-6.2-sol', -1007, 'GPT-6.2 Sol'], ['ministral-14b-latest', -4003, 'Ministral 3 14B']]
+    .map(([model, id, name]) => ({ id, name, model, modelProvider: id === -4003 ? 'Mistral' : 'openai', isActive: true }));
+  const old = { 'claude-fs-gpt-6-sol': -1001, 'claude-fs-ministral-14b-latest': -4003 };
+  const fixed = A.otherModelsFrom(real, old);
+  assert.equal(fixed.entries.length, 8);
+  assert.ok(fixed.entries.every(e => A.appAcceptsName(e.name)), fixed.entries.map(e => e.name).join(', '));
+  assert.equal(fixed.entries[0].name, 'claude-fs-6-sol');
+  assert.equal(fixed.entries[7].name, 'claude-fs-14b-latest');
+  assert.equal(fixed.aliases['claude-fs-gpt-6-sol'], -1001, 'ancien alias gardé dans le fichier (jamais rien de supprimé)');
+  assert.equal(new Set(fixed.entries.map(e => e.name)).size, 8, 'pas de doublon');
+  assert.deepEqual(A.keepUserModels([], [{ name: 'claude-fs-gpt-6-sol', labelOverride: 'x' }, { name: 'claude-fs-m3-14b', labelOverride: 'y' }], ['claude-fs-gpt-6-sol', 'claude-fs-m3-14b']).map(m => m.name),
+    ['claude-fs-m3-14b'], 'installation relancée : une entrée que l\'app refuse n\'est pas recopiée');
   // ordre dans le sélecteur : les Claude d'abord (le premier est le modèle par défaut de l'app)
   const all = A.keepUserModels([...A.claudeModelsFrom(agents), ...r.entries], [], Object.keys(r.aliases));
   assert.equal(all[0].name, 'claude-opus-5-5');

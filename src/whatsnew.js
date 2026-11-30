@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.62.1', items: [
+    'App Claude : les modèles GPT et Ministral apparaissent vraiment dans le sélecteur (en 3.62.0, l’app les retirait d’elle-même à cause de leur nom). Refais `fs-cli update` puis `fs-cli app-install`',
+  ] },
   { version: '3.62.0', items: [
     'App Claude : les modèles GPT et Ministral de ton compte sont dans le sélecteur de modèles, à côté des Claude (avec le menu Effort pour GPT). Plus besoin de /fs-modele. Relance `fs-cli app-install` une fois pour les avoir',
   ] },
