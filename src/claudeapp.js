@@ -135,14 +135,16 @@ export function addDesktopMcp(configFile, servers, { exclude = [] } = {}) {
 // Student restant et les nouvelles conversations du jour. Résultat gardé 60 s (l'app relance souvent le programme).
 
 /** « France Student · budget 96 % · conversations 2/50 » ; jamais d'exception (ligne neutre si le budget est illisible) */
-export async function statusLine({ now = Date.now(), cacheFile = null, budget = null, created = null, limit = 50, model = undefined } = {}) {
+export async function statusLine({ now = Date.now(), cacheFile = null, budget = null, created = null, limit = 50, model = undefined, note = undefined } = {}) {
   const file = cacheFile || await statusFile();
   let c = null;
   try { c = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
   const fresh = !!c && typeof c.line === 'string' && now - c.at < 60_000;
   // model : nom du modèle qui vient de répondre (passerelle) ; non donné → celui déjà noté dans le fichier
   const mdl = model !== undefined ? (model || null) : (c?.model ?? null);
-  if (fresh && mdl === (c.model ?? null)) return c.line;
+  // note : chose à faire, affichée en fin de ligne (ex. modèles du compte absents du sélecteur) ; non donnée → celle déjà notée
+  const nt = note !== undefined ? (note || null) : (c?.note ?? null);
+  if (fresh && mdl === (c.model ?? null) && nt === (c.note ?? null)) return c.line;
   let left = null, n = null;
   if (fresh && Number.isFinite(c.left)) { left = c.left; n = c.n ?? null; }   // budget lu il y a moins d'une minute : seul le modèle a changé
   else {
@@ -154,9 +156,10 @@ export async function statusLine({ now = Date.now(), cacheFile = null, budget = 
   if (mdl) parts.push(String(mdl).slice(0, 40));
   if (left != null) parts.push(`budget ${pct(left)}${left <= 10 ? ' (presque vide)' : ''}`);
   if (n != null) parts.push(`conversations ${n}/${limit}`);
+  if (nt) parts.push(String(nt).slice(0, 60));
   const line = parts.join(' · ');
   if (left != null) {
-    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ at: fresh ? c.at : now, line, left, n, model: mdl })); } catch {}
+    try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ at: fresh ? c.at : now, line, left, n, model: mdl, ...(nt ? { note: nt } : {}) })); } catch {}
   }
   return line;
 }
@@ -190,7 +193,7 @@ export function statusProgramSource() {
     'try {',
     '  const c = JSON.parse(fs.readFileSync(path.join(os.homedir(), \'.fs-cli\', \'claude-app\', \'statusline.json\'), \'utf8\'));',
     '  if (c && typeof c.line === \'string\' && Math.abs(Date.now() - Number(c.at)) < 30 * 60000) {',
-    '    const clean = [...c.line].filter(ch => ch.codePointAt(0) >= 32 && ch.codePointAt(0) !== 127).join(\'\').trim().slice(0, 120);',
+    '    const clean = [...c.line].filter(ch => ch.codePointAt(0) >= 32 && ch.codePointAt(0) !== 127).join(\'\').trim().slice(0, 160);',
     '    if (clean) line = clean;',
     '  }',
     '} catch {}',

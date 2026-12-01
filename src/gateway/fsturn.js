@@ -6,7 +6,7 @@
 // Ce module n'écrit rien sur le disque lui-même : tout passe par ctx.store, et le réseau par ctx.deps (injectables).
 import { textCleaner, FIREWALL_NOTE } from '../native.js';
 import { documentsOf, imagesOf, FIREWALL_NETWORK } from '../api.js';
-import { firewallContentMessage } from '../firewall.js';
+import { firewallContentMessage, withholdRisky } from '../firewall.js';
 import { tag } from '../chats.js';
 import { CONTINUE_FR } from './context.js';
 import { fpAssistant } from './transcript.js';
@@ -279,7 +279,15 @@ async function beforeAccept(conv, e, send, reply, ctx) {
       // pare-feu de France Student (comme le moteur du CLI) : un nouvel essai 3 s plus tard (blocage passager) ; s'il bloque encore
       // des résultats d'outils, c'est leur CONTENU qui est refusé : on ne le déguise pas, le modèle reçoit une note à la place
       if (!ctx.fwRetried) { ctx.fwRetried = true; await new Promise(r => setTimeout(r, ctx.deps?.firewallDelayMs ?? 3000)); return send; }
+      // d'abord les mêmes résultats sans les lignes que le pare-feu prend pour une attaque (non envoyées, et c'est dit)
+      if (send.toolResults?.length && !ctx.fwTrimmed && !ctx.fwNoted) {
+        ctx.fwTrimmed = true;
+        const kept = withholdRisky(send.toolResults);
+        if (kept.withheld) { ctx.prefix.push(MESSAGES.firewallTrimmed); return { ...send, toolResults: kept.results }; }
+      }
       if (send.toolResults?.length && !ctx.fwNoted) {
+        const i = ctx.prefix.indexOf(MESSAGES.firewallTrimmed);
+        if (i >= 0) ctx.prefix.splice(i, 1);                               // l'essai sans les lignes refusées n'est pas passé non plus
         ctx.fwNoted = true; ctx.prefix.push(MESSAGES.firewall);
         return { ...send, toolResults: send.toolResults.map(r => ({ callId: r.callId, output: FIREWALL_NOTE, isError: true })) };
       }
@@ -376,7 +384,7 @@ async function afterAccept(conv, e, h, st, send, ctx) {
     const s = await foreignSend(conv, send, ctx, { orphan: true });
     return s ? { restart: s } : lostResult(MESSAGES.foreignLost);
   }
-  return (await readBack(conv, h, st, ctx)).result || lostResult(MESSAGES.serverError);
+  return (await readBack(conv, h, st, ctx)).result || lostResult(kind === 'upstream' ? MESSAGES.upstreamLimitCut : MESSAGES.serverError);
 }
 
 /**

@@ -38,6 +38,16 @@ export const isForeignHistory = e => {
 };
 
 
+/**
+ * « 429 TOO_MANY_REQUESTS "Claude request failed: {… type=rate_limit_error, message=claude upstream rate limit reached}" » (vu
+ * sur Discord) : c'est France Student qui est limité par le fournisseur du modèle, tous comptes confondus. Pas le quota du compte.
+ */
+export function isUpstreamLimit(e) {
+  const m = String(e?.message || '');
+  return /upstream rate limit|rate_limit_error/i.test(m) && !/daily new chat limit|limite de 50/i.test(m);
+}
+export const UPSTREAM_LIMIT = 'France Student est limité en ce moment par le fournisseur du modèle (trop de demandes en même temps, tous comptes confondus) : ce n\'est pas ton quota. Réessaie dans une minute, ou choisis un autre modèle (GPT par exemple) en attendant.';
+
 /** corps d'une réponse 429 « Daily new chat limit… » → erreur claire (sans nouvel essai), sinon null */
 export function parseDailyLimit(body) {
   if (!/Daily new chat limit/i.test(body || '')) return null;
@@ -649,6 +659,7 @@ export function fetchChat(chatId) {
       let d = ''; res.setEncoding('utf8');
       res.on('data', x => d += x);
       res.on('end', () => { try { resolve(res.statusCode < 300 ? JSON.parse(d) : null); } catch { resolve(null); } });
+      res.on('error', () => resolve(null)); res.on('close', () => { if (!res.complete) resolve(null); });   // coupure en pleine réponse
     });
     req.on('error', () => resolve(null));
     req.setTimeout(8000, () => { req.destroy(); resolve(null); });
@@ -670,6 +681,7 @@ export function fetchAgents() {
           resolve(Object.keys(map).length ? map : null);
         } catch { resolve(null); }
       });
+      res.on('error', () => resolve(null)); res.on('close', () => { if (!res.complete) resolve(null); });
     });
     req.on('error', () => resolve(null));
     req.setTimeout(5000, () => { req.destroy(); resolve(null); });

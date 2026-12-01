@@ -35,6 +35,8 @@ const TEAM_PATTERNS = [
   // pas « un agent » (souvent ce qu'on veut coder), ni « pour des agents immobiliers » : les agents doivent être l'outil du travail
   new RegExp(`\\b(?:avec|utilis\\w*|lance[rz]?|via|par|en|prends?|emploie[rz]?|gr[âa]ce\\s+[àa]|mets?)\\s+(plusieurs|des|quelques|\\d+|deux|trois|quatre|cinq|six|sept|huit)\\s+${AGENT_RE}\\b${NOT_WORKERS}`, 'i'),
   /\bmulti[- ]?agents?\b/i,
+  // « délègue ça à des agents », « délègue la relecture à 3 agents », « répartis le travail entre plusieurs agents »
+  new RegExp(`\\b(?:d[ée]l[èeé]gu\\w*|r[ée]parti\\w*|confie[rz]?|distribu\\w*)\\b[^.?!\\n]{0,80}?\\s(?:[àa]|aux|entre)\\s+(?:plusieurs|des|quelques|\\d+|deux|trois|quatre|cinq|six|sept|huit)\\s+${AGENT_RE}\\b${NOT_WORKERS}`, 'i'),
   /\b(en|une|avec (une|ton|ta)?)\s*équipe\b/i,
   /\bsous[- ]?agents?\b/i,
 ];
@@ -45,7 +47,7 @@ const REVIEW = /\b(relis|relire|relecture|review|fais\s+(une\s+)?revue|contr[ôo
 
 // connecteurs à retirer autour de la consigne « agents » pour garder une tâche propre
 const CLAUSE = new RegExp(
-  `[,;]?\\s*(?:et\\s+)?(?:en\\s+)?(?:utilis\\w*|prends?|lance[rz]?|avec|fais[- ]le\\s+avec|mets?|emploie[rz]?|grâce\\s+à|via|par)?\\s*` +
+  `[,;]?\\s*(?:et\\s+)?(?:en\\s+)?(?:utilis\\w*|prends?|lance[rz]?|avec|fais[- ]le\\s+avec|mets?|emploie[rz]?|grâce\\s+à|via|par|[àa]|aux|entre)?\\s*` +
   `(?:plusieurs|des|quelques|${NUM_RE.slice(1, -1)})?\\s*(?:${AGENT_RE}\\b${NOT_WORKERS}|multi[- ]?agents?|une\\s+équipe(?:\\s+d['e]\\s*${AGENT_RE})?|en\\s+équipe)` +
   `(?:\\s+(?:en\\s+parall[eè]le|en\\s+même\\s+temps|simultanément|à\\s+la\\s+suite))?` +
   `(?:\\s+pour\\s+(?:le|la|les|ça|cela)\\s+faire)?`, 'gi');                     // « lance 3 agents pour le faire »
@@ -150,6 +152,8 @@ export function detectTeam(raw, { head = null } = {}) {
   const kept = [];                                                      // chemins mis de côté : « multi agent » dans un nom de dossier n'est pas retiré
   const shield = shieldPaths(text, m => `\u0000${kept.push(m) - 1}\u0000`);
   const task = shield.replace(CLAUSE, ' ').replace(/\s{2,}/g, ' ').replace(/\s+([,.;!])/g, '$1').replace(/^[\s,;.]+|[\s,;]+$/g, '').trim()
+    // « délègue ça à 3 agents : refais le README » → « refais le README » ; « délègue la relecture du site à des agents » → « la relecture du site »
+    .replace(/^(?:d[ée]l[èeé]gu\w*|r[ée]parti\w*|confie[rz]?|distribu\w*)\s+(?:(?:ça|cela|ce\s+travail|cette\s+t[âa]che|le\s+travail|la\s+t[âa]che)(?=[\s:,]|$)\s*)?[:,]?\s*/i, '')
     .replace(/^(?:pour|afin\s+d['’]?e?)\s+/i, '')                           // « lance 3 agents pour améliorer mon site » → « améliorer mon site »
     .replace(/\u0000(\d+)\u0000/g, (_, i) => kept[Number(i)]);
   if (task.length < 6) return null;

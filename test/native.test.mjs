@@ -339,7 +339,7 @@ test('erreur d\'OpenAI : sans recherche web, ou erreur qui n\'est pas du serveur
   } finally { cfg.webSearch = before; }
 });
 
-test('pare-feu de France Student (403 FIREWALL) : un nouvel essai ; encore bloqué sur des résultats → note « contenu non transmis » (jamais le contenu déguisé)', async () => {
+test('pare-feu de France Student (403 FIREWALL) : un nouvel essai ; encore bloqué sur des résultats → sans les lignes refusées, puis note « contenu non transmis » (jamais le contenu déguisé)', async () => {
   const { FIREWALL_NOTE } = await import('../src/native.js');
   const fw = () => Object.assign(new Error('403 — le pare-feu de France Student (Cloudflare) a bloqué la requête.'), { status: 403, code: 'FIREWALL' });
   const { dir, S } = mk();
@@ -351,19 +351,39 @@ test('pare-feu de France Student (403 FIREWALL) : un nouvel essai ; encore bloqu
     n++;
     if (n === 1) throw fw();                                          // passager : le 2e essai passe
     if (n === 2) return { text: '', usage: null, toolCalls: [{ callId: 'r1', name: 'read_file', arguments: JSON.stringify({ path: 'secret.txt' }) }], documents: [] };
-    if (n === 3 || n === 4) throw fw();                               // les résultats sont refusés deux fois
+    if (n >= 3 && n <= 5) throw fw();                                 // les résultats sont refusés deux fois, puis encore sans la ligne
     return { text: 'fini', usage: null, toolCalls: [], documents: [] };
   };
   await runNative(S, 'lis secret.txt', { ...io(), stream, firewallDelayMs: 0 });
-  assert.equal(reqs.length, 5);
+  assert.equal(reqs.length, 6);
   assert.equal(reqs[1].content, reqs[0].content, 'même demande renvoyée');
   assert.match(reqs[2].results[0].output, /UNION SELECT/);
   assert.match(reqs[3].results[0].output, /UNION SELECT/, '2e essai : contenu identique (rien de déguisé)');
-  assert.deepEqual(reqs[4].results, [{ callId: 'r1', output: FIREWALL_NOTE, isError: true }]);
+  assert.match(reqs[4].results[0].output, /ligne non transmise : le pare-feu de France Student la refuse/, '3e essai : la ligne refusée n\'est pas envoyée, et c\'est dit');
+  assert.doesNotMatch(reqs[4].results[0].output, /UNION SELECT|<script>/);
+  assert.deepEqual(reqs[5].results, [{ callId: 'r1', output: FIREWALL_NOTE, isError: true }], 'encore refusé : note à la place de tout le résultat');
 });
 
-test('(vu en vrai, Discord) pare-feu : une lecture remplacée par « contenu non transmis » n\'est jamais notée « déjà reçue » : la relecture renvoie le contenu, pas « fichier inchangé »', async () => {
+test('pare-feu : résultat refusé sans aucune ligne reconnue → note « contenu non transmis » directement (pas d\'essai inutile)', async () => {
   const { FIREWALL_NOTE } = await import('../src/native.js');
+  const fw = () => Object.assign(new Error('403 — le pare-feu de France Student (Cloudflare) a bloqué la requête.'), { status: 403, code: 'FIREWALL' });
+  const { dir, S } = mk();
+  fs.writeFileSync(path.join(dir, 'notes.txt'), 'Un texte banal.\nRien de spécial ici.\n');
+  const reqs = []; let n = 0;
+  const stream = async o => {
+    reqs.push({ results: o.toolResults && o.toolResults.map(r => ({ ...r })) });
+    if (!o.chatId) o.onChat?.('chat-fw3');
+    n++;
+    if (n === 1) return { text: '', usage: null, toolCalls: [{ callId: 'r1', name: 'read_file', arguments: JSON.stringify({ path: 'notes.txt' }) }], documents: [] };
+    if (n === 2 || n === 3) throw fw();
+    return { text: 'fini', usage: null, toolCalls: [], documents: [] };
+  };
+  await runNative(S, 'lis notes.txt', { ...io(), stream, firewallDelayMs: 0 });
+  assert.equal(reqs.length, 4);
+  assert.deepEqual(reqs[3].results, [{ callId: 'r1', output: FIREWALL_NOTE, isError: true }]);
+});
+
+test('(vu en vrai, Discord) pare-feu : un fichier refusé pour UNE ligne arrive sans cette ligne (le reste est transmis) ; la lecture n\'est pas notée « déjà reçue » : la relecture renvoie le contenu, pas « fichier inchangé »', async () => {
   const fw = () => Object.assign(new Error('403 — le pare-feu de France Student (Cloudflare) a bloqué la requête.'), { status: 403, code: 'FIREWALL' });
   const { dir, S } = mk();
   fs.writeFileSync(path.join(dir, 'audit.md'), 'Ligne 1 de l\'audit\nLigne 2 : rm -rf /tmp/build\n');
@@ -374,12 +394,18 @@ test('(vu en vrai, Discord) pare-feu : une lecture remplacée par « contenu non
     if (!o.chatId) o.onChat?.('chat-fw2');
     n++;
     if (n === 1) return read('r1');
-    if (n === 2 || n === 3) throw fw();                               // les résultats de r1 sont refusés deux fois → note
+    if (n === 2 || n === 3) throw fw();                               // les résultats de r1 sont refusés deux fois → renvoyés sans la ligne refusée
     if (n === 4) return read('r2');                                    // le modèle relit le même fichier
     return { text: 'fini', usage: null, toolCalls: [], documents: [] };
   };
   await runNative(S, 'lis audit.md', { ...io(), stream, firewallDelayMs: 0 });
-  assert.deepEqual(reqs[3].results, [{ callId: 'r1', output: FIREWALL_NOTE, isError: true }]);
+  assert.equal(reqs[3].results.length, 1);
+  assert.equal(reqs[3].results[0].callId, 'r1');
+  assert.match(reqs[3].results[0].output, /Ligne 1 de l'audit/, 'le reste du fichier est transmis');
+  assert.match(reqs[3].results[0].output, /ligne non transmise : le pare-feu de France Student la refuse \(commande système\)/);
+  assert.match(reqs[3].results[0].output, /1 ligne de ce résultat n'est pas transmise/);
+  assert.doesNotMatch(reqs[3].results[0].output, /rm -rf/, 'la ligne refusée n\'est pas envoyée');
+  assert.ok(!reqs[3].results[0].isError, 'ce n\'est plus une erreur : le modèle a le fichier');
   assert.match(reqs[4].results[0].output, /rm -rf \/tmp\/build/, 'relecture : le vrai contenu');
   assert.doesNotMatch(reqs[4].results[0].output, /inchangé depuis ta lecture précédente/);
 });
@@ -462,4 +488,30 @@ test('barre du bas en direct : contexte et budget relus après CHAQUE étape (pa
   assert.deepEqual(ctxs.slice(0, 2), [10, 20], 'contexte de chaque étape, dans l\'ordre');
   assert.ok(seen.some(x => x.budget === 89), 'budget relu pendant la réponse');
   assert.equal(budgetCalls, 2, 'une fois en cours de route (8 s), une fois à la fin');
+});
+
+test('(vu sur Discord) « 429 … claude upstream rate limit reached » : pas le quota du compte → deux nouveaux essais espacés, puis un message clair', async () => {
+  const { UPSTREAM_LIMIT } = await import('../src/api.js');
+  const limit = () => Object.assign(new Error('Erreur du serveur: 429 TOO_MANY_REQUESTS "Claude request failed: {type=error, error={type=rate_limit_error, message=claude upstream rate limit reached}}"'),
+    { code: 'STREAM_FAILED', status: 429, rejected: true, serverError: true });
+  // 1. le 2e essai passe : la demande est la même, rien n'est perdu
+  let { S } = mk();
+  let reqs = [], n = 0;
+  let stream = async o => { reqs.push(o.content); if (!o.chatId) o.onChat?.('chat-up'); n++; if (n === 1) throw limit(); return { text: 'réponse', usage: null, toolCalls: [], documents: [] }; };
+  await runNative(S, 'bonjour', { ...io(), stream, upstreamDelaysMs: [0, 0] });
+  assert.equal(reqs.length, 2);
+  assert.equal(reqs[1], reqs[0], 'même demande renvoyée');
+  // 2. toujours limité après les deux essais : message clair, plus le texte brut du serveur
+  ({ S } = mk());
+  n = 0;
+  stream = async o => { if (!o.chatId) o.onChat?.('chat-up2'); n++; throw limit(); };
+  await assert.rejects(runNative(S, 'bonjour', { ...io(), stream, upstreamDelaysMs: [0, 0] }), e => e.message === UPSTREAM_LIMIT && /ce n'est pas ton quota/.test(e.message));
+  assert.equal(n, 3, 'un envoi et deux nouveaux essais, pas plus');
+  // 3. la limite quotidienne de conversations n'est pas concernée
+  ({ S } = mk());
+  n = 0;
+  const daily = Object.assign(new Error('429 Daily new chat limit reached'), { status: 429 });
+  stream = async () => { n++; throw daily; };
+  await assert.rejects(runNative(S, 'bonjour', { ...io(), stream, upstreamDelaysMs: [0, 0] }), daily);
+  assert.equal(n, 1);
 });

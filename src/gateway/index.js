@@ -956,7 +956,8 @@ export function createGateway(deps, opts = {}) {
   function refreshStatus() {
     if (!o.statusFile || typeof deps.budget !== 'function') return;
     Promise.all([import('../claudeapp.js'), lastAgentId == null ? null : models.fromAgentId(lastAgentId).catch(() => null)])
-      .then(([m, a]) => m.statusLine({ cacheFile: o.statusFile, budget: deps.budget, created: typeof deps.createdToday === 'function' ? () => deps.createdToday() : null, model: a?.name ?? null }))
+      .then(([m, a]) => m.statusLine({ cacheFile: o.statusFile, budget: deps.budget, created: typeof deps.createdToday === 'function' ? () => deps.createdToday() : null, model: a?.name ?? null,
+        note: typeof o.statusNote === 'function' ? (o.statusNote() || null) : undefined }))
       .catch(() => {});
   }
 

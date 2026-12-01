@@ -4,8 +4,8 @@
 // Documentation FS : « Outils client (mode avancé) », flag 2026_11_client_tools.
 import fs from 'node:fs';
 import path from 'node:path';
-import { streamChat, CLIENT_TOOLS, uploadFile, lastMessageImages, fetchApiFile, withDocumentContents, resumeStream, fetchChat, documentsOf, imagesOf, cancelStream, firewallProbe, FIREWALL_NETWORK } from './api.js';
-import { firewallContentMessage } from './firewall.js';
+import { streamChat, CLIENT_TOOLS, uploadFile, lastMessageImages, fetchApiFile, withDocumentContents, resumeStream, fetchChat, documentsOf, imagesOf, cancelStream, firewallProbe, FIREWALL_NETWORK, isUpstreamLimit, UPSTREAM_LIMIT } from './api.js';
+import { firewallContentMessage, withholdRisky } from './firewall.js';
 import { recoverSend } from './resilient.js';
 import { prettifyIfMinified, PRETTY_NOTE } from './prettify.js';
 import { HOME_DIR } from './config.js';
@@ -315,6 +315,18 @@ export async function runNative(S, userText, opts) {
           }
           if (e2?.code !== 'FIREWALL' || !results?.length || signal.aborted) throw e2;
           ui.spinner.stop();
+          // d'abord les mêmes résultats sans les lignes que le pare-feu prend pour une attaque : elles ne sont pas envoyées (et
+          // c'est dit au modèle), le reste du fichier arrive. Jamais de contenu déguisé.
+          const kept = withholdRisky(results);
+          if (kept.withheld) {
+            ui.println(c.yellow(`  ⚠ le pare-feu bloque le contenu renvoyé au modèle : renvoyé sans ${kept.withheld} ligne${kept.withheld > 1 ? 's' : ''} qu'il refuse (le modèle est prévenu, le reste est transmis)`));
+            results = kept.results;
+            for (const k of sentReadKeys) forgetRead(S, k);              // lecture incomplète : jamais notée « déjà reçue »
+            sentReadKeys = [];
+            ui.spinner.start('réflexion…');
+            try { return await send(web); }
+            catch (e3) { if (e3?.code !== 'FIREWALL' || signal.aborted) throw e3; ui.spinner.stop(); }
+          }
           ui.println(c.yellow(`  ⚠ le pare-feu bloque le contenu renvoyé au modèle (${results.length} résultat${results.length > 1 ? 's' : ''}) : il reçoit une note « contenu non transmis » à la place`));
           results = results.map(r => ({ callId: r.callId, output: FIREWALL_NOTE, isError: true }));
           // le modèle n'a rien reçu : ces lectures ne sont plus « déjà reçues » (vu en vrai : la relecture répondait « fichier
@@ -327,8 +339,25 @@ export async function runNative(S, userText, opts) {
         }
       }
     };
+    // France Student limité par le fournisseur du modèle (« 429 … claude upstream rate limit reached ») : ce n'est pas le quota
+    // du compte. Rien n'a été enregistré → deux nouveaux essais espacés (20 s, 40 s), puis un message clair au lieu du texte brut.
+    const sendPatient = async web => {
+      const waits = opts.upstreamDelaysMs ?? [20_000, 40_000];
+      for (let i = 0; ; i++) {
+        try { return await sendPastFirewall(web); }
+        catch (e) {
+          if (!isUpstreamLimit(e) || signal.aborted) throw e;
+          if (e.accepted || i >= waits.length) { e.message = UPSTREAM_LIMIT; throw e; }
+          ui.spinner.stop();
+          ui.println(c.yellow(`  ⚠ France Student est limité par le fournisseur du modèle en ce moment (ce n'est pas ton quota) : nouvel essai dans ${Math.round(waits[i] / 1000)} s`));
+          await new Promise(res2 => setTimeout(res2, waits[i]));
+          if (signal.aborted) throw e;
+          ui.spinner.start('réflexion…');
+        }
+      }
+    };
     // coupure après acceptation, 409, 400 « missing » : récupération d'après client-tools.md (src/resilient.js), jamais de message renvoyé
-    const sendSafe = web => sendPastFirewall(web).catch(e => {
+    const sendSafe = web => sendPatient(web).catch(e => {
       if (!resumeFn || !fetchChatFn || signal.aborted) throw e;
       return recoverSend(e, {
         chatId: () => S.chatId, results, signal, fetchChat: fetchChatFn,

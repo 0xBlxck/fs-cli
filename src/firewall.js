@@ -3,7 +3,9 @@
 // (page « Sorry, you have been blocked »), chacun pour une seule ligne :
 //   - un exemple d'injection SQL et de balise script cité dans le texte ;
 //   - « cat js_files.txt | xargs -I{} sh -c 'curl -s {} | linkfinder -i - »' (commande qui en lance une autre téléchargée).
-// Ce module ne change JAMAIS le contenu envoyé (pas de contournement) : il aide seulement l'utilisateur à trouver la ligne.
+// Ce module ne déguise JAMAIS un contenu pour le faire passer (pas de contournement, pas d'encodage) : il aide à trouver la
+// ligne en cause, et, pour un résultat d'outil refusé, il peut RETENIR les lignes refusées (elles ne sont pas envoyées, une
+// note le dit à leur place) pour que le reste du fichier arrive quand même au modèle.
 
 /** motifs que le pare-feu prend pour une attaque (d'après les refus observés et les règles habituelles de Cloudflare) */
 const RISKY = [
@@ -27,6 +29,50 @@ export function riskyLines(text, max = 3) {
     if (hit) out.push({ n: i + 1, line: lines[i].trim(), why: hit[1] });
   }
   return out;
+}
+
+// Lignes d'un fichier lu qu'un pare-feu applicatif prend pour une attaque (commandes système, chemins sensibles…). Liste plus
+// large que RISKY, utilisée seulement pour RETENIR des lignes d'un résultat déjà refusé deux fois : une ligne retenue à tort
+// coûte une ligne ; une ligne oubliée fait retomber sur la note « contenu non transmis » pour tout le résultat.
+const SHELLISH = [
+  [/\b(?:rm\s+-[a-z]*[rf][a-z]*(?:\s|$)|chmod\s+(?:[0-7]{3,4}|[ugoa]*[+=-][rwxs]+)(?:\s|$)|chown\s+\S+\s|mkfifo\s|dd\s+if=|nc\s+-[a-z]*[el]|ncat\s|socat\s)/i, 'commande système'],
+  [/\/bin\/(?:ba|z|da)?sh\b|\/dev\/(?:tcp|udp)\/|\/etc\/(?:passwd|shadow|sudoers|hosts)\b|\/proc\/self\/|\/root\/\.ssh|~\/\.ssh\/|\bid_rsa\b/i, 'chemin système sensible'],
+  [/\$\(\s*(?:cat|ls|id|whoami|uname|curl|wget|rm|echo|pwd|which|find|grep|sed|awk|hostname|printenv|env)\b[^)\n]*\)|`[^`\n]*\b(?:cat|id|whoami|uname|curl|wget|rm)\b[^`\n]*`/, 'commande insérée dans une autre'],
+  [/\b(?:curl|wget)\s+[^\n|;]*https?:\/\/\S+[^\n]*[|;&]\s*\S/i, 'téléchargement enchaîné à une commande'],
+  [/\b(?:python[23]?|perl|ruby|php|node)\s+-[ec]\s+['"]/i, 'code lancé en ligne de commande'],
+  [/\b(?:cmd(?:\.exe)?\s+\/c|powershell(?:\.exe)?\s+-(?:enc|e|c|command|nop|w)\b|certutil\s+-urlcache|bitsadmin\s|vssadmin\s|wmic\s)/i, 'commande Windows'],
+  [/\binformation_schema\b|\bsleep\s*\(\s*\d+\s*\)|\bbenchmark\s*\(|\bxp_cmdshell\b/i, 'requête SQL d\'attaque'],
+  [/<\s*(?:iframe|object|embed|svg|img)\b[^>]*\bon\w+\s*=|document\.cookie/i, 'code de page'],
+];
+
+/** raison pour laquelle le pare-feu refuserait cette ligne (estimation), ou null */
+export function riskOf(line) {
+  const s = String(line ?? '');
+  return (RISKY.find(([re]) => re.test(s)) || SHELLISH.find(([re]) => re.test(s)))?.[1] ?? null;
+}
+
+/**
+ * Résultats d'outils refusés par le pare-feu → les mêmes SANS les lignes qui ressemblent à une attaque : chacune est remplacée
+ * par une note (son numéro de ligne est gardé), et une note en fin de résultat dit combien manquent. Rien n'est déguisé ni
+ * encodé : ces lignes ne sont simplement pas envoyées. → { results, withheld } (withheld = 0 : aucune ligne trouvée, rien changé)
+ */
+export function withholdRisky(results) {
+  let withheld = 0;
+  const out = (results || []).map(r => {
+    const lines = String(r?.output ?? '').split('\n');
+    let n = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const why = riskOf(lines[i]);
+      if (!why) continue;
+      n++;
+      const num = /^(\s*\d+\s*[│|:\t]\s?)/.exec(lines[i])?.[1] || '';     // numéro de ligne d'une lecture de fichier : gardé
+      lines[i] = `${num}[ligne non transmise : le pare-feu de France Student la refuse (${why})]`;
+    }
+    if (!n) return r;
+    withheld += n;
+    return { ...r, output: `${lines.join('\n')}\n\n[${n} ligne${n > 1 ? 's' : ''} de ce résultat ${n > 1 ? 'ne sont pas transmises' : 'n\'est pas transmise'} : le pare-feu de France Student ${n > 1 ? 'les' : 'la'} refuse. Le reste est exact. Dis-le à l'utilisateur si ${n > 1 ? 'ces lignes comptent' : 'cette ligne compte'} pour la tâche.]` };
+  });
+  return { results: out, withheld };
 }
 
 /** « Base directory for this skill: C:\…\skills\nom » en tête du message : c'est un skill lancé par « /nom » */

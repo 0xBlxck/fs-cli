@@ -1808,3 +1808,62 @@ test('(équipe) agents interrompus par l\'utilisateur → comptes rendus partiel
   assert.doesNotMatch(fake.sent.at(-1).content, /parties en parallèle/, 'pas de comptes rendus : l\'équipe est oubliée');
   checkInvariants(fake);
 });
+
+test('(pare-feu) résultat refusé pour une ligne (commande système dans un fichier lu) → renvoyé sans cette ligne, le reste arrive au modèle', async t => {
+  const fw = { status: 403, code: 'FIREWALL', message: '403 — le pare-feu de France Student (Cloudflare) a bloqué la requête.' };
+  const { fake, gw } = await setup(t, {
+    files: { [HELLO]: 'x\n' },
+    turns: [{ text: 'Je lis. ', toolCalls: [readCall('call_1')] }, { fail: fw }, { fail: fw }, 'Réponse finale.'],
+  });
+  fake.deps.firewallDelayMs = 0;
+  const m1 = user('lis hello');
+  const r1 = await call(gw, ccReq([m1]));
+  const r2 = await call(gw, ccReq([m1, asst(r1), results([r1.sse.toolUses[0].id, '1\tLigne 1 de l\'audit\n2\trm -rf /tmp/build\n3\tFin'])]));
+  assert.equal(r2.status, 200);
+  assert.equal(fake.sent.length, 4);
+  assert.match(fake.sent[2].toolResults[0].output, /rm -rf/, 'nouvel essai identique d\'abord');
+  const out = fake.sent[3].toolResults[0].output;
+  assert.match(out, /Ligne 1 de l'audit/);
+  assert.match(out, /ligne non transmise : le pare-feu de France Student la refuse \(commande système\)/);
+  assert.match(out, /^3: Fin$/m, 'le numéro de ligne est gardé');
+  assert.match(out, /^2: \[ligne non transmise/m);
+  assert.doesNotMatch(out, /rm -rf/);
+  assert.ok(r2.sse.text.startsWith(MESSAGES.firewallTrimmed), 'l\'utilisateur est prévenu');
+  assert.ok(r2.sse.text.endsWith('Réponse finale.'));
+});
+
+test('(pare-feu) renvoi sans les lignes refusées bloqué lui aussi → note « contenu non transmis », un seul message d\'explication', async t => {
+  const { FIREWALL_NOTE } = await import('../src/native.js');
+  const fw = { status: 403, code: 'FIREWALL', message: '403 — le pare-feu de France Student (Cloudflare) a bloqué la requête.' };
+  const { fake, gw } = await setup(t, {
+    files: { [HELLO]: 'x\n' },
+    turns: [{ text: 'Je lis. ', toolCalls: [readCall('call_1')] }, { fail: fw }, { fail: fw }, { fail: fw }, 'Réponse finale.'],
+  });
+  fake.deps.firewallDelayMs = 0;
+  const m1 = user('lis hello');
+  const r1 = await call(gw, ccReq([m1]));
+  const r2 = await call(gw, ccReq([m1, asst(r1), results([r1.sse.toolUses[0].id, '1\trm -rf /tmp/build\n2\tautre chose refusée'])]));
+  assert.equal(r2.status, 200);
+  assert.equal(fake.sent.length, 5);
+  assert.deepEqual(fake.sent[4].toolResults, [{ callId: 'call_1', output: FIREWALL_NOTE, isError: true }]);
+  assert.ok(r2.sse.text.startsWith(MESSAGES.firewall));
+  assert.ok(!r2.sse.text.includes(MESSAGES.firewallTrimmed), 'le message « une partie » est retiré : rien n\'est passé');
+});
+
+test('(vu sur Discord) 429 « claude upstream rate limit reached » dans le flux → erreur « surcharge » que l\'app réessaie seule, message clair (pas le texte brut)', async t => {
+  const { fake, gw } = await setup(t, {
+    turns: [{ sseError: { after: 0, code: 'STREAM_FAILED', status: 429, message: '429 TOO_MANY_REQUESTS "Claude request failed: {type=error, error={type=rate_limit_error, message=claude upstream rate limit reached}}"' } }, 'Réponse.'],
+  });
+  const m1 = user('bonjour');
+  const r1 = await call(gw, ccReq([m1]));
+  // le flux est déjà ouvert (pings) : l'erreur arrive en « event: error » de surcharge, que Claude Code et l'app réessaient seuls
+  assert.equal(r1.status, 200);
+  assert.equal(r1.sse.error.type, 'overloaded_error');
+  assert.match(r1.sse.error.message, /ce n'est pas ton quota/);
+  assert.doesNotMatch(r1.sse.error.message, /TOO_MANY_REQUESTS|type=error/);
+  assert.equal(r1.sse.text, '', 'aucun texte brut du serveur dans la réponse');
+  const r2 = await call(gw, ccReq([m1]));                               // le nouvel essai de l'app
+  assert.equal(r2.status, 200);
+  assert.equal(r2.sse.text, 'Réponse.');
+  assert.equal(fake.sent.length, 2);
+});

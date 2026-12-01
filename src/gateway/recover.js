@@ -2,7 +2,7 @@
 // et lecture des erreurs de France Student (spécification § 3.12). Fonctions pures ou presque : fsturn.js décide quoi faire.
 import fs from 'node:fs';
 import { looksLikeToolRefusal, TOOL_REFUSAL, CLARIFY, NO_CLARIFY_MODELS } from '../native.js';
-import { isBrokenHistory, isLockedChat, isForeignHistory } from '../api.js';
+import { isBrokenHistory, isLockedChat, isForeignHistory, isUpstreamLimit, UPSTREAM_LIMIT } from '../api.js';
 export { isForeignHistory };
 import { createdToday, lastReset, localTime, DAILY_LIMIT } from '../chats.js';
 import { cfg, FILES } from '../config.js';
@@ -17,11 +17,14 @@ export const MESSAGES = Object.freeze({
   borrow: '(Limite de 50 nouvelles conversations atteinte : je continue dans une conversation existante.)',
   newTask: '[Nouvelle tâche, sans rapport avec ce qui précède.]',
   busy: 'France Student est occupé, nouvel essai…',
+  upstreamLimit: UPSTREAM_LIMIT,
+  upstreamLimitCut: `\n\n[FS-CLI] Réponse interrompue : ${UPSTREAM_LIMIT[0].toLowerCase()}${UPSTREAM_LIMIT.slice(1)}`,
   expired: 'Session France Student expirée : lance « fs-cli --login » dans un autre terminal, puis renvoie ton message.',
   nativeOff: '(Ce modèle ne peut pas agir sur tes fichiers avec France Student : réponse en texte seul. Choisis un modèle Claude ou GPT avec /model.)',
   chatGone: '(La conversation France Student n\'est plus disponible : reprise dans une nouvelle conversation.)',
   contentPolicy: '(France Student a bloqué cette demande : filtre de contenu.)',
   firewallStripped: '(Le pare-feu de France Student a refusé ta demande avec le contexte que FS-CLI y joint (extrait du CLAUDE.md, rappels) : elle est renvoyée seule, sans ce contexte.)',
+  firewallTrimmed: '(Le pare-feu de France Student a refusé une partie du contenu renvoyé au modèle : les lignes qu\'il prend pour une attaque (commandes système, balises script…) ne lui sont pas transmises, tout le reste oui.)',
   firewall: '(Le pare-feu de France Student a refusé le contenu renvoyé au modèle, souvent à cause de ce que contient un fichier lu (ex. un SKILL.md) : le modèle reçoit une note « contenu non transmis » à la place et continue sans.)',
   accountDisabled: 'Compte France Student désactivé : la passerelle ne peut plus rien envoyer. Vérifie ton compte sur le site de France Student.',
   giveUp: '(Le modèle a refusé d\'utiliser les outils : il n\'a rien lu ni modifié. Choisis un autre modèle avec /model, par exemple sonnet, puis renvoie ta demande. Ou reformule.)',
@@ -206,7 +209,7 @@ const GONE_CODES = new Set(['CHAT_DELETED', 'CHAT_ARCHIVED', 'CHAT_NOT_FOUND']);
  * Sorte d'une erreur de deps.stream / deps.resume (tableau du § 3.12). On lit les champs (status, code, retryable,
  * message), jamais la classe : les erreurs du faux FS ne sont pas des ApiError.
  * → 'daily' | 'auth' | 'native' | 'reconcile' | 'gone' | 'locked' | 'broken' | 'policy' | 'disabled'
- *   | 'reattach' | 'retry_continue' | 'stream_failed' | 'busy' | 'aborted' | 'other'
+ *   | 'reattach' | 'retry_continue' | 'upstream' | 'stream_failed' | 'busy' | 'aborted' | 'other'
  */
 export function errorKind(e) {
   if (!e) return 'other';
@@ -224,6 +227,7 @@ export function errorKind(e) {
   if (isForeignHistory(e)) return 'foreign';
   if (status === 409 || (status === 400 && /\b(?:missing|unknown):|pending/i.test(msg))) return 'reconcile';
   if (REATTACH_CODES.has(code)) return 'reattach';
+  if (isUpstreamLimit(e)) return 'upstream';                          // fournisseur du modèle saturé chez FS : pas le quota du compte
   if (/^UPSTREAM_/.test(code) || code === 'STREAM_FAILED') return e.retryable ? 'retry_continue' : 'stream_failed';
   if (status === 429 || status >= 500 || (!status && (e.retry || /^Réseau|socket|ECONN|ETIMEDOUT|Délai dépassé/i.test(msg)))) return 'busy';
   return 'other';
@@ -239,6 +243,8 @@ export function httpErrorFor(kind, quota = null, e = null) {
     case 'auth': return { status: 400, type: 'invalid_request_error', message: MESSAGES.expired, headers: {} };
     case 'disabled': return { status: 400, type: 'invalid_request_error', message: MESSAGES.accountDisabled, headers: {} };
     case 'busy': return { status: 529, type: 'overloaded_error', message: MESSAGES.busy, headers: { 'retry-after': '5' } };
+    // 529 : l'app et Claude Code réessaient d'eux-mêmes (comme l'app officielle quand Anthropic sature) ; s'ils abandonnent, ce texte s'affiche
+    case 'upstream': return { status: 529, type: 'overloaded_error', message: MESSAGES.upstreamLimit, headers: { 'retry-after': '20' } };
     // pare-feu : message déjà complet (cause + ligne à retirer), jamais coupé à 300 car. (vu : le conseil disparaissait, « ce pass… »)
     case 'firewall': return { status: 400, type: 'invalid_request_error', message: one(e?.message || 'le pare-feu de France Student a refusé la demande', 700), headers: {} };
     case 'foreign': return { status: 400, type: 'invalid_request_error', message: MESSAGES.foreignLost.trim(), headers: {} };

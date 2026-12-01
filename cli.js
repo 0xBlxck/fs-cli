@@ -57,7 +57,7 @@ import { c, println, THEMES } from './src/ui.js';
 const sub = process.argv[2];
 if (['claude', '--claude', 'gateway', '--gateway'].includes(sub)) {
   const L = await import('./src/gateway/launch.js');
-  await (sub.includes('claude') ? L.runClaude : L.runGatewayCmd)(process.argv.slice(3));
+  await (sub.includes('claude') ? L.runClaude : L.runGateway)(process.argv.slice(3));
 }
 // fs-cli statusline : une ligne « France Student · budget 96 % · conversations 2/50 » (ligne d'état de l'app Claude, src/claudeapp.js)
 if (sub === 'statusline') {
@@ -115,6 +115,12 @@ if (['app-install', 'app-refresh', 'app-uninstall'].includes(sub)) {
     await new Promise(r => { process.stdin.resume(); process.stdin.once('data', r); });
   }
   process.exit(code);
+}
+// fs-cli app-diagnostic [--reparer] : état du branchement de l'app Claude (réglages, modèles, passerelle, démarrage automatique,
+// derniers arrêts) ; --reparer relance la passerelle et répare un démarrage automatique cassé, sans droits administrateur
+if (['app-diagnostic', 'app-diag', 'app-etat'].includes(sub)) {
+  const { runAppDiag } = await import('./src/appdiag.js');
+  process.exit(await runAppDiag({ repair: process.argv.slice(3).some(a => /^--r[ée]parer?$/i.test(a)) }));
 }
 if (sub === 'app-sync') {
   const api = await import('./src/api.js');
@@ -183,7 +189,19 @@ if (opts.installMcp) {
   process.exit(installMcpCli(t => console.log(t)));
 }
 if (opts.version) { console.log(`fs-cli ${VERSION}`); process.exit(0); }
-if (opts.vscode) { process.exit(installVscode({ all: true, log: t => console.log(t) }) ? 0 : 1); }
+if (opts.vscode) {
+  const done = installVscode({ all: true, log: t => console.log(t) });
+  // dernière étape de « fs-cli update » lancé par une version d'avant la 3.63 : c'est ici que le nouveau code peut prévenir
+  // que des modèles du compte manquent au sélecteur de l'app Claude (les y mettre demande fs-cli app-install)
+  if (process.env.FS_CLI_UPDATE_STEP !== '1' && !process.env.NODE_TEST_CONTEXT) {
+    try {
+      const { missingAppModels } = await import('./src/appinstall-run.js');
+      const { appModelsHint } = await import('./src/update.js');
+      for (const l of appModelsHint(await missingAppModels())) console.log(l);
+    } catch {}
+  }
+  process.exit(done ? 0 : 1);
+}
 if (opts.stdio) {                                                   // tout passe en événements JSON : rien d'autre ne doit polluer la sortie
   console.log = (...a) => stdioSend('print', { text: a.join(' ') + '\n' });
   console.error = (...a) => stdioSend('print', { text: a.join(' ') + '\n' });

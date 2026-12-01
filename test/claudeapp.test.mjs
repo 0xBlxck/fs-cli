@@ -88,6 +88,12 @@ test('ligne d\'état : budget et conversations du jour, gardée 60 s ; budget il
   assert.equal(await A.statusLine({ now: t0 + 9000, cacheFile: f3, budget: b3, created: () => 4 }), 'France Student · GPT-6.2 Sol · budget 80 % · conversations 3/50', 'sans modèle donné : celui déjà noté');
   assert.equal(await A.statusLine({ now: t0 + 62_000, cacheFile: f3, budget: b3, created: () => 4, model: 'GPT-6.2 Sol' }), 'France Student · GPT-6.2 Sol · budget 80 % · conversations 4/50');
   assert.equal(reads, 2);
+  // chose à faire (modèles du compte absents du sélecteur) : en fin de ligne, tout de suite, gardée tant qu'elle n'est pas levée
+  const note = '2 nouveaux modèles : lance fs-cli app-install';
+  assert.equal(await A.statusLine({ now: t0 + 63_000, cacheFile: f3, budget: b3, created: () => 4, model: 'GPT-6.2 Sol', note }), `France Student · GPT-6.2 Sol · budget 80 % · conversations 4/50 · ${note}`);
+  assert.equal(await A.statusLine({ now: t0 + 64_000, cacheFile: f3, budget: b3, created: () => 4 }), `France Student · GPT-6.2 Sol · budget 80 % · conversations 4/50 · ${note}`, 'non donnée : celle déjà notée');
+  assert.equal(await A.statusLine({ now: t0 + 65_000, cacheFile: f3, budget: b3, created: () => 4, note: null }), 'France Student · GPT-6.2 Sol · budget 80 % · conversations 4/50', 'levée');
+  assert.equal(reads, 2, 'la note ne fait pas relire le budget');
 });
 
 test('programme de ligne d\'état installé pour l\'app : autonome (n\'exécute aucun fichier du dossier de l\'utilisateur), il affiche la ligne préparée par la passerelle', () => {
@@ -104,7 +110,7 @@ test('programme de ligne d\'état installé pour l\'app : autonome (n\'exécute 
   write(cache, JSON.stringify({ at: Date.now(), line: 'France Student · budget 96 % · conversations 2/50' }));
   assert.equal(run(), 'France Student · budget 96 % · conversations 2/50\n');
   write(cache, JSON.stringify({ at: Date.now(), line: 'budget 5 %\u001b[31m\nrm -rf' + 'x'.repeat(300) }));
-  assert.equal(run().length, 121, 'une seule ligne, 120 caractères au plus');
+  assert.equal(run().length, 161, 'une seule ligne, 160 caractères au plus (la place d\'une note en fin de ligne)');
   assert.doesNotMatch(run().slice(0, -1), /[\u0000-\u001f]/, 'caractères de contrôle retirés');
   write(cache, JSON.stringify({ at: Date.now() - 31 * 60_000, line: 'France Student · budget 96 %' }));
   assert.equal(run(), 'France Student\n', 'ligne de plus de 30 min : plus affichée');

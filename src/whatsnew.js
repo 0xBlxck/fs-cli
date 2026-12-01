@@ -1,6 +1,14 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.63.0', items: [
+    'App Claude : la passerelle se relance toute seule si elle s’arrête (plantage, processus tué), en 1 à 2 secondes, et la cause est notée. Fini « Impossible de joindre 127.0.0.1:8787 » qui reste',
+    '`fs-cli app-diagnostic` : l’état du branchement de l’app en clair (réglages, modèles, passerelle, démarrage automatique, derniers arrêts) ; `fs-cli app-diagnostic --reparer` relance la passerelle et répare un démarrage qui pointe vers un Node déplacé',
+    'Modèles du compte absents du sélecteur de l’app (GPT après un simple `fs-cli update`) : c’est dit dans la ligne d’état de l’app et à la fin de `fs-cli update`, avec la commande (`fs-cli app-install`)',
+    'Pare-feu : un fichier refusé pour une ligne (commande système, balise script) arrive au modèle sans cette ligne, au lieu d’être remplacé en entier par « contenu non transmis »',
+    'Erreur « 429 … upstream rate limit » : nouvel essai automatique et message clair (c’est France Student qui est saturé, pas ton quota)',
+    '« délègue ça à 3 agents », « répartis le travail entre des agents » lancent l’équipe d’agents',
+  ] },
   { version: '3.62.2', items: [
     'App Claude : « Impossible de joindre 127.0.0.1:8787 » : `Ctrl+Alt+R` (ou `fs-cli app-refresh`) relance la passerelle si elle s’est arrêtée',
     'Pare-feu : un fichier remplacé par « contenu non transmis » n’est plus noté comme déjà lu (la relecture répondait « fichier inchangé » sans jamais l’avoir envoyé)',

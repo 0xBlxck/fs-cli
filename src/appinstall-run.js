@@ -21,6 +21,9 @@ const PLAT = process.platform;
 const isWin = PLAT === 'win32';
 const SUPPORTED = ['win32', 'darwin', 'linux'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+/** vrai chemin de Node : pas le lien temporaire d'un gestionnaire de versions (fnm…), qui disparaît et casse le démarrage automatique */
+export const realNode = (p = process.execPath) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+const thisCli = () => fileURLToPath(new URL('../cli.js', import.meta.url));
 
 function powershell(script, { file = null, timeout = 10 * 60_000 } = {}) {
   return new Promise(resolve => {
@@ -216,7 +219,7 @@ export async function runAppInstall({ webSearch = null } = {}) {
     fs.mkdirSync(path.dirname(aliasesFile()), { recursive: true });
     fs.writeFileSync(aliasesFile(), JSON.stringify(other.aliases, null, 2) + '\n');
   }
-  const plan = A.planInstall({ fsHome: HOME_DIR, node: process.execPath, cliJs, token, version, platform: PLAT, webSearch: web,
+  const plan = A.planInstall({ fsHome: HOME_DIR, node: realNode(), cliJs, token, version, platform: PLAT, webSearch: web,
     claudeModels: A.keepUserModels([...A.claudeModelsFrom(list), ...other.entries], current.models, Object.keys(other.aliases)),
     marketplaces: current.markets });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
@@ -250,7 +253,7 @@ export async function runAppInstall({ webSearch = null } = {}) {
     }
   } else {
     out('2/5 Passerelle au démarrage de la session et raccourci de retour…');
-    startupHow = (await installStartupPosix(plan, { node: process.execPath, cliJs })).how;
+    startupHow = (await installStartupPosix(plan, { node: realNode(), cliJs })).how;
     restorePath = writeRestorePosix(plan.restore);
     gatewayUp = await waitPort(A.APP_PORT);
   }
@@ -291,13 +294,74 @@ export async function runAppInstall({ webSearch = null } = {}) {
   return 0;
 }
 
-/** passerelle de l'app arrêtée (« Impossible de joindre 127.0.0.1:8787 » dans l'app) : relancée comme au démarrage de la session → true si elle répond */
-export async function startGatewayIfDown() {
-  if (await portOpen(A.APP_PORT)) return true;
+/**
+ * Démarrage automatique de la passerelle réécrit avec le Node et le FS-CLI de cette commande (sans droits administrateur) :
+ * pour un raccourci ou un service qui pointe vers un Node déplacé ou supprimé. → true si c'est fait
+ */
+export async function repairStartup() {
+  const node = realNode(), cliJs = thisCli();
+  try {
+    if (isWin) {
+      const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: A.gatewayCommand({ node, cliJs, platform: PLAT }),
+        refresh: { target: 'conhost.exe', args: ['--headless', node, cliJs, 'app-refresh'] },
+        restore: { target: node, args: [cliJs, 'app-uninstall', '--pause'] }, workDir: os.homedir() }), { timeout: 60_000 });
+      return /ok/.test(sc.stdout);
+    }
+    await installStartupPosix(null, { node, cliJs });
+    return true;
+  } catch { return false; }
+}
+
+/** démarrage automatique dont un fichier (Node, cli.js) n'existe plus ? (Windows : lu dans le raccourci) */
+export async function startupBroken() {
+  const D = await import('./appdiag.js');
+  try {
+    if (isWin) {
+      const lnk = path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME);
+      if (!fs.existsSync(lnk)) return false;
+      const q = s => `'${String(s).replace(/'/g, "''")}'`;
+      const p = await powershell(`$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $s.TargetPath; $s.Arguments`, { timeout: 30_000 });
+      const [target, ...rest] = p.stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const t = D.startupTargets(target, rest.join(' '));
+      return !!t && (!fs.existsSync(t.node) || !fs.existsSync(t.cliJs));
+    }
+    const up = X.userPaths(PLAT);
+    const file = fs.existsSync(up.startup) ? up.startup : up.autostart && fs.existsSync(up.autostart) ? up.autostart : null;
+    if (!file) return false;
+    const paths = [...fs.readFileSync(file, 'utf8').matchAll(/(\/[^\s<'"]+)/g)].map(m => m[1]).filter(x => /(\/node|cli\.js)$/.test(x));
+    return paths.some(x => !fs.existsSync(x));
+  } catch { return false; }
+}
+
+/** passerelle de l'app arrêtée puis relancée comme au démarrage de la session (démarrage réparé d'abord s'il est cassé) → true si elle répond */
+export async function restartGateway() {
+  if (await startupBroken()) await repairStartup();
   const app = await (await import('./update.js')).realApp(PLAT).catch(() => null);
   if (!app) return false;
   await app.restart().catch(() => false);
-  return waitPort(A.APP_PORT, 20);
+  return waitPort(A.APP_PORT, 30);
+}
+
+/** passerelle de l'app arrêtée (« Impossible de joindre 127.0.0.1:8787 » dans l'app) : relancée comme au démarrage de la session → true si elle répond */
+export async function startGatewayIfDown() {
+  if (await portOpen(A.APP_PORT)) return true;
+  return restartGateway();
+}
+
+/**
+ * Modèles du compte France Student absents du sélecteur de l'app (réglages posés avant leur arrivée : les réécrire demande
+ * l'accord administrateur, donc fs-cli app-install). → noms affichés ([] : rien à faire, app pas branchée, ou liste illisible)
+ */
+export async function missingAppModels({ agents = null } = {}) {
+  try {
+    const current = await currentLists();
+    if (!current.models.length) return [];                                 // app pas branchée par FS-CLI
+    let list = agents;
+    if (!list) { const a = await (await import('./api.js')).fetchAgentsFull().catch(() => null); list = Array.isArray(a) ? a : a?.data || []; }
+    if (!list.length) return [];
+    const { missingModels } = await import('./appdiag.js');
+    return missingModels([...A.claudeModelsFrom(list), ...A.otherModelsFrom(list, readAliases()).entries], current.models);
+  } catch { return []; }
 }
 
 /** Ctrl+Alt+R (Windows) ou fs-cli app-refresh : passerelle relancée si elle s'est arrêtée, synchro tout de suite, puis l'app relancée (fenêtre affichée) */

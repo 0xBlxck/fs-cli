@@ -211,3 +211,17 @@ test('refus de GPT dans une conversation reprise exprès (importée, /fs:reprend
   assert.equal(R.nextRefusalStep(repris, astra, q, { enabled: true }), 'give_up', 'Astra : pas de précision, mais toujours le même chat');
   assert.equal(R.nextRefusalStep({ ...repris, chatId: 'autre' }, gpt, q, { enabled: true }), 'bare', 'reprise d\'un autre chat : règle normale');
 });
+
+test('errorKind / httpErrorFor : fournisseur du modèle saturé chez France Student → « upstream », 529 avec nouvel essai dans 20 s et message clair', () => {
+  const e = Object.assign(new Error('Erreur du serveur: 429 TOO_MANY_REQUESTS "Claude request failed: {type=error, error={type=rate_limit_error, message=claude upstream rate limit reached}}"'),
+    { code: 'STREAM_FAILED', status: 429, rejected: true, serverError: true });
+  assert.equal(R.errorKind(e), 'upstream');
+  const h = R.httpErrorFor('upstream', null, e);
+  assert.equal(h.status, 529);
+  assert.equal(h.type, 'overloaded_error');
+  assert.equal(h.headers['retry-after'], '20');
+  assert.match(h.message, /ce n'est pas ton quota/);
+  assert.doesNotMatch(h.message, /TOO_MANY_REQUESTS|type=error/, 'plus le texte brut du serveur');
+  assert.equal(R.errorKind(Object.assign(new Error('429 Daily new chat limit reached'), { status: 429 })), 'daily', 'la limite du jour reste la limite du jour');
+  assert.equal(R.errorKind(Object.assign(new Error('Erreur du serveur: 400 BAD_REQUEST "autre chose"'), { code: 'STREAM_FAILED' })), 'stream_failed');
+});

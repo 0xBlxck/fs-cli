@@ -286,7 +286,9 @@ Ce que tu obtiens :
 - les plugins officiels d'Anthropic dans **Répertoire › Plugins** (bibliothèques Claude Code, Cowork, Finance, Juridique, Sciences de la vie) ;
 - les images générées par GPT, affichées dans la conversation ;
 - une conversation supprimée dans l'app n'y revient plus ; pour la supprimer aussi sur le site (définitif, copie gardée dans `~/.fs-cli/claude-app/corbeille`) : `fs-cli app-sync --supprimer-sur-le-site oui` ;
-- `Ctrl+Alt+R` (Windows) ou `fs-cli app-refresh` (macOS, Linux) : synchronise tout de suite et relance l'app.
+- `Ctrl+Alt+R` (Windows) ou `fs-cli app-refresh` (macOS, Linux) : synchronise tout de suite et relance l'app ;
+- la passerelle (le petit programme qui relie l'app à France Student) est gardée : si elle s'arrête, elle est relancée en 1 à 2 secondes et la cause est notée ;
+- `fs-cli app-diagnostic` : l'état du branchement en clair (réglages, modèles, passerelle, démarrage automatique, derniers arrêts). `fs-cli app-diagnostic --reparer` répare ce qui se répare sans droits administrateur.
 
 À savoir :
 
@@ -439,7 +441,8 @@ Une faille ? Signale-la en privé (onglet *Security* → *Report a vulnerability
 | « Ce modèle ne gère pas les outils client » | choisis un modèle Claude ou GPT avec `/model` |
 | Il me demande Oui/Non en mode auto | il écrit hors du dossier de travail : réponds « faire confiance à ce dossier », ou lance `fs-cli` dans ce dossier |
 | Accents illisibles | utilise Windows Terminal ou PowerShell 7 |
-| App Claude : « Impossible de joindre 127.0.0.1:8787 » ou « Démarrage de la session » sans fin | la passerelle ne tourne pas : `Ctrl+Alt+R` (ou `fs-cli app-refresh`) la relance avec l'app. Si ça revient, lance `fs-cli gateway --fs-port 8787` dans un terminal pour voir le message d'erreur |
+| App Claude : « Impossible de joindre 127.0.0.1:8787 » ou « Démarrage de la session » sans fin | la passerelle ne tourne pas. Depuis la 3.63 elle se relance seule si elle s'arrête ; sinon `fs-cli app-diagnostic --reparer` la relance et répare son démarrage automatique (ou `Ctrl+Alt+R`). `fs-cli app-diagnostic` dit ce qui ne va pas et pourquoi elle s'est arrêtée |
+| App Claude : un modèle de ton compte (GPT…) n'est pas dans le sélecteur | les réglages de l'app datent d'avant ce modèle (`fs-cli update` seul ne peut pas les réécrire, il faut l'accord administrateur) : `fs-cli app-install`, accepte la fenêtre, l'app est relancée |
 | App Claude : pas de GPT dans le sélecteur | `fs-cli update` puis `fs-cli app-install` (la ligne « Modèles du sélecteur » de la fin doit citer les GPT) |
 | « contenu non transmis » / le pare-feu bloque un fichier | le pare-feu de France Student refuse certains contenus (commandes shell, chemins système dans un texte). Le modèle continue sans ; montre-lui une autre partie du fichier, ou résume-la |
 

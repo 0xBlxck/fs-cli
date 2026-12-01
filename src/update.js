@@ -145,6 +145,15 @@ Start-Process -FilePath $s.TargetPath -ArgumentList $s.Arguments -WorkingDirecto
   };
 }
 
+/** lignes à afficher quand des modèles du compte manquent au sélecteur de l'app ([] si aucun) */
+export function appModelsHint(missing) {
+  if (!missing?.length) return [];
+  return [
+    `     app Claude : ${missing.length} modèle(s) de ton compte ne sont pas encore dans le sélecteur (${missing.slice(0, 6).join(', ')}).`,
+    '     Pour les ajouter : fs-cli app-install   (une fenêtre demande l\'accord administrateur, puis l\'app est relancée)',
+  ];
+}
+
 export async function updateAll(deps = {}) {
   const { ROOT } = await import('./config.js');
   const root = deps.root ?? ROOT;
@@ -152,7 +161,7 @@ export async function updateAll(deps = {}) {
   const platform = deps.platform ?? process.platform;
   // shell seulement pour npm.cmd (Windows l'exige pour un .cmd) ; Node est lancé DIRECTEMENT : par le shell, son chemin
   // « C:\Program Files\nodejs\node.exe » était coupé à l'espace (« 'C:\Program' n'est pas reconnu », vu en vrai le 19/11)
-  const run = deps.run ?? ((cmd, args, { shell = false, cwd } = {}) => spawnSync(cmd, args, { stdio: 'inherit', shell, cwd, env: process.env }));
+  const run = deps.run ?? ((cmd, args, { shell = false, cwd } = {}) => spawnSync(cmd, args, { stdio: 'inherit', shell, cwd, env: { ...process.env, FS_CLI_UPDATE_STEP: '1' } }));
   const exists = deps.exists ?? (p => fs.existsSync(p));
   const git = exists(path.join(root, '.git'));                     // installé depuis un clone git : git pull au lieu de npm
   const u = await (deps.check ?? (() => checkUpdate({ force: true })))().catch(() => ({}));
@@ -183,9 +192,13 @@ export async function updateAll(deps = {}) {
   // /fs-… rangés de nouveau. Rien à refaire à la main (avant : la passerelle gardait l'ancien code jusqu'au redémarrage du PC).
   const app = deps.app !== undefined ? deps.app : (deps.run ? null : await realApp(platform));
   if (app) {
-    const ok = await app.restart().catch(() => false);
+    let ok = await app.restart().catch(() => false);
+    // vraie mise à jour : la passerelle est vérifiée sur son port (démarrage automatique réparé s'il pointait vers un Node déplacé)
+    if (deps.app === undefined) ok = await (await import('./appinstall-run.js')).startGatewayIfDown().catch(() => false);
     log(ok ? '     app Claude : passerelle relancée sur la nouvelle version, commandes /fs-… rafraîchies'
-      : '     app Claude : passerelle pas relancée, elle le sera au prochain démarrage de ta session');
+      : '     app Claude : la passerelle ne répond pas. Lance « fs-cli app-diagnostic --reparer »');
+    const missing = deps.missingModels ? await deps.missingModels() : deps.app === undefined ? await (await import('./appinstall-run.js')).missingAppModels() : [];
+    for (const l of appModelsHint(missing)) log(l);
   }
   // pas de ✓ / ✗ : l'invite de commandes de Windows les affiche en « ? »
   log(r2?.status === 0 ? 'Terminé : tout est à jour. Recharge la fenêtre de ton éditeur (Ctrl+Maj+P › « Reload Window ») et relance fs-cli / fs-cli claude.'

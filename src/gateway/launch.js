@@ -604,6 +604,8 @@ function makeHost(io) {
     openLog,
     silence,
     onSignal: (sig, fn) => { try { process.on(sig, fn); } catch {} },
+    // passerelle lancée par son gardien (src/gateway/keeper.js) : elle lui dit qu'elle écoute
+    ready: port => { if (process.env.FS_CLI_GARDE === '1') { try { process.send?.({ event: 'prête', port }); } catch {} } },
     ...io,
   };
   h.fail = (code, msg) => { h.err(msg + '\n'); return h.exit(code); };
@@ -734,6 +736,8 @@ export async function runGatewayCmd(argv, io = {}) {
   if (o.project && !(await h.project(o.project))) h.err(`Projet France Student « ${o.project} » inaccessible : les conversations sont rangées comme d'habitude.\n`);
 
   const file = await h.openLog(logFile(), { debugDir: o.debug ? path.join(GW_DIR(), 'debug') : null });
+  // vraie passerelle (pas les tests) : une erreur que rien ne rattrape est notée dans le journal au lieu de l'arrêter en silence
+  if (!Object.keys(io).length) (await import('./guard.js')).installCrashGuard({ log: obj => file.line(obj) });
   // activité de la passerelle (requêtes du modèle en cours ou récentes) : le rafraîchissement de l'app Claude attend qu'elle soit au repos
   const activity = (await import('../apprefresh.js')).activityTracker();
   const log = {                                                        // journal + une ligne sur stdout par requête principale
@@ -747,7 +751,8 @@ export async function runGatewayCmd(argv, io = {}) {
   const deps = await h.deps();
   // app Claude : la ligne d'état (budget) est tenue à jour dans un fichier que lit le programme installé pour l'app
   const statusFile = await (await import('../claudeapp.js')).statusFile().catch(() => null);
-  const s = await startOrFail(h, { host: '127.0.0.1', port, token, deps, opts: { ...o, statusFile }, log },
+  let appNote = null;                                                  // chose à faire, affichée en fin de ligne d'état de l'app
+  const s = await startOrFail(h, { host: '127.0.0.1', port, token, deps, opts: { ...o, statusFile, statusNote: () => appNote }, log },
     e => (e?.code === 'EADDRINUSE' ? `Le port ${port} est déjà utilisé (une autre passerelle ?). Choisis-en un autre avec --fs-port.` : `Impossible de démarrer la passerelle : ${e?.message || e}`));
   if ('done' in s) return s.done;
   const { gw } = s;
@@ -762,6 +767,7 @@ export async function runGatewayCmd(argv, io = {}) {
     '',
   ].join('\n'));
   for (const w of inspectClaudeSettings(h.cwd, h.home, { subagents: o.subagents }).warnings) h.err(w + '\n');
+  h.ready(gw.port ?? port);                                            // le gardien apprend qu'elle écoute (après les avertissements du démarrage)
   // app Claude branchée sur la passerelle : tes conversations France Student rangées dans sa barre de gauche (au démarrage de la
   // passerelle puis chaque minute ; l'app les affiche à son prochain lancement). Désactivable : FS_CLI_APP_SYNC=0.
   let stopSync = null;
@@ -784,6 +790,16 @@ export async function runGatewayCmd(argv, io = {}) {
         file.line({ event: 'app-sync', démarrée: true });
         // retour à l'app officielle en un clic (menu Démarrer), pour ceux qui ont installé avant ce raccourci
         pend.ensureRestoreShortcut().then(made => { if (made) file.line({ event: 'raccourci', retour: 'créé' }); }).catch(() => {});
+        // modèles du compte absents du sélecteur de l'app (réglages posés avant leur arrivée, ou « fs-cli update » seul) :
+        // signalé dans la ligne d'état, car les y mettre demande l'accord administrateur (fs-cli app-install)
+        const checkModels = () => pend.missingAppModels().then(miss => {
+          const next = miss.length ? `${miss.length} nouveau${miss.length > 1 ? 'x' : ''} modèle${miss.length > 1 ? 's' : ''} : lance fs-cli app-install` : null;
+          if (next !== appNote) file.line({ event: 'modèles-app', absents: miss.slice(0, 12) });
+          appNote = next;
+        }).catch(() => {});
+        setTimeout(checkModels, 8000).unref?.();
+        const modelsTimer = setInterval(checkModels, 6 * 3600_000);
+        modelsTimer.unref?.();
       }
     } catch (e) { try { file.line({ event: 'app-sync', erreur: `démarrage : ${String(e?.message || e).slice(0, 200)}` }); } catch {} }
   }
@@ -800,4 +816,20 @@ export async function runGatewayCmd(argv, io = {}) {
     };
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) h.onSignal(sig, stop);
   });
+}
+
+/**
+ * Entrée de « fs-cli gateway » : la passerelle seule sous son gardien (relancée si elle s'arrête sans qu'on le demande,
+ * arrêts notés dans gateway/garde.log), ou directement (--fs-sans-garde, sous launchd / systemd, lancée par le gardien).
+ */
+export async function runGateway(argv) {
+  const K = await import('./keeper.js');
+  const choice = K.keeperChoice(argv);
+  if (!choice.keep) return runGatewayCmd(choice.argv);
+  const { createLog } = await import('./log.js');
+  const { fileURLToPath } = await import('node:url');
+  const glog = createLog(path.join(GW_DIR(), 'garde.log'), { maxBytes: 512 * 1024 });
+  const code = await K.runKeeper(choice.argv, { cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), log: obj => glog.line(obj) });
+  glog.close();
+  return process.exit(code);
 }

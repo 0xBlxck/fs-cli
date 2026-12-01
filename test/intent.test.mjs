@@ -15,6 +15,20 @@ test('équipe d\'agents comprise en langage naturel', () => {
   assert.equal(cmd('fais ce site en multi-agents'), '/team');
 });
 
+test('« délègue … à des agents », « répartis … entre N agents » lancent l\'équipe, la tâche est propre', async () => {
+  const { detectTeam } = await import('../src/intent.js');
+  let t = detectTeam('délègue ça à 3 agents : refais le README et les tests');
+  assert.equal(t.agents, 3); assert.equal(t.task, 'refais le README et les tests');
+  t = detectTeam('délègue la relecture du site à des agents');
+  assert.equal(t.agents, null); assert.equal(t.task, 'la relecture du site');
+  t = detectTeam('Délègue cette tâche à plusieurs agents en parallèle, corrige les fautes du dossier docs');
+  assert.equal(t.mode, 'pool'); assert.equal(t.task, 'corrige les fautes du dossier docs');
+  t = detectTeam('répartis le travail entre 4 agents pour traduire les pages');
+  assert.equal(t.agents, 4); assert.equal(t.task, 'traduire les pages');
+  for (const no of ['explique comment déléguer une tâche à un agent', 'je délègue souvent mon travail à des agents immobiliers', 'délègue ça à des agents ?', 'ajoute une fonction qui délègue les appels au serveur'])
+    assert.equal(detectTeam(no), null, no);
+});
+
 test('pas de faux positifs pour les équipes', () => {
   assert.equal(cmd('fais un site de café'), null);
   assert.equal(cmd('c\'est quoi des sous-agents ?'), null);
