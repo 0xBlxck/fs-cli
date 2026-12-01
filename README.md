@@ -439,6 +439,9 @@ Une faille ? Signale-la en privé (onglet *Security* → *Report a vulnerability
 | « Ce modèle ne gère pas les outils client » | choisis un modèle Claude ou GPT avec `/model` |
 | Il me demande Oui/Non en mode auto | il écrit hors du dossier de travail : réponds « faire confiance à ce dossier », ou lance `fs-cli` dans ce dossier |
 | Accents illisibles | utilise Windows Terminal ou PowerShell 7 |
+| App Claude : « Impossible de joindre 127.0.0.1:8787 » ou « Démarrage de la session » sans fin | la passerelle ne tourne pas : `Ctrl+Alt+R` (ou `fs-cli app-refresh`) la relance avec l'app. Si ça revient, lance `fs-cli gateway --fs-port 8787` dans un terminal pour voir le message d'erreur |
+| App Claude : pas de GPT dans le sélecteur | `fs-cli update` puis `fs-cli app-install` (la ligne « Modèles du sélecteur » de la fin doit citer les GPT) |
+| « contenu non transmis » / le pare-feu bloque un fichier | le pare-feu de France Student refuse certains contenus (commandes shell, chemins système dans un texte). Le modèle continue sans ; montre-lui une autre partie du fichier, ou résume-la |
 
 ---
 

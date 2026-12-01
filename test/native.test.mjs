@@ -362,6 +362,28 @@ test('pare-feu de France Student (403 FIREWALL) : un nouvel essai ; encore bloqu
   assert.deepEqual(reqs[4].results, [{ callId: 'r1', output: FIREWALL_NOTE, isError: true }]);
 });
 
+test('(vu en vrai, Discord) pare-feu : une lecture remplacée par « contenu non transmis » n\'est jamais notée « déjà reçue » : la relecture renvoie le contenu, pas « fichier inchangé »', async () => {
+  const { FIREWALL_NOTE } = await import('../src/native.js');
+  const fw = () => Object.assign(new Error('403 — le pare-feu de France Student (Cloudflare) a bloqué la requête.'), { status: 403, code: 'FIREWALL' });
+  const { dir, S } = mk();
+  fs.writeFileSync(path.join(dir, 'audit.md'), 'Ligne 1 de l\'audit\nLigne 2 : rm -rf /tmp/build\n');
+  const reqs = []; let n = 0;
+  const read = id => ({ text: '', usage: null, toolCalls: [{ callId: id, name: 'read_file', arguments: JSON.stringify({ path: 'audit.md' }) }], documents: [] });
+  const stream = async o => {
+    reqs.push({ results: o.toolResults && o.toolResults.map(r => ({ ...r })) });
+    if (!o.chatId) o.onChat?.('chat-fw2');
+    n++;
+    if (n === 1) return read('r1');
+    if (n === 2 || n === 3) throw fw();                               // les résultats de r1 sont refusés deux fois → note
+    if (n === 4) return read('r2');                                    // le modèle relit le même fichier
+    return { text: 'fini', usage: null, toolCalls: [], documents: [] };
+  };
+  await runNative(S, 'lis audit.md', { ...io(), stream, firewallDelayMs: 0 });
+  assert.deepEqual(reqs[3].results, [{ callId: 'r1', output: FIREWALL_NOTE, isError: true }]);
+  assert.match(reqs[4].results[0].output, /rm -rf \/tmp\/build/, 'relecture : le vrai contenu');
+  assert.doesNotMatch(reqs[4].results[0].output, /inchangé depuis ta lecture précédente/);
+});
+
 test('pare-feu : bloqué deux fois sans résultats d\'outils → erreur affichée (pas de note inventée)', async () => {
   const { S } = mk();
   let n = 0;

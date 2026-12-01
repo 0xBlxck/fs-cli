@@ -209,6 +209,7 @@ export async function runAppInstall({ webSearch = null } = {}) {
   const cliJs = fileURLToPath(new URL('../cli.js', import.meta.url));
   const current = await currentLists();
   const list = Array.isArray(agents) ? agents : agents?.data || [];
+  if (!list.length) err('  Liste des modèles de ton compte illisible pour le moment : le sélecteur n\'aura que Claude Opus, Sonnet et Haiku. Relance « fs-cli app-install » dans un instant pour avoir GPT et Ministral.');
   // GPT et Ministral du compte dans le sélecteur, sous un alias que la passerelle traduit (fichier d'alias écrit avant les réglages)
   const other = A.otherModelsFrom(list, readAliases());
   if (other.entries.length) {
@@ -290,9 +291,19 @@ export async function runAppInstall({ webSearch = null } = {}) {
   return 0;
 }
 
-/** Ctrl+Alt+R (Windows) ou fs-cli app-refresh : synchro tout de suite, puis l'app relancée (fenêtre affichée) */
+/** passerelle de l'app arrêtée (« Impossible de joindre 127.0.0.1:8787 » dans l'app) : relancée comme au démarrage de la session → true si elle répond */
+export async function startGatewayIfDown() {
+  if (await portOpen(A.APP_PORT)) return true;
+  const app = await (await import('./update.js')).realApp(PLAT).catch(() => null);
+  if (!app) return false;
+  await app.restart().catch(() => false);
+  return waitPort(A.APP_PORT, 20);
+}
+
+/** Ctrl+Alt+R (Windows) ou fs-cli app-refresh : passerelle relancée si elle s'est arrêtée, synchro tout de suite, puis l'app relancée (fenêtre affichée) */
 export async function runAppRefresh() {
   if (!SUPPORTED.includes(PLAT)) return 1;
+  await startGatewayIfDown();
   const api = await import('./api.js');
   const { syncOnce } = await import('./appsync.js');
   const thirdParty = appDirs().thirdParty;

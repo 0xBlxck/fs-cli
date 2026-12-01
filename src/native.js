@@ -250,6 +250,7 @@ export async function runNative(S, userText, opts) {
   const root = baseDir(S);
   const t0 = Date.now();
   let results = null, resultFiles = [], msgFiles = null, nTools = 0, nReq = 0, tokensIn = 0, tokensOut = 0, steps = 0, hitLimit = false, visible = '';
+  let sentReadKeys = [];                                                 // lectures (read_file) du dernier lot de résultats envoyé
 
   const maxSteps = S.maxSteps || cfg.maxSteps || 40;                  // --max-turns : pour cette exécution seulement
   // résumé automatique pendant une longue demande : sur demande seulement (opts.midCompact), ou conversation principale d'une session
@@ -316,6 +317,10 @@ export async function runNative(S, userText, opts) {
           ui.spinner.stop();
           ui.println(c.yellow(`  ⚠ le pare-feu bloque le contenu renvoyé au modèle (${results.length} résultat${results.length > 1 ? 's' : ''}) : il reçoit une note « contenu non transmis » à la place`));
           results = results.map(r => ({ callId: r.callId, output: FIREWALL_NOTE, isError: true }));
+          // le modèle n'a rien reçu : ces lectures ne sont plus « déjà reçues » (vu en vrai : la relecture répondait « fichier
+          // inchangé, déjà transmis » alors que le contenu n'était jamais arrivé)
+          for (const k of sentReadKeys) forgetRead(S, k);
+          sentReadKeys = [];
           resultFiles = [];
           ui.spinner.start('réflexion…');
           return await send(web);
@@ -446,6 +451,7 @@ export async function runNative(S, userText, opts) {
       });
       total = results.reduce((s, r) => s + r.output.length, 0);
     }
+    sentReadKeys = results.map(r => r.cacheKey).filter(Boolean);        // à oublier si le pare-feu fait remplacer ces résultats
     results = results.map(({ cacheKey, ...r }) => r);                   // FS n'attend que callId, output, isError
     // conversation très chargée (≥ 1,5 × le seuil du résumé) : une seule fois, demande au modèle de finir l'étape en cours puis de s'arrêter
     if (midCompact && !heavyAt && reqIn && results.length && cfg.autoCompact && S.chatId && (cfg.dailyLimitHitAt || 0) < lastReset()) {

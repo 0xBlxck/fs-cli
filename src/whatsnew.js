@@ -1,6 +1,11 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.62.2', items: [
+    'App Claude : « Impossible de joindre 127.0.0.1:8787 » : `Ctrl+Alt+R` (ou `fs-cli app-refresh`) relance la passerelle si elle s’est arrêtée',
+    'Pare-feu : un fichier remplacé par « contenu non transmis » n’est plus noté comme déjà lu (la relecture répondait « fichier inchangé » sans jamais l’avoir envoyé)',
+    '`fs-cli app-install` dit clairement quand la liste des modèles du compte n’a pas pu être lue (sélecteur sans GPT)',
+  ] },
   { version: '3.62.1', items: [
     'App Claude : les modèles GPT et Ministral apparaissent vraiment dans le sélecteur (en 3.62.0, l’app les retirait d’elle-même à cause de leur nom). Refais `fs-cli update` puis `fs-cli app-install`',
   ] },
