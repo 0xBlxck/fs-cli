@@ -332,8 +332,21 @@ export function announcement(version) {
 
 /** valeurs à poser dans la configuration gérée de l'app (chaque valeur est écrite en texte : JSON pour les objets) ;
  *  webSearch : entrée « serveur de recherche intégré » (gateway/websearch.js), null = aucune */
-export function managedSettings({ version, statusLauncher, connectors = REMOTE_CONNECTORS, claudeModels = [], webSearch = null }) {
+/**
+ * Accès réseau du bac à sable de l'app (Cowork, Code, Chat) : réglage « coworkEgressAllowedHosts ». En mode passerelle, l'app
+ * coupe TOUT le réseau du bac à sable quand il n'est pas posé (« Unset: none »), et verrouille le bac à sable de Claude Code
+ * dès que la liste n'est pas « * » (vu sur Discord : recherche Google, pip, npm, plugins « bloqués par le bac à sable »).
+ * Défaut : « * », tous les hôtes, comme l'abonnement officiel. 'aucun' : rien. Sinon une liste d'hôtes.
+ */
+export function egressHosts(choice = 'tout') {
+  if (Array.isArray(choice)) return choice.map(String).filter(Boolean);
+  if (choice === 'aucun' || choice === 'off') return [];
+  return ['*'];
+}
+
+export function managedSettings({ version, statusLauncher, connectors = REMOTE_CONNECTORS, claudeModels = [], webSearch = null, network = 'tout' }) {
   return {
+    coworkEgressAllowedHosts: JSON.stringify(egressHosts(network)),
     organizationAnnouncement: JSON.stringify(announcement(version)),
     sessionStatusLine: JSON.stringify({ command: statusLauncher }),
     managedMcpServers: JSON.stringify([...(webSearch ? [webSearch] : []), ...connectors]),

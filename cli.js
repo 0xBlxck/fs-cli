@@ -108,7 +108,14 @@ if (['app-install', 'app-refresh', 'app-uninstall'].includes(sub)) {
     webSearch = (await import('./src/gateway/websearch.js')).parseWebSearchChoice(process.argv[wi + 1]);
     if (!webSearch) { process.stderr.write('Usage : fs-cli app-install --recherche-web fs | off | tavily:<clé> | brave:<clé> | exa:<clé>\n'); process.exit(1); }
   }
-  const code = await (sub === 'app-install' ? R.runAppInstall({ webSearch }) : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall());
+  // fs-cli app-install --reseau tout | aucun | hote1,hote2 : accès réseau du bac à sable de Cowork et Code (gardé ; défaut : tout)
+  let network = null;
+  const ni = process.argv.indexOf('--reseau');
+  if (ni >= 0) {
+    network = R.parseNetworkChoice(process.argv[ni + 1]);
+    if (!network) { process.stderr.write('Usage : fs-cli app-install --reseau tout | aucun | hote1,hote2\n'); process.exit(1); }
+  }
+  const code = await (sub === 'app-install' ? R.runAppInstall({ webSearch, network }) : sub === 'app-refresh' ? R.runAppRefresh() : R.runAppUninstall());
   // lancé depuis un raccourci du menu Démarrer (« Revenir à Claude officiel ») : la fenêtre reste ouverte pour lire le résultat
   if (process.argv.includes('--pause') && process.stdin.isTTY) {
     process.stdout.write('\nAppuie sur Entrée pour fermer cette fenêtre.');
@@ -796,8 +803,8 @@ function transcriptOf(chat) {
     if (role === 'user') {
       s = s.replace(/^\[[0-9a-f]{4}(?:·[^\]]*)?\]\s*/i, '');                        // étiquette de session « [7f3a] »
       // notes de FS-CLI collées devant le message (les anciennes n'avaient pas l'étiquette « Info de FS-CLI ») : jamais affichées comme si l'utilisateur les avait écrites
-      for (let k = 0; k < 4 && /^\[(?:L'utilisateur|Dossier courant|Info de FS-CLI|Résultats|Contenu de la page|Contexte VS Code|Ton document|Le document|Une image générée|Image générée|Avant l'interruption)[\s\S]*?\]\s*\n/.test(s); k++) s = s.replace(/^\[[\s\S]*?\]\s*\n/, '');
-      const cut = s.search(/\n\n\[(?:Info de FS-CLI|Guide «|Format de réponse|Instructions du projet|Sois concis|Outils MCP|Préprompt|Mémoire|Faits|Contexte)/);
+      for (let k = 0; k < 4 && /^\[(?:L'utilisateur|Dossier courant|Info de FS-CLI|Info :|Résultats|Contenu de la page|Contexte VS Code|Ton document|Le document|Une image générée|Image générée|Avant l'interruption)[\s\S]*?\]\s*\n/.test(s); k++) s = s.replace(/^\[[\s\S]*?\]\s*\n/, '');
+      const cut = s.search(/\n\n\[(?:Info de FS-CLI|Info :|Guide «|Format de réponse|Instructions du projet|Sois concis|Outils MCP|Préprompt|Mémoire|Faits|Contexte)/);
       if (cut > 0) s = s.slice(0, cut);
     }
     return s.trim();

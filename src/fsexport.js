@@ -56,9 +56,9 @@ export const cleanTitle = t => String(t || '').replace(/^\s*\[[0-9a-z]{2,8}(?:·
 
 // Ajouts techniques de FS-CLI (moteur, passerelle) dans les messages enregistrés chez France Student : jamais montrés comme
 // si l'utilisateur les avait écrits.
-const NOTE_START = /^\[(?:Ces fichiers|Dossier cible|L'utilisateur|Dossier courant|Info de FS-CLI|Résultats|Contenu de la page|Contexte VS Code|Ton document|Le document|Une image générée|Image générée|Avant l'interruption|Suite de cette conversation|Nouvelle tâche|Retour en arrière|Consignes du projet mises à jour)[\s\S]*?\]\s*(?:\n|$)/;
+const NOTE_START = /^\[(?:Ces fichiers|Dossier cible|L'utilisateur|Dossier courant|Info de FS-CLI|Info :|Résultats|Contenu de la page|Contexte VS Code|Ton document|Le document|Une image générée|Image générée|Avant l'interruption|Suite de cette conversation|Nouvelle tâche|Retour en arrière|Consignes du projet mises à jour)[\s\S]*?\]\s*(?:\n|$)/;
 const PAREN_NOTE = /^\((?:L'utilisateur a interrompu|Réponse affichée entre-temps|Le dossier de travail est maintenant|Les commandes de run_command|Les consignes du projet|Dossiers ajoutés|Nouveaux dossiers)[^\n]*\)\s*(?:\n|$)/;
-const TRAILING = /\n\n\[(?:Info de FS-CLI|Guide «|Format de réponse|Instructions du projet|Sois concis|Outils MCP|Préprompt|Mémoire|Faits|Contexte)/;
+const TRAILING = /\n\n\[(?:Info de FS-CLI|Info :|Guide «|Format de réponse|Instructions du projet|Sois concis|Outils MCP|Préprompt|Mémoire|Faits|Contexte)/;
 const TECHNICAL = [
   /^Continue\s*:/i,                                                // reprises techniques (coupure, erreur)
   /^Précision\s*:\s*tu as le droit/i,

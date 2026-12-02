@@ -146,6 +146,10 @@ test('connecteurs locaux ajoutés à la configuration de l\'app (sauvegardée) ;
   assert.deepEqual(JSON.parse(set.sessionStatusLine), { command: 'C:\\x\\statusline.cmd' });
   assert.deepEqual(JSON.parse(set.managedMcpServers).map(c => [c.name, c.transport, c.oauth.mode]), [['Notion', 'http', 'dcr'], ['Trendtrack', 'http', 'dcr'], ['Meta Ads', 'http', 'dcr']]);
   assert.ok(JSON.parse(set.inferenceModels).every(m => /^claude-/.test(m.name)), 'seulement des modèles Claude : l\'app retire les autres');
+  // (vu sur Discord) sans ce réglage, l'app coupe tout le réseau du bac à sable et verrouille celui de Claude Code
+  assert.deepEqual(JSON.parse(set.coworkEgressAllowedHosts), ['*'], 'réseau complet par défaut, comme l\'abonnement officiel');
+  assert.deepEqual(JSON.parse(A.managedSettings({ version: '1', statusLauncher: 'x', network: 'aucun' }).coworkEgressAllowedHosts), []);
+  assert.deepEqual(JSON.parse(A.managedSettings({ version: '1', statusLauncher: 'x', network: ['github.com', '*.npmjs.org'] }).coworkEgressAllowedHosts), ['github.com', '*.npmjs.org']);
 });
 
 test('app du Microsoft Store : données rangées dans le dossier du paquet (LocalCache) trouvées quand le vrai dossier n\'existe pas', () => {

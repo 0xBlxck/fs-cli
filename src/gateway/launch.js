@@ -792,8 +792,9 @@ export async function runGatewayCmd(argv, io = {}) {
         pend.ensureRestoreShortcut().then(made => { if (made) file.line({ event: 'raccourci', retour: 'créé' }); }).catch(() => {});
         // modèles du compte absents du sélecteur de l'app (réglages posés avant leur arrivée, ou « fs-cli update » seul) :
         // signalé dans la ligne d'état, car les y mettre demande l'accord administrateur (fs-cli app-install)
-        const checkModels = () => pend.missingAppModels().then(miss => {
-          const next = miss.length ? `${miss.length} nouveau${miss.length > 1 ? 'x' : ''} modèle${miss.length > 1 ? 's' : ''} : lance fs-cli app-install` : null;
+        const checkModels = () => Promise.all([pend.missingAppModels(), pend.egressMissing()]).then(([miss, noNet]) => {
+          const next = noNet ? 'bac à sable sans réseau : lance fs-cli app-install'
+            : miss.length ? `${miss.length} nouveau${miss.length > 1 ? 'x' : ''} modèle${miss.length > 1 ? 's' : ''} : lance fs-cli app-install` : null;
           if (next !== appNote) file.line({ event: 'modèles-app', absents: miss.slice(0, 12) });
           appNote = next;
         }).catch(() => {});

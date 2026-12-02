@@ -115,6 +115,18 @@ async function readPolicyPosix() {
     return JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch { return {}; }
 }
+/** réglages de l'app posés par FS-CLI sans l'accès réseau du bac à sable (installation d'avant la 3.63.1) ? false si l'app n'est pas branchée */
+export async function egressMissing() {
+  try {
+    if (isWin) {
+      const r = await powershell(`try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop; if ($p.inferenceGatewayBaseUrl) { if ($p.PSObject.Properties.Name -contains 'coworkEgressAllowedHosts') { 'present' } else { 'absent' } } else { 'aucun' } } catch { 'aucun' }`, { timeout: 30_000 });
+      return r.stdout.trim() === 'absent';
+    }
+    const p = await readPolicyPosix();
+    return !!p.inferenceGatewayBaseUrl && p.coworkEgressAllowedHosts === undefined;
+  } catch { return false; }
+}
+
 /** listes actuelles à garder (modèles ajoutés par l'utilisateur, bibliothèques de plugins déclarées) */
 async function currentLists() {
   if (isWin) return { models: await currentPolicyList('inferenceModels'), markets: await currentPolicyList('allowedPluginMarketplaces') };
@@ -126,6 +138,22 @@ const aliasesFile = () => path.join(HOME_DIR, 'claude-app', 'model-aliases.json'
 function readAliases() {
   try { const j = JSON.parse(fs.readFileSync(aliasesFile(), 'utf8').replace(/^﻿/, '')); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; } catch { return {}; }
 }
+
+const networkFile = () => path.join(HOME_DIR, 'claude-app', 'reseau-bac-a-sable.json');
+/** réseau du bac à sable de l'app, gardé d'une installation à l'autre : 'tout' (défaut), 'aucun' ou une liste d'hôtes */
+export function networkChoice({ set = null } = {}) {
+  if (set !== null) { fs.mkdirSync(path.dirname(networkFile()), { recursive: true }); fs.writeFileSync(networkFile(), JSON.stringify(set) + '\n'); return set; }
+  try { const j = JSON.parse(fs.readFileSync(networkFile(), 'utf8')); return j === 'tout' || j === 'aucun' || (Array.isArray(j) && j.length) ? j : 'tout'; } catch { return 'tout'; }
+}
+/** « --reseau tout | aucun | hote1,hote2 » → choix, ou null si illisible */
+export function parseNetworkChoice(v) {
+  const s = String(v ?? '').trim();
+  if (/^(tout|all|\*)$/i.test(s)) return 'tout';
+  if (/^(aucun|none|off)$/i.test(s)) return 'aucun';
+  const hosts = s.split(',').map(h => h.trim()).filter(Boolean);
+  return hosts.length && hosts.every(h => /^(\*\.)?[a-z0-9.-]+(:\d+)?$/i.test(h)) ? hosts : null;
+}
+export const networkSummary = n => (n === 'aucun' ? 'coupé (aucun hôte)' : Array.isArray(n) ? `limité à ${n.join(', ')}` : 'complet (tous les sites, comme l\'abonnement officiel)');
 
 const webSearchFile = () => path.join(HOME_DIR, 'claude-app', 'recherche-web.json');
 /** choix de recherche web de l'app, gardé d'une installation à l'autre : 'fs' (défaut), 'off' ou { provider, key } */
@@ -196,9 +224,10 @@ function writeRestorePosix(restore) {
 
 // ── Commandes ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export async function runAppInstall({ webSearch = null } = {}) {
+export async function runAppInstall({ webSearch = null, network = null } = {}) {
   if (!SUPPORTED.includes(PLAT)) { err('L\'installation dans l\'app Claude est pour Windows, macOS et Linux.'); return 1; }
   const web = webSearch !== null ? webSearchChoice({ set: webSearch }) : webSearchChoice();
+  const net = network !== null ? networkChoice({ set: network }) : networkChoice();
   const api = await import('./api.js');
   const { gatewayToken } = await import('./gateway/launch.js');
   const ctl = isWin ? null : X.appControl(PLAT);
@@ -219,7 +248,7 @@ export async function runAppInstall({ webSearch = null } = {}) {
     fs.mkdirSync(path.dirname(aliasesFile()), { recursive: true });
     fs.writeFileSync(aliasesFile(), JSON.stringify(other.aliases, null, 2) + '\n');
   }
-  const plan = A.planInstall({ fsHome: HOME_DIR, node: realNode(), cliJs, token, version, platform: PLAT, webSearch: web,
+  const plan = A.planInstall({ fsHome: HOME_DIR, node: realNode(), cliJs, token, version, platform: PLAT, webSearch: web, network: net,
     claudeModels: A.keepUserModels([...A.claudeModelsFrom(list), ...other.entries], current.models, Object.keys(other.aliases)),
     marketplaces: current.markets });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
@@ -285,6 +314,7 @@ export async function runAppInstall({ webSearch = null } = {}) {
   out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')}`);
   out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
   out(`  Recherche web : ${(await import('./gateway/websearch.js')).webSearchSummary(web)}`);
+  out(`  Réseau du bac à sable (Cowork, Code) : ${networkSummary(net)}`);
   out(`  Skills : ${sk.done ? `${sk.added} ajoutés, ${sk.updated} mis à jour` : `installés dès que possible (${sk.why})`}`);
   out('  Tes conversations France Student arrivent dans la barre de gauche (synchro chaque minute).');
   if (isWin) out(`  Raccourci ${A.REFRESH_HOTKEY.replace(/\+/g, '+')} : synchronise et relance l'app tout de suite.`);

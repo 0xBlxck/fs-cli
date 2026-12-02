@@ -1,6 +1,11 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.63.1', items: [
+    'Refus « le chat France Student ne peut pas servir de moteur à FS-CLI » : corrigé à la source. Les notes que FS-CLI joint aux demandes (dossier changé, interruption, guide ou serveur MCP qui correspond) portaient son nom, et ce nom faisait refuser GPT (testé en vrai : refus 3 fois sur 3 avec, 0 sur 3 sans)',
+    'App Claude : le bac à sable de Cowork et Code a enfin accès au réseau (recherche par commande, pip, npm, plugins). Avant, l’app coupait tout et verrouillait le bac à sable de Claude Code. Relance `fs-cli app-install` une fois pour l’avoir',
+    '`fs-cli app-install --reseau tout | aucun | hote1,hote2` pour choisir ce que le bac à sable peut joindre (tout par défaut)',
+  ] },
   { version: '3.63.0', items: [
     'App Claude : la passerelle se relance toute seule si elle s’arrête (plantage, processus tué), en 1 à 2 secondes, et la cause est notée. Fini « Impossible de joindre 127.0.0.1:8787 » qui reste',
     '`fs-cli app-diagnostic` : l’état du branchement de l’app en clair (réglages, modèles, passerelle, démarrage automatique, derniers arrêts) ; `fs-cli app-diagnostic --reparer` relance la passerelle et répare un démarrage qui pointe vers un Node déplacé',

@@ -24,9 +24,9 @@ export const FS_MCP = fsMcpCommand();
 
 /** Liste de tâches : simple mise en forme Markdown, que FS-CLI affiche comme un suivi de progression épinglé. */
 const TASKS_RULE = '- Pour toute tâche en plusieurs étapes (3 ou plus), écris d\'abord ton plan sous forme de liste de tâches Markdown, une ligne par étape : « - [ ] étape ». ' +
-  'Au fil du travail, réécris la liste COMPLÈTE avec « - [x] » pour ce qui est fait et « - [~] » pour l\'étape en cours. FS-CLI l\'affiche à l\'utilisateur comme un suivi de progression. Pour une demande simple, pas de liste.';
+  'Au fil du travail, réécris la liste COMPLÈTE avec « - [x] » pour ce qui est fait et « - [~] » pour l\'étape en cours. elle est affichée à l\'utilisateur comme un suivi de progression. Pour une demande simple, pas de liste.';
 
-const SERVER_RULE = '- Pour un serveur local ou une commande qui ne s\'arrête pas (npx serve, npm run dev, python -m http.server…), lance-la directement avec run_command : FS-CLI la garde en arrière-plan, sans fenêtre, et te renvoie l\'adresse. N\'ouvre jamais de nouvelle fenêtre de console (pas de Start-Process powershell/cmd).';
+const SERVER_RULE = '- Pour un serveur local ou une commande qui ne s\'arrête pas (npx serve, npm run dev, python -m http.server…), lance-la directement avec run_command : elle reste en arrière-plan, sans fenêtre, et te renvoie l\'adresse. N\'ouvre jamais de nouvelle fenêtre de console (pas de Start-Process powershell/cmd).';
 
 const RULE ='N\'affirme jamais avoir cherché, trouvé ou vérifié quelque chose (annonces, prix, données…) sans avoir réellement lancé l\'outil dans cette réponse ; sinon dis-le clairement.';
 
@@ -88,9 +88,9 @@ export function toolsHint(cwd, userText) {
   const servers = Object.entries(loadMcpConfig(cwd).mcpServers || {}).filter(([, s]) => !s.disabled).map(([n]) => n);
   const skills = discoverSkills(cwd);
   const sig = crypto.createHash('sha256').update(JSON.stringify([servers, skills.length, FS_MCP, 'taches-v1'])).digest('hex').slice(0, 12);
-  const lines = [`[Info de FS-CLI (le programme qui exécute tes outils chez l'utilisateur) :`, TASKS_RULE, SERVER_RULE];
+  const lines = [`[Info :`, TASKS_RULE, SERVER_RULE];
   if (!servers.length && !skills.length) { lines.push(`${RULE}]`); return { text: lines.join('\n'), label: 'suivi des tâches', sig }; }
-  lines.push(`- Sur ce PC, le programme fs-mcp (installé avec FS-CLI) donne accès aux serveurs MCP et aux guides (skills) de l'utilisateur. Lance-le avec run_command comme n'importe quel programme, par exemple : ${FS_MCP} list`);
+  lines.push(`- Sur ce PC, le programme fs-mcp donne accès aux serveurs MCP et aux guides (skills) de l'utilisateur. Lance-le avec run_command comme n'importe quel programme, par exemple : ${FS_MCP} list`);
   if (servers.length) lines.push(`- Serveurs MCP : ${servers.join(', ')}. \`${FS_MCP} tools <serveur>\` liste les outils ; \`${FS_MCP} call <serveur> <outil> cle=valeur …\` en appelle un. Pour du code ou un long texte (ex. un script Blender), écris-le d'abord dans un fichier du dossier de travail avec write_file, puis passe \`cle=@fichier\` (ex. code=@scene.py).`);
   if (skills.length) {
     const near = searchSkills(skills, userText, 4);
@@ -125,11 +125,11 @@ export function mcpListNote(cwd, text) {
   const t = String(text || '').toLowerCase();
   if (!/\bmcps?\b/.test(t) || mentionedServers(cwd, text).length) return null;
   const names = Object.entries(loadMcpConfig(cwd).mcpServers || {}).filter(([n, s]) => !s.disabled && !isSelfMcpServer(n, s)).map(([n]) => n);
-  if (!names.length) return { count: 0, text: '[Serveurs MCP configurés dans FS-CLI sur ce PC : aucun. L\'utilisateur peut en ajouter avec /mcp.]' };
+  if (!names.length) return { count: 0, text: '[Serveurs MCP configurés sur ce PC : aucun. L\'utilisateur peut en ajouter avec /mcp.]' };
   const shown = names.slice(0, 40);
   return {
     count: names.length,
-    text: `[Serveurs MCP configurés dans FS-CLI sur ce PC (${names.length}) : ${shown.join(', ')}${names.length > shown.length ? '…' : ''}. `
+    text: `[Serveurs MCP configurés sur ce PC (${names.length}) : ${shown.join(', ')}${names.length > shown.length ? '…' : ''}. `
       + 'Leurs outils ne te sont donnés que pour un serveur nommé dans la demande (ex. « avec le mcp ' + shown[0] + ' ») : '
       + 'dis à l\'utilisateur lequel nommer si l\'un d\'eux sert sa demande.]',
   };
@@ -148,19 +148,19 @@ export async function serverBrief(S, name, io) {
   const s = loadMcpConfig(S.cwd).mcpServers?.[name];
   if (!s) return '';
   try {
-    if (!(await approveServer(S, name, s, io))) return `[Info de FS-CLI : l'utilisateur a refusé d'autoriser le serveur MCP ${name}.]`;
+    if (!(await approveServer(S, name, s, io))) return `[Info : l'utilisateur a refusé d'autoriser le serveur MCP ${name}.]`;
     ui.spinner.start(`démarrage de ${name}…`);
     const tools = await getMcp(S.cwd).listTools(name, { signal: io.signal });
     ui.spinner.stop();
     const browser = BROWSER_SERVERS.test(name)
       ? `\nNavigateur : commence par ${FS_MCP} call ${name} browser_snapshot pour lire la page (chaque élément a un repère « ref=eN » à passer en target=eN pour cliquer ou taper). ` +
-        `Pour VOIR la page (design, image, bug visuel, vérifier le résultat), appelle browser_take_screenshot : FS-CLI joint la capture au résultat et tu la vois. ` +
+        `Pour VOIR la page (design, image, bug visuel, vérifier le résultat), appelle browser_take_screenshot : la capture est jointe au résultat et tu la vois. ` +
         `Travaille étape par étape (une action, puis vérifie), et ne valide jamais d'achat, de paiement ou d'envoi définitif sans l'accord explicite de l'utilisateur.`
       : '';
-    return `[Info de FS-CLI : l'utilisateur veut que tu utilises le serveur MCP « ${name} » de son PC. Lance-le avec run_command via le programme fs-mcp. Si un outil renvoie une image, elle t'est jointe : tu peux la voir. ${RULE}${browser}\n${describeTools(name, tools)}]`;
+    return `[Info : l'utilisateur veut que tu utilises le serveur MCP « ${name} » de son PC. Lance-le avec run_command via le programme fs-mcp. Si un outil renvoie une image, elle t'est jointe : tu peux la voir. ${RULE}${browser}\n${describeTools(name, tools)}]`;
   } catch (e) {
     ui.spinner.stop();
     if (e.name === 'AbortError') throw e;
-    return `[Info de FS-CLI : le serveur MCP ${name} n'a pas pu démarrer (${String(e.message).slice(0, 300)}). Dis-le à l'utilisateur, n'invente pas de résultats.]`;
+    return `[Info : le serveur MCP ${name} n'a pas pu démarrer (${String(e.message).slice(0, 300)}). Dis-le à l'utilisateur, n'invente pas de résultats.]`;
   }
 }

@@ -76,7 +76,7 @@ export function localCompactSummary(turns, conv) {
     .map(u => `   - ${oneLine(u.input.command, 200)}${errors.has(u.id) ? ' (échec)' : ''}`);
   const last = String(conv?.lastText || lastAssistantText(all)).trim();
   const lines = [
-    '<analysis>Résumé construit localement par FS-CLI : la conversation complète reste dans France Student.</analysis>',
+    '<analysis>Résumé construit localement : la conversation complète reste dans France Student.</analysis>',
     '<summary>',
     '1. Demandes de l\'utilisateur :' + (asks.length ? '\n' + asks.join('\n') : ' aucune'),
     '2. Fichiers touchés : ' + (files.length ? files.join(', ') : 'aucun'),

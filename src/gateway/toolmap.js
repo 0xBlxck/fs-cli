@@ -68,7 +68,7 @@ export function claudeToolsNote(tools) {
   const list = claudeToolsList(tools, 60);
   if (!list) return '';
   return `Autres outils disponibles (ceux de Claude Code, sur le PC de l'utilisateur) : appelle-les avec run_command, commande « ${CLAUDE_TOOL} <NomExact> {arguments JSON} » `
-    + `(ex. ${CLAUDE_TOOL} WebFetch {"url": "https://exemple.fr", "prompt": "résume la page"}). Ce n'est pas un programme du shell : FS-CLI exécute l'outil et te renvoie son résultat. `
+    + `(ex. ${CLAUDE_TOOL} WebFetch {"url": "https://exemple.fr", "prompt": "résume la page"}). Ce n'est pas un programme du shell : l'outil est exécuté et son résultat t'est renvoyé. `
     + `« ${CLAUDE_TOOL} schema <NomExact> » donne ses paramètres, « ${CLAUDE_TOOL} liste » la liste complète.\n${list}`;
 }
 
@@ -183,7 +183,7 @@ export function mcpNamed(text, tools) {
 export function mcpBrief(server, tools) {
   const list = mcpServers(tools).get(server) || [];
   if (!list.length) return '';
-  return `[Info de FS-CLI : l'utilisateur veut que tu utilises le serveur MCP « ${server} » de son PC. Lance-le avec run_command via le programme fs-mcp. `
+  return `[Info : l'utilisateur veut que tu utilises le serveur MCP « ${server} » de son PC. Lance-le avec run_command via le programme fs-mcp. `
     + 'Si un outil renvoie une image, elle t\'est jointe : tu peux la voir. N\'affirme jamais avoir fait ou vérifié quelque chose sans avoir réellement lancé l\'outil dans cette réponse.\n'
     + `${mcpToolsText(server, list)}]`;
 }

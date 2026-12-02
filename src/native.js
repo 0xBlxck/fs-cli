@@ -46,7 +46,7 @@ export function overflowText(calls, results) {
     const what = `${call.name || 'outil'}${a.path ? ' ' + a.path : a.command ? ' « ' + String(a.command).slice(0, 120) + ' »' : ''}`;
     return `### ${i + 1}. ${what}${r.isError ? ' (échec)' : ''}\n${r.output}`;
   });
-  return `[Message de FS-CLI, pas de l'utilisateur. Tes ${results.length} appels d'outils de ce tour ONT TOUS été exécutés sur le PC de l'utilisateur. `
+  return `[Info : ce message n'est pas écrit par l'utilisateur. Tes ${results.length} appels d'outils de ce tour ONT TOUS été exécutés sur le PC de l'utilisateur. `
     + `France Student n'accepte que ${MAX_RESULTS} résultats d'outils par envoi : leurs résultats réels sont donc transmis ci-dessous en texte, `
     + `et la plateforme te les signale « non exécutés » pour cette seule raison. Utilise ces résultats comme ceux de tes outils, sans les refaire, `
     + `et continue la tâche. Au prochain tour, fais au plus ${MAX_RESULTS} appels.]\n\n${parts.join('\n\n')}`;
@@ -244,7 +244,7 @@ export async function runNative(S, userText, opts) {
   const firstTurn = !S.chatId;                                         // 1er message d'une conversation (pour la récupération des refus)
   let content = userText;
   // « Info de FS-CLI » : reconnu et masqué quand la conversation est reprise (sinon la note s'affiche comme un message de l'utilisateur)
-  if (S.notes.length) { content = `[Info de FS-CLI : ${S.notes.join(' ')}]\n${content}`; S.notes = []; }
+  if (S.notes.length) { content = `[Info : ${S.notes.join(' ')}]\n${content}`; S.notes = []; }
   S.sid ||= newSid();
   if (!S.chatId && cfg.tagChats !== false) content = tag(S.sid, S.tagRole || '') + content;   // agents de /team : « [abcd·w0] »
   const root = baseDir(S);

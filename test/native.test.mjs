@@ -515,3 +515,29 @@ test('(vu sur Discord) « 429 … claude upstream rate limit reached » : pas le
   await assert.rejects(runNative(S, 'bonjour', { ...io(), stream, upstreamDelaysMs: [0, 0] }), daily);
   assert.equal(n, 1);
 });
+
+test('(testé en vrai le 02/12/2026, GPT-6.2 Sol : « [Info de FS-CLI : … ] » → refus 3/3, « [Info : … ] » → outils 3/3) les notes jointes à la demande ne nomment jamais FS-CLI', async () => {
+  const { S } = mk();
+  S.notes = ['Dossier courant changé : C:\\proj\\demo', 'L\'utilisateur a interrompu ta réponse juste avant ce message.'];
+  const sent = [];
+  const stream = async o => { sent.push(o.content); if (!o.chatId) o.onChat?.('chat-note'); return { text: 'ok', usage: null, toolCalls: [], documents: [] }; };
+  await runNative(S, 'continue', { ...io(), stream });
+  assert.match(sent[0], /^(?:\[[0-9a-f]{4}\] )?\[Info : Dossier courant changé : C:\\proj\\demo L'utilisateur a interrompu/);
+  assert.doesNotMatch(sent[0], /FS-CLI/);
+  assert.deepEqual(S.notes, [], 'notes envoyées une seule fois');
+});
+
+test('textes ajoutés par FS-CLI aux messages et aux résultats d\'outils : aucun ne contient son nom', async () => {
+  const P = await import('../src/pseudo.js');
+  const O = await import('../src/output.js');
+  const R = await import('../src/gateway/relevance.js');
+  const T = await import('../src/gateway/toolmap.js');
+  const texts = [P.workPreferences().text, P.toolsHint(process.cwd(), 'x').text];
+  for (const [mod, name] of [[O, 'output'], [R, 'relevance'], [T, 'toolmap']]) {
+    const src = fs.readFileSync(new URL('../src/' + (name === 'output' ? '' : 'gateway/') + name + '.js', import.meta.url), 'utf8');
+    // chaînes envoyées au modèle : celles entre crochets ou en gabarit ; les commentaires peuvent nommer le programme
+    for (const m of src.matchAll(/[\x60'](\[[^\x60'\n]{0,200})/g)) texts.push(m[1]);
+    assert.ok(mod, name);
+  }
+  for (const t of texts) assert.doesNotMatch(t, /FS-CLI/, t.slice(0, 80));
+});

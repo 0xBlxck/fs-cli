@@ -199,6 +199,8 @@ export async function updateAll(deps = {}) {
       : '     app Claude : la passerelle ne répond pas. Lance « fs-cli app-diagnostic --reparer »');
     const missing = deps.missingModels ? await deps.missingModels() : deps.app === undefined ? await (await import('./appinstall-run.js')).missingAppModels() : [];
     for (const l of appModelsHint(missing)) log(l);
+    const noNet = deps.egressMissing ? await deps.egressMissing() : deps.app === undefined ? await (await import('./appinstall-run.js')).egressMissing() : false;
+    if (noNet) log('     app Claude : le bac à sable de Cowork et Code n\'a pas d\'accès réseau (réglage d\'avant la 3.63.1). Pour le lui donner : fs-cli app-install');
   }
   // pas de ✓ / ✗ : l'invite de commandes de Windows les affiche en « ? »
   log(r2?.status === 0 ? 'Terminé : tout est à jour. Recharge la fenêtre de ton éditeur (Ctrl+Maj+P › « Reload Window ») et relance fs-cli / fs-cli claude.'

@@ -57,6 +57,15 @@ export function diagnose(f, { now = Date.now() } = {}) {
     }
   }
 
+  // 2 bis. réseau du bac à sable (Cowork, Code) : absent = aucun accès, et bac à sable de Claude Code verrouillé
+  if (f.settings && 'egress' in f.settings) {
+    const e = f.settings.egress;
+    if (e == null) add('bad', 'Réseau du bac à sable', 'aucun accès (réglage absent) : recherche web par commande, pip, npm, plugins « bloqués par le bac à sable »', 'fs-cli app-install');
+    else if (e.includes('*')) add('ok', 'Réseau du bac à sable', 'complet, comme l\'abonnement officiel');
+    else if (!e.length) add('warn', 'Réseau du bac à sable', 'coupé (choix « aucun »)', 'fs-cli app-install --reseau tout');
+    else add('ok', 'Réseau du bac à sable', `limité à ${e.slice(0, 5).join(', ')}`);
+  }
+
   // 3. session France Student
   if (f.session === 'ok') add('ok', 'Session France Student', 'valide');
   else if (f.session === 'inconnue') add('warn', 'Session France Student', 'France Student ne répond pas pour l\'instant (réseau ?)');
@@ -134,7 +143,7 @@ export async function collectFacts({ platform = process.platform } = {}) {
     const { APP_ID } = await import('./apprefresh.js');
     const script = `
 $o = @{}
-try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop; $o.settings = @{ url = [string]$p.inferenceGatewayBaseUrl; announcement = [string]$p.organizationAnnouncement; models = [string]$p.inferenceModels } } catch { $o.settings = $null }
+try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop; $o.settings = @{ url = [string]$p.inferenceGatewayBaseUrl; announcement = [string]$p.organizationAnnouncement; models = [string]$p.inferenceModels; egress = $(if ($p.PSObject.Properties.Name -contains 'coworkEgressAllowedHosts') { [string]$p.coworkEgressAllowedHosts } else { $null }) } } catch { $o.settings = $null }
 if (Test-Path -LiteralPath ${q(lnk)}) { $s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $o.startup = @{ target = [string]$s.TargetPath; args = [string]$s.Arguments } } else { $o.startup = $null }
 $o.procs = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*gateway*--fs-port ${A.APP_PORT}*' } | ForEach-Object { @{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId } })
 try { $o.app = @{ installed = ((Get-StartApps | Where-Object { $_.AppID -eq ${q(APP_ID)} } | Measure-Object).Count -gt 0); running = (@(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\\WindowsApps\\Claude_*' }).Count -gt 0) } } catch { $o.app = $null }
@@ -142,7 +151,7 @@ $o | ConvertTo-Json -Depth 5 -Compress`;
     const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { timeout: 60_000 });
     let j = {};
     try { j = JSON.parse(r.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}'); } catch {}
-    if (j.settings) f.settings = { url: j.settings.url, version: announcedVersion(j.settings.announcement), models: policyModels(j.settings.models) };
+    if (j.settings) f.settings = { url: j.settings.url, version: announcedVersion(j.settings.announcement), models: policyModels(j.settings.models), egress: j.settings.egress == null ? null : policyModels(j.settings.egress) };
     if (j.startup) {
       const t = startupTargets(j.startup.target, j.startup.args) || {};
       f.startup = { kind: 'raccourci du dossier Démarrage', node: t.node, cliJs: t.cliJs, nodeExists: exists(t.node), cliExists: exists(t.cliJs), supervised: false };
@@ -157,7 +166,7 @@ $o | ConvertTo-Json -Depth 5 -Compress`;
     try {
       if (file && fs.existsSync(file)) p = platform === 'darwin' ? JSON.parse((await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file])).stdout) : JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {}
-    if (p) f.settings = { url: p.inferenceGatewayBaseUrl, version: announcedVersion(p.organizationAnnouncement), models: policyModels(p.inferenceModels) };
+    if (p) f.settings = { url: p.inferenceGatewayBaseUrl, version: announcedVersion(p.organizationAnnouncement), models: policyModels(p.inferenceModels), egress: p.coworkEgressAllowedHosts === undefined ? null : policyModels(p.coworkEgressAllowedHosts) };
     const up = X.userPaths(platform);
     const unit = exists(up.startup), auto = !!up.autostart && exists(up.autostart);
     if (unit || auto) {

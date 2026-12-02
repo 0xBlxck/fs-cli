@@ -689,7 +689,7 @@ export const TOOLS = {
         if (job.status !== 'running') return job.code === 0 ? { ok: true, output: out, display: 'terminé', silent: true }   // commande finie d'elle-même (pas un serveur)
           : { ok: false, output: `La commande s'est arrêtée tout de suite (code ${job.code}).\n${out}${hint}`, display: `arrêtée (code ${job.code})`, silent: true };
         return { ok: true, silent: true, display: `en arrière-plan · tâche ${job.id}${url ? ' · ' + url : ''}`,
-          output: `Serveur lancé en arrière-plan par FS-CLI (tâche ${job.id}, sans fenêtre). Il tourne toujours.${url ? `\nAdresse : ${url}` : ''}\nSortie :\n${out}${hint}\nPour l'ouvrir dans le navigateur : ${OPEN_HINT}. Pour l'arrêter : l'utilisateur tape /jobs stop ${job.id}. Ne relance pas le serveur.` };
+          output: `Serveur lancé en arrière-plan (tâche ${job.id}, sans fenêtre). Il tourne toujours.${url ? `\nAdresse : ${url}` : ''}\nSortie :\n${out}${hint}\nPour l'ouvrir dans le navigateur : ${OPEN_HINT}. Pour l'arrêter : l'utilisateur tape /jobs stop ${job.id}. Ne relance pas le serveur.` };
       }
       const command = hideConsoleLaunch(a.command);
       const r = await runShell(command, { cwd, timeoutMs: timeoutS * 1000, signal: ctx.signal, onData: live.push });

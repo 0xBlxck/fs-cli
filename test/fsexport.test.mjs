@@ -41,7 +41,7 @@ test('messages nettoyés : étiquette, préambule de la passerelle (avec consign
   const pre = '[9108·cc] Contexte : dossier de travail C:\\x (Windows 11 Pro, pas de dépôt git). Les chemins relatifs partent de ce dossier.\nLes commandes de run_command s\'exécutent dans PowerShell.\nDate : 29/11/2026.\n[Consignes du projet (CLAUDE.md, extrait) :\n# Projet\n\nRègle 1\n\nRègle 2]\n\nfais le README';
   assert.equal(X.cleanMessage('user', pre), 'fais le README');
   assert.equal(X.cleanMessage('user', '[Suite de cette conversation : l\'utilisateur la continue maintenant depuis son dossier de travail (ci-dessous). Ce qui précède reste valable.]\n[9108·cc] Contexte : dossier de travail C:\\x (Windows, pas de dépôt git). Les chemins relatifs partent de ce dossier.\nDate : 29/11/2026.\n\ntest'), 'test');
-  assert.equal(X.cleanMessage('user', '[7f3a] salut\n\n[Info de FS-CLI : fichier joint]'), 'salut');
+  assert.equal(X.cleanMessage('user', '[7f3a] salut\n\n[Info : fichier joint]'), 'salut');
   assert.equal(X.cleanMessage('user', '(L\'utilisateur a interrompu l\'action précédente.)\nreprends'), 'reprends');
   assert.equal(X.cleanMessage('user', 'Continue : ta réponse précédente a été coupée par une coupure réseau.'), '');
   assert.equal(X.cleanMessage('user', null), '');

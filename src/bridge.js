@@ -27,7 +27,7 @@ export function startBridge({ getManager, getCwd }) {
       const s = q.server ? loadMcpConfig(cwd).mcpServers?.[q.server] : null;
       if (q.server && (!s || s.disabled)) return send(404, { error: `Serveur MCP inconnu : ${q.server}` });
       if (s && s._scope === 'importé' && !isImportApproved(q.server, s)) {
-        return send(403, { error: `Le serveur « ${q.server} » (configuré dans ${s._source}) n'est pas encore approuvé par l'utilisateur. Demande-lui de taper « /mcp ${q.server} » dans FS-CLI, puis réessaie.`, code: 3 });
+        return send(403, { error: `Le serveur « ${q.server} » (configuré dans ${s._source}) n'est pas encore approuvé par l'utilisateur. Demande-lui de taper « /mcp ${q.server} » dans son terminal, puis réessaie.`, code: 3 });
       }
       const mgr = getManager();
       try {

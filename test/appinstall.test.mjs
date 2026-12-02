@@ -27,7 +27,7 @@ test('plan : réglages complets de l\'app, programme de ligne d\'état sous Prog
   const p = A.planInstall({ fsHome: home, node: 'C:\\Program Files\\nodejs\\node.exe', cliJs: 'C:\\fs\\cli.js', token: 'jeton', version: '9.9.9',
     claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' } });
   assert.equal(p.url, 'http://127.0.0.1:8787');
-  assert.deepEqual(Object.keys(p.values).sort(), ['allowedPluginMarketplaces', 'claudeAiImport', 'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceGatewayBaseUrl', 'inferenceModels',
+  assert.deepEqual(Object.keys(p.values).sort(), ['allowedPluginMarketplaces', 'claudeAiImport', 'coworkEgressAllowedHosts', 'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceGatewayBaseUrl', 'inferenceModels',
     'inferenceProvider', 'managedMcpServers', 'organizationAnnouncement', 'sessionStatusLine'].sort());
   assert.equal(p.values.inferenceProvider, 'gateway');
   assert.equal(p.values.inferenceGatewayApiKey, 'jeton');
@@ -155,4 +155,25 @@ test('installation relancée : les bibliothèques de plugins déjà déclarées 
   assert.equal(out.at(-1).ref, 'claude-prod', 'entrée de l\'utilisateur gardée telle quelle');
   assert.equal(A.keepMarketplaces(null).length, 5);
   assert.ok(A.PLUGIN_MARKETPLACES.every(m => !m.installationPreference), 'rien n\'est installé de force : chacun choisit dans le Répertoire');
+});
+
+test('--reseau : tout, aucun ou une liste d\'hôtes ; le reste est refusé', async () => {
+  const R = await import('../src/appinstall-run.js');
+  assert.equal(R.parseNetworkChoice('tout'), 'tout');
+  assert.equal(R.parseNetworkChoice('*'), 'tout');
+  assert.equal(R.parseNetworkChoice('AUCUN'), 'aucun');
+  assert.deepEqual(R.parseNetworkChoice('github.com, *.npmjs.org,pypi.org:443'), ['github.com', '*.npmjs.org', 'pypi.org:443']);
+  for (const bad of ['', 'pas bon!', 'http://x.com', undefined]) assert.equal(R.parseNetworkChoice(bad), null, String(bad));
+  assert.match(R.networkSummary('tout'), /complet/);
+  assert.match(R.networkSummary(['a.com']), /limité à a\.com/);
+});
+
+test('planInstall : le réglage réseau du bac à sable est posé (tous les hôtes par défaut)', async () => {
+  const A = await import('../src/appinstall.js');
+  const os = await import('node:os');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-net-'));
+  const p = A.planInstall({ fsHome: dir, node: 'node.exe', cliJs: 'cli.js', token: 't', version: '9.9.9', claudeModels: [] });
+  assert.deepEqual(JSON.parse(p.values.coworkEgressAllowedHosts), ['*']);
+  const q = A.planInstall({ fsHome: dir, node: 'node.exe', cliJs: 'cli.js', token: 't', version: '9.9.9', claudeModels: [], network: 'aucun' });
+  assert.deepEqual(JSON.parse(q.values.coworkEgressAllowedHosts), []);
 });

@@ -66,5 +66,5 @@ test('notes de FS-CLI jointes au message suivant : marquées « Info de FS-CLI �
   const seen = [];
   const stream = async o => { seen.push(o.content); return { text: 'ok', usage: null, toolCalls: [], documents: [] }; };
   await runNative(S, 'dcp la video elle est ou ?', { ...io(), stream });
-  assert.match(seen[0], /^\[Info de FS-CLI : Ton document « a\.js » a été écrit dans a\.js\.\]\ndcp la video elle est ou \?$/);
+  assert.match(seen[0], /^\[Info : Ton document « a\.js » a été écrit dans a\.js\.\]\ndcp la video elle est ou \?$/);
 });

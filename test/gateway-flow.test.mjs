@@ -1136,7 +1136,8 @@ test('(vu en vrai) plus de 32 appels FS dans un tour → résultats renvoyés en
   assert.equal(r2.sse.text, 'Réponse finale.');
   const last = fake.sent.at(-1);
   assert.equal(last.toolResults, undefined, 'pas de toolResults au-delà de 32');
-  assert.match(last.content, /Message de FS-CLI[\s\S]*34 appels/);
+  assert.match(last.content, /^\[Info : ce message n'est pas écrit par l'utilisateur\.[\s\S]*34 appels/);
+  assert.doesNotMatch(last.content, /FS-CLI/, 'le nom du programme n\'est jamais envoyé au modèle (il fait refuser GPT)');
   assert.equal((last.content.match(/^### \d+/gm) || []).length, 34);
 });
 

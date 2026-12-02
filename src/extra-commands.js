@@ -143,7 +143,7 @@ async function duel(env, prompt) {
 async function buildIndex(env) {
   const { S, ask } = env;
   const root = S.cwd;
-  const out = ['# Résumé du projet', '', `Dossier : \`${root}\``, `Généré le ${new Date().toLocaleString('fr-FR')} par FS-CLI (/index).`, ''];
+  const out = ['# Résumé du projet', '', `Dossier : \`${root}\``, `Généré le ${new Date().toLocaleString('fr-FR')} (/index).`, ''];
   try {
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     out.push('## package.json', `- nom : ${pkg.name || '?'}${pkg.version ? ' ' + pkg.version : ''}`);

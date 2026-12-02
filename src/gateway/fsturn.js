@@ -105,7 +105,7 @@ export function overflowSend(send) {
   const rs = send.toolResults || [];
   const per = Math.max(500, Math.floor((OVERFLOW_MAX - 600) / Math.max(1, rs.length)) - 40);
   const body = rs.map((r, i) => `### ${i + 1}${r.isError ? ' (échec)' : ''}\n${one(typeof r.output === 'string' ? r.output : JSON.stringify(r.output), per)}`).join('\n\n');
-  const head = `[Message de FS-CLI, pas de l'utilisateur. Les ${rs.length} appels d'outils du tour précédent ont reçu leurs résultats ci-dessous, dans l'ordre. `
+  const head = `[Info : ce message n'est pas écrit par l'utilisateur. Les ${rs.length} appels d'outils du tour précédent ont reçu leurs résultats ci-dessous, dans l'ordre. `
     + `France Student n'accepte que ${MAX_FS_RESULTS} résultats d'outils par envoi : ils sont donc transmis en texte, et la plateforme te les signale `
     + `« non exécutés » pour cette seule raison. Utilise-les sans refaire les appels réussis, et fais au plus ${MAX_FS_RESULTS} appels par tour.]`;
   const s = { ...send };

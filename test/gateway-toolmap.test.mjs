@@ -653,5 +653,5 @@ test('fs-mcp dans fs-cli claude : « fs-mcp call <serveur> <outil> cle=valeur »
   assert.deepEqual(T.mcpNamed('avec le mcp leboncoin trouve Lyon', tools), ['leboncoin']);
   assert.deepEqual(T.mcpNamed('ouvre roblox studio et ajoute un bouton', tools), ['Roblox_Studio']);
   assert.deepEqual(T.mcpNamed('fais un site', tools), []);
-  assert.match(T.mcpBrief('leboncoin', tools), /^\[Info de FS-CLI : l'utilisateur veut que tu utilises le serveur MCP « leboncoin »[\s\S]*fs-mcp call leboncoin <outil>/);
+  assert.match(T.mcpBrief('leboncoin', tools), /^\[Info : l'utilisateur veut que tu utilises le serveur MCP « leboncoin »[\s\S]*fs-mcp call leboncoin <outil>/);
 });

@@ -153,3 +153,14 @@ test('tailJson : dernières lignes qui passent le filtre ; fichier absent ou lig
   assert.deepEqual(D.tailJson(file, o => !!o['arrêt'], 1).map(o => o.t), ['3']);
   assert.deepEqual(D.tailJson(path.join(dir, 'absent.log'), () => true), []);
 });
+
+test('diagnose : réseau du bac à sable absent (installation d\'avant la 3.63.1) → problème, avec fs-cli app-install', () => {
+  const base = facts();
+  const none = D.diagnose(facts({ settings: { ...base.settings, egress: null } }), { now: NOW }).lines.find(l => l.label === 'Réseau du bac à sable');
+  assert.equal(none.level, 'bad');
+  assert.match(none.detail, /bloqués par le bac à sable/);
+  assert.equal(none.fix, 'fs-cli app-install');
+  assert.equal(D.diagnose(facts({ settings: { ...base.settings, egress: ['*'] } }), { now: NOW }).lines.find(l => l.label === 'Réseau du bac à sable').level, 'ok');
+  assert.equal(D.diagnose(facts({ settings: { ...base.settings, egress: [] } }), { now: NOW }).lines.find(l => l.label === 'Réseau du bac à sable').level, 'warn');
+  assert.ok(!D.diagnose(facts(), { now: NOW }).lines.some(l => l.label === 'Réseau du bac à sable'), 'réglage non relevé : rien affiché');
+});

@@ -150,7 +150,7 @@ test('compact : résumé local <analysis>/<summary> avec demandes, fichiers, com
   const r = answer(f, { conv: { id: 'Ab12Cd34Ef56', lastText: 'Réponse finale enregistrée.' } });
   const s = textOf(r);
   assert.equal(r.stop, 'end_turn');
-  assert.match(s, /^<analysis>Résumé construit localement par FS-CLI : la conversation complète reste dans France Student\.<\/analysis>\n<summary>\n/);
+  assert.match(s, /^<analysis>Résumé construit localement : la conversation complète reste dans France Student\.<\/analysis>\n<summary>\n/);
   assert.match(s, /1\. Demandes de l'utilisateur :\n   - lis hello\.txt et dis-moi ce qu'il contient\n   - ajoute aussi une fonction subtract\n2\./);
   assert.ok(!s.includes('CRITICAL'));
   assert.match(s, /2\. Fichiers touchés : C:\\proj\\calc\.js, C:\\proj\\README\.md\n/);

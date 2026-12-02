@@ -73,7 +73,7 @@ export function fitOutput(text, max = 12000) {
   const raw = resolveCarriageReturns(text);
   if (raw.length <= max) return raw;
   let s = collapseRepeats(raw);
-  const note = `[Sortie réduite par FS-CLI : ${raw.length} → `;
+  const note = `[Sortie réduite : ${raw.length} → `;
   if (s.length + 120 <= max) return `${note}${s.length} caractères ; lignes répétées regroupées, rien d'autre de retiré]\n${s}`;
 
   const lines = s.split('\n');

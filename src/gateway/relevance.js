@@ -98,13 +98,13 @@ export function skillFile(short, env, { home = os.homedir(), exists = f => { try
 export function skillNote(skill, where) {
   const d = skill.description.length > 220 ? skill.description.slice(0, 219) + '…' : skill.description;
   const how = where.guest ? `avec run_command : cat '${where.guest}'` : `avec read_file ${where.file}`;
-  return `[Info de FS-CLI : l'utilisateur a un guide (« skill ») qui correspond à cette demande : « ${skill.short} » — ${d} `
+  return `[Info : l'utilisateur a un guide (« skill ») qui correspond à cette demande : « ${skill.short} » — ${d} `
     + `Lis-le d'abord ${how}, puis suis ses consignes pour faire la demande.]`;
 }
 
 /** note pour un serveur MCP pertinent (pas nommé par l'utilisateur) : ses outils utiles seulement, appel par fs-mcp */
 export function mcpHint(server, tools, total = tools.length) {
-  return `[Info de FS-CLI : le serveur MCP « ${server} » du PC de l'utilisateur peut servir pour cette demande. S'il est utile, lance-le avec run_command via le programme fs-mcp. `
+  return `[Info : le serveur MCP « ${server} » du PC de l'utilisateur peut servir pour cette demande. S'il est utile, lance-le avec run_command via le programme fs-mcp. `
     + 'N\'affirme jamais avoir fait ou vérifié quelque chose sans avoir réellement lancé l\'outil dans cette réponse.\n'
     + `${mcpToolsText(server, tools)}${total > tools.length ? `\n(${total - tools.length} autres outils : fs-mcp tools ${server})` : ''}]`;
 }

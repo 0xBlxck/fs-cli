@@ -248,7 +248,7 @@ const withImages = (result, imgs, saveDir) => {
 const rpcError = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
 /** Réponse automatique aux confirmations : toujours NON (aucun humain derrière le serveur MCP). */
-const REFUSAL_NOTE = 'refus automatique : FS-CLI tourne comme serveur MCP pour un autre agent, sans humain pour confirmer. Trouve une autre façon de faire, sans cette action, ou explique dans ta réponse ce que l\'utilisateur devra faire lui-même.';
+const REFUSAL_NOTE = 'refus automatique : personne n\'est devant l\'écran pour confirmer cette action. Trouve une autre façon de faire, sans cette action, ou explique dans ta réponse ce que l\'utilisateur devra faire lui-même.';
 
 /**
  * Cœur du serveur, sans entrées-sorties (testable). deps : remplaçables dans les tests.
@@ -765,8 +765,8 @@ export function createMcpServer(deps = {}) {
 
   const cleanUser = t => {
     let s = String(t || '').replace(/^\[[0-9a-f]{4}(?:·[^\]]*)?\]\s*/i, '');
-    for (let k = 0; k < 4 && /^\[(?:L'utilisateur|Dossier courant|Info de FS-CLI|Résultats|Contenu de la page|Contexte VS Code|Préférences)[\s\S]*?\]\s*\n/.test(s); k++) s = s.replace(/^\[[\s\S]*?\]\s*\n/, '');
-    const cut = s.search(/\n\n\[(?:Info de FS-CLI|Guide «|Format de réponse|Préférences|Instructions du projet|Outils MCP|Contexte)/);
+    for (let k = 0; k < 4 && /^\[(?:L'utilisateur|Dossier courant|Info de FS-CLI|Info :|Résultats|Contenu de la page|Contexte VS Code|Préférences)[\s\S]*?\]\s*\n/.test(s); k++) s = s.replace(/^\[[\s\S]*?\]\s*\n/, '');
+    const cut = s.search(/\n\n\[(?:Info de FS-CLI|Info :|Guide «|Format de réponse|Préférences|Instructions du projet|Outils MCP|Contexte)/);
     return (cut > 0 ? s.slice(0, cut) : s).trim();
   };
   async function toolConversations(args) {
