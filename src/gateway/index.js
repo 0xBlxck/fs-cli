@@ -707,7 +707,9 @@ export function createGateway(deps, opts = {}) {
     // redemande : une conversation FS n'a qu'un historique, le modèle relirait ces refus à chaque message. La conversation de
     // l'app continue, mais son fil France Student repart à neuf avec un récapitulatif SANS les refus. Une fois par refus, deux
     // fois au plus par conversation, quand le quota le permet. Vaut aussi pour les conversations d'avant cette version.
-    const refusedFp = !fresh && kind !== 'rewind' && u.text ? lastRefusalFp(turns, ia) : null;
+    // GPT : jamais de fil neuf pour un refus (mesuré le 02/12 : GPT refuse aussi un fil neuf amorcé par un résumé, 4 fois sur 4 ;
+    // ça ne faisait que gaspiller une conversation à chaque fois). Le refus reste reconnu et l'utilisateur reçoit le message clair.
+    const refusedFp = !fresh && kind !== 'rewind' && u.text && agent.provider !== 'openai' ? lastRefusalFp(turns, ia) : null;
     if (refusedFp && conv.refusalResetFp !== refusedFp && (Number(conv.refusalResets) || 0) < 2 && q.remaining > 10 && !q.limitHit) {
       conv.refusalResetFp = refusedFp;
       conv.refusalResets = (Number(conv.refusalResets) || 0) + 1;
@@ -721,19 +723,7 @@ export function createGateway(deps, opts = {}) {
       prefix.push(MESSAGES.freshAfterRefusals);
       line({ event: 'chat neuf', raison: 'refus des outils dans l\'historique', fois: conv.refusalResets });
     }
-    // Passage à GPT alors que ce fil France Student a reçu, pendant les tours de Claude, une note de connecteur MCP ou de guide
-    // (« utilise le serveur MCP … via fs-mcp ») : GPT relit cette note dans l'historique et refuse alors les outils, même pour
-    // une simple commande (testé en vrai le 02/12/2026 : commandes lancées 4 fois sur 4 sans la note, 1 fois sur 4 avec ; vu en
-    // vrai dans Cowork). Le fil repart à neuf avec le résumé, sans ces notes. Une fois par conversation, quand le quota le permet.
-    if (!fresh && agent.provider === 'openai' && kind !== 'rewind' && u.text && !conv.gptCleanReset && q.remaining > 10 && !q.limitHit
-      && ((conv.mcpBriefed || []).length || (conv.skillsBriefed || []).length)) {
-      conv.gptCleanReset = true;
-      resetChat(conv);
-      fresh = true;
-      if (ia >= 0) extras.recap = recapOf(turns.slice(0, ia + 1), undefined, { dropRefusals: true });
-      prefix.push(MESSAGES.freshForGpt);
-      line({ event: 'chat neuf', raison: 'notes de connecteur ou de guide dans l\'historique (passage à GPT)' });
-    }
+    // (3.63.3 ouvrait ici un fil neuf avec résumé au passage à GPT : retiré, GPT refuse aussi ce fil-là, mesuré 0/4 le 02/12)
     // fil « mémoire » : une seule conversation France Student pour toutes les sessions (gateway/memory.json) ; chaque tâche y
     // est une nouvelle tâche (note « sans rapport avec ce qui précède »), jamais un chat neuf par extraction
     if (cls.kind === 'memory' && kind === 'memory') {

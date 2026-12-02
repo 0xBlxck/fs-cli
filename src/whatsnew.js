@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.63.4', items: [
+    'App Claude avec GPT : plus aucune conversation créée en plus quand GPT refuse (mesuré : GPT refuse aussi une conversation neuve amorcée par un résumé, ça ne faisait que gaspiller ton quota). Le message clair reste ; avec Claude, la reprise dans un fil neuf est gardée (elle marche)',
+  ] },
   { version: '3.63.3', items: [
     'App Claude avec GPT : la demande part seule dès le premier envoi, sans le contexte que GPT refusait (mesuré en vrai dans Cowork : terminal lancé 5 fois sur 5, contre 0 sur 3 avant pour GPT-6.2 Sol)',
     'GPT qui refuse quand même (« je n’ai pas de terminal propre ») : reconnu, puis message clair qui conseille un modèle Claude dans le sélecteur ; jamais de changement de modèle à ta place',

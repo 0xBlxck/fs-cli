@@ -1914,33 +1914,35 @@ test('(occupé) France Student injoignable dès le premier message → 3 nouveau
   assert.equal(fake.created, 0, 'aucune conversation créée, rien de perdu');
 });
 
-test('(testé en vrai, Cowork) passage à GPT après une note de connecteur faite pour Claude → fil France Student neuf avec le résumé, sans la note ; une seule fois', async t => {
+test('(mesuré le 02/12) passage à GPT après des notes faites pour Claude → même fil France Student, aucune conversation en plus (un fil neuf avec résumé est refusé lui aussi)', async t => {
   const fsm = await import('node:fs');
   const { HOME_DIR } = await import('../src/config.js');
   const f = path.join(HOME_DIR, 'claude-app', 'model-aliases.json');
   fsm.mkdirSync(path.dirname(f), { recursive: true });
   fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
   t.after(() => fsm.rmSync(f, { force: true }));
-  const { fake, gw, lines } = await setup(t, { turns: ['Liste faite.', 'Version : v24.', 'Encore.'] });
+  const { fake, gw } = await setup(t, { turns: ['Liste faite.', 'Version : v24.'] });
   const tools = [...structuredClone(BASE.body.tools || []),
     { name: 'mcp__skills__list_skills', description: 'Liste les skills.', input_schema: { type: 'object', properties: {} } }];
   const m = [user('liste les skills')];
   const r1 = await call(gw, ccReq(m, { model: 'claude-opus-5-5', body: { tools } }));
-  assert.match(fake.sent[0].content, /serveur MCP « skills »/, 'Claude : la note du connecteur part');
   m.push(asst(r1), user('lance node --version'));
-  const r2 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
-  const s2 = fake.sent[1];
-  assert.equal(s2.agentId, -1004);
-  assert.equal(s2.chatId ?? null, null, 'fil France Student neuf');
-  assert.match(s2.content, /Récapitulatif/);
-  assert.match(s2.content, /lance node --version/);
-  assert.doesNotMatch(s2.content, /serveur MCP|fs-mcp/, 'la note de Claude ne repart pas');
-  assert.ok(r2.sse.text.startsWith(MESSAGES.freshForGpt));
-  assert.ok(lines.some(l => l.event === 'chat neuf' && /passage à GPT/.test(l.raison)));
-  m.push(asst(r2), user('et npm --version'));
   await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
-  assert.equal(fake.sent[2].chatId, 'chat-2', 'ensuite : le nouveau fil, sans nouvelle remise à zéro');
-  assert.equal(fake.created, 2, 'une seule conversation en plus');
+  assert.equal(fake.sent[1].agentId, -1004);
+  assert.equal(fake.sent[1].chatId, 'chat-1', 'même fil');
+  assert.equal(fake.created, 1, 'aucune conversation en plus');
+  checkInvariants(fake);
+});
+
+test('(mesuré le 02/12) GPT dans une conversation qui contient déjà un refus → pas de fil neuf (il serait refusé aussi), message clair', async t => {
+  const { fake, gw } = await setup(t, { turns: [REFUSAL, REFUSAL, REFUSAL] });
+  const opt = { model: 'gpt-6-luna' };
+  const m = [user('lis hello.txt')];
+  const r1 = await call(gw, ccReq(m, opt));
+  m.push(asst(r1), user('vas-y lis-le'));
+  const r2 = await call(gw, ccReq(m, opt));
+  assert.equal(fake.created, 1, 'aucune conversation en plus');
+  assert.ok(r2.sse.text.startsWith(MESSAGES.giveUp));
   checkInvariants(fake);
 });
 
