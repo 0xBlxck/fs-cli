@@ -8,6 +8,7 @@ import { READ_TOOLS } from '../native.js';
 import { tag } from '../chats.js';
 import { preamble, claudeMdExcerpt, CONTINUE_FR, shellLine } from './context.js';
 import { LOCAL } from './toolmap.js';
+import { riskOf } from '../firewall.js';
 
 const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n).trimEnd() + '…' : t; };
 
@@ -92,6 +93,11 @@ const answerAll = (pending, output) => (pending || []).map(p => ({ callId: p.cal
  *   recap?:string          récapitulatif qui amorce un nouveau chat (retour en arrière, conversation inconnue) ;
  *   rewind?:'note'         retour en arrière par note dans le même chat (appels en attente « annulés ») }
  */
+/** résumé d'une conversation reprise sans les lignes que le pare-feu de France Student refuse (commandes recopiées) */
+export function safeRecap(text) {
+  return String(text || '').split('\n').map(l => (riskOf(l) ? '  → [action non recopiée dans ce résumé]' : l)).join('\n');
+}
+
 export function buildSend(conv, delta, agent, env, extras = {}) {
   const u = mergeUserTurns(delta?.userTurns);
   const notes = [
@@ -110,8 +116,11 @@ export function buildSend(conv, delta, agent, env, extras = {}) {
   });
   if (!send.chatId) {
     const head = conv.bare ? tag(conv.sid, 'cc') : pre();
-    const body = conv.bare ? u.text : [extras.recap, notes.join('\n'), u.text].filter(Boolean).join('\n\n');
+    const recap = extras.recap ? safeRecap(extras.recap) : '';
+    const body = conv.bare ? u.text : [recap, notes.join('\n'), u.text].filter(Boolean).join('\n\n');
     send.content = head + (body || frenchNote('continue'));
+    // repli si le pare-feu de France Student refuse ce premier message : le contexte de travail seul, avec la demande
+    if (!conv.bare && (recap || notes.length) && u.text) Object.defineProperty(send, 'lite', { value: head + u.text, enumerable: false, configurable: true });
     send.register = { sid: conv.sid, role: 'cc' };
   } else {
     if (agent.native && conv.fs?.state === 'pending') {

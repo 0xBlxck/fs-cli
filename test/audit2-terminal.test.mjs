@@ -276,3 +276,10 @@ test('panneau de l\'éditeur (--stdio, sortie par sink) : sortie inchangée', ()
   assert.match(child(viaSink), /\x1b\[1mx\x1b\[22m/, 'le sink reçoit le texte coloré comme avant');
   assert.match(child(PRINT, { args: ['--', '--stdio'] }), /\x1b\[1m/, 'avec --stdio, rien n\'est retiré');
 });
+
+test('(demande sur Discord) le modèle ouvre un skill de lui-même → affiché « Skill(nom) », pas une simple lecture', () => {
+  assert.deepEqual(ui.describeAction('read_file', 'C:\\Users\\bob\\.claude\\skills\\frontend-design\\SKILL.md'), { tag: '', label: 'Skill', detail: 'frontend-design' });
+  assert.deepEqual(ui.describeAction('read_file', '/home/bob/.claude/skills/roblox-dev-skill/SKILL.md (1–40)'), { tag: '', label: 'Skill', detail: 'roblox-dev-skill' });
+  assert.equal(ui.describeAction('read_file', 'src/index.js').label, 'Read', 'fichier ordinaire : inchangé');
+  assert.equal(ui.describeAction('read_file', 'docs/SKILL.md.bak').label, 'Read');
+});

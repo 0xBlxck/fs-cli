@@ -1,6 +1,14 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.63.3', items: [
+    'App Claude avec GPT : la demande part seule dès le premier envoi, sans le contexte que GPT refusait (mesuré en vrai dans Cowork : terminal lancé 5 fois sur 5, contre 0 sur 3 avant pour GPT-6.2 Sol)',
+    'GPT qui refuse quand même (« je n’ai pas de terminal propre ») : reconnu, puis message clair qui conseille un modèle Claude dans le sélecteur ; jamais de changement de modèle à ta place',
+    'Passage de Claude à GPT dans une conversation : fil France Student neuf avec le résumé quand des notes faites pour Claude empêchaient GPT d’utiliser les outils',
+    'Pare-feu : le résumé d’une conversation reprise ne recopie plus les commandes qu’il refuse ; s’il bloque quand même, le contexte de travail repart avec ta demande',
+    'L’app n’est plus redémarrée en arrière-plan plus d’une fois toutes les 10 minutes ; `fs-cli app-diagnostic` montre les dernières erreurs de France Student et les dernières demandes',
+    'Terminal : un skill ouvert par le modèle s’affiche « Skill(nom) »',
+  ] },
   { version: '3.63.2', items: [
     'App Claude : quand France Student est occupé ou injoignable, la passerelle réessaie d’elle-même (2 s, 6 s, 15 s) au lieu de renvoyer l’erreur tout de suite ; si c’est la conversation elle-même que France Student n’arrive plus à traiter, la demande repart dans une conversation neuve avec le résumé',
     'L’erreur « France Student est occupé » dit maintenant pourquoi : connexion coupée, délai dépassé, erreur du serveur, trop de demandes',

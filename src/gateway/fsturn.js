@@ -300,11 +300,15 @@ async function beforeAccept(conv, e, send, reply, ctx) {
         ctx.fwProbed = true;
         const net = await ctx.deps.probe().catch(() => null);
         ctx.fwCause = net === 'ok' ? 'content' : net === 'blocked' ? 'network' : null;
-        // contenu : souvent le contexte joint par FS-CLI (extrait du CLAUDE.md, rappels) → la demande seule, une fois
-        if (ctx.fwCause === 'content' && !send.toolResults?.length && ctx.userText && String(send.content || '').trim() !== ctx.userText.trim()) {
-          ctx.prefix.push(MESSAGES.firewallStripped);
-          return { ...send, content: ctx.userText };
-        }
+      }
+      // contenu refusé : souvent ce que la passerelle joint (résumé d'une conversation reprise, notes, extrait du CLAUDE.md).
+      // 1) le contexte de travail seul (dossier, terminal Linux isolé de Cowork…) + la demande : sans lui, le modèle croit n'avoir
+      //    aucun terminal (vu en vrai le 02/12 : « je n'ai pas de terminal ») ; 2) en dernier recours, la demande seule.
+      if (ctx.fwCause === 'content' && !send.toolResults?.length) {
+        const cur = String(send.content || '').trim();
+        const mark = () => { if (!ctx.prefix.includes(MESSAGES.firewallStripped)) ctx.prefix.push(MESSAGES.firewallStripped); };
+        if (ctx.liteContent && !ctx.fwLite && cur !== ctx.liteContent.trim()) { ctx.fwLite = true; mark(); return { ...send, content: ctx.liteContent }; }
+        if (ctx.userText && !ctx.fwBare && cur !== ctx.userText.trim()) { ctx.fwBare = true; mark(); return { ...send, content: ctx.userText }; }
       }
       // contenu : on cite la ligne en cause quand on la trouve (cherchée dans la demande de l'utilisateur, skill compris)
       if (ctx.fwCause && e) e.message = ctx.fwCause === 'content' ? firewallContentMessage(ctx.userText || send.content || '') : FIREWALL_NETWORK;

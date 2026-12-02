@@ -721,6 +721,19 @@ export function createGateway(deps, opts = {}) {
       prefix.push(MESSAGES.freshAfterRefusals);
       line({ event: 'chat neuf', raison: 'refus des outils dans l\'historique', fois: conv.refusalResets });
     }
+    // Passage à GPT alors que ce fil France Student a reçu, pendant les tours de Claude, une note de connecteur MCP ou de guide
+    // (« utilise le serveur MCP … via fs-mcp ») : GPT relit cette note dans l'historique et refuse alors les outils, même pour
+    // une simple commande (testé en vrai le 02/12/2026 : commandes lancées 4 fois sur 4 sans la note, 1 fois sur 4 avec ; vu en
+    // vrai dans Cowork). Le fil repart à neuf avec le résumé, sans ces notes. Une fois par conversation, quand le quota le permet.
+    if (!fresh && agent.provider === 'openai' && kind !== 'rewind' && u.text && !conv.gptCleanReset && q.remaining > 10 && !q.limitHit
+      && ((conv.mcpBriefed || []).length || (conv.skillsBriefed || []).length)) {
+      conv.gptCleanReset = true;
+      resetChat(conv);
+      fresh = true;
+      if (ia >= 0) extras.recap = recapOf(turns.slice(0, ia + 1), undefined, { dropRefusals: true });
+      prefix.push(MESSAGES.freshForGpt);
+      line({ event: 'chat neuf', raison: 'notes de connecteur ou de guide dans l\'historique (passage à GPT)' });
+    }
     // fil « mémoire » : une seule conversation France Student pour toutes les sessions (gateway/memory.json) ; chaque tâche y
     // est une nouvelle tâche (note « sans rapport avec ce qui précède »), jamais un chat neuf par extraction
     if (cls.kind === 'memory' && kind === 'memory') {
@@ -839,9 +852,19 @@ export function createGateway(deps, opts = {}) {
     }
     extras.images = await uploadImages(u.images);
 
+    // GPT, conversation France Student neuve sans historique à reprendre : la demande seule, sans le contexte de la passerelle.
+    // Mesuré en vrai le 02/12/2026 (GPT-6.2 Sol, forme exacte de Cowork) : avec le contexte (dossier, terminal Linux…), refus
+    // 3 fois sur 3 dès le premier envoi ; la demande seule, terminal lancé 3 fois sur 3. Avant, la passerelle n'envoyait la
+    // demande seule qu'après un premier refus (une conversation et 10 à 20 s perdues à chaque fois). Les chemins restent bons :
+    // la passerelle place elle-même les commandes et les fichiers dans le dossier de travail.
+    if (!conv.chatId && !conv.bare && agent.provider === 'openai' && cls.kind === 'main' && !extras.recap && !extras.borrowed && kind !== 'rewind') {
+      conv.bare = true;
+      line({ event: 'gpt', note: 'demande seule dès le premier envoi' });
+    }
     const send = buildSend(conv, delta, agent, env, extras);
     const ctx = {
       ...ctxBase,
+      liteContent: send.lite || null,
       borrow: () => {
         if (!borrowInto(conv, prefix)) return null;
         return buildSend(conv, delta, agent, env, { ...extras, borrowed: true });

@@ -429,6 +429,11 @@ export function describeAction(name, summary = '') {
   }
   const m = name.match(/^mcp (\S+)\.(\S+)$/);
   if (m) return { tag: 'MCP', label: `${m[1]} · ${m[2]}`, detail: s };
+  // le modèle ouvre un guide (skill) de lui-même : dit clairement, pas une simple lecture de fichier (demande sur Discord)
+  if (name === 'read_file') {
+    const sk = s.match(/(?:^|[\\/])([^\\/\s]+)[\\/]SKILL\.md(?=$|[\s()])/i);
+    if (sk) return { tag: '', label: 'Skill', detail: sk[1] };
+  }
   const a = ACTIONS[name];
   return a ? { tag: a[0], label: a[1], detail: s } : { tag: '', label: name, detail: s };
 }

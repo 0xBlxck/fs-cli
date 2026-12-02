@@ -541,3 +541,10 @@ test('textes ajoutés par FS-CLI aux messages et aux résultats d\'outils : aucu
   }
   for (const t of texts) assert.doesNotMatch(t, /FS-CLI/, t.slice(0, 80));
 });
+
+test('(vu le 02/12) refus de GPT avec l\'apostrophe typographique et « pas de terminal propre » : reconnus ; réponses normales : non', async () => {
+  const { looksLikeToolRefusal } = await import('../src/native.js');
+  for (const t of ['Je n’ai pas de terminal propre à ce chat, donc je n’ai pas de sortie brute à te montrer.', 'Je n’ai pas accès à un terminal sandbox dans ce chat.',
+    'Je n’ai pas de terminal accessible dans cette session.', 'Je ne peux pas accéder à tes fichiers.', 'Le chat France Student ne peut pas servir de terminal pour un agent externe.']) assert.ok(looksLikeToolRefusal(t), t);
+  for (const t of ['Voici la sortie : v24.22.3.', 'Ton terminal affichera la version.', 'J’ai lancé la commande, elle a réussi.']) assert.ok(!looksLikeToolRefusal(t), t);
+});

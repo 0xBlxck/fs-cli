@@ -95,8 +95,12 @@ export function runRefreshScript(mode, opts = {}) {
  * Rafraîchisseur : markDirty() après une synchro qui a changé quelque chose ; tick() régulier.
  * deps : { state() → { running, visible, minimized, foreground } | null, restart() → résultat, busy() → bool, log(obj), now() }
  */
-export function createRefresher(deps, { quietMs = 90_000 } = {}) {
-  let dirty = false, busyTick = false;
+// au plus un redémarrage caché toutes les 10 min (vu le 02/12 : une conversation écrite sur le site chaque minute faisait
+// redémarrer l'app chaque minute ; ouverte pendant un redémarrage, elle paraissait charger dans le vide)
+export const MIN_GAP_MS = 10 * 60_000;
+
+export function createRefresher(deps, { quietMs = 90_000, minGapMs = MIN_GAP_MS } = {}) {
+  let dirty = false, busyTick = false, lastRestart = -Infinity;
   const now = () => (typeof deps.now === 'function' ? deps.now() : Date.now());
   return {
     markDirty() { dirty = true; },
@@ -110,8 +114,10 @@ export function createRefresher(deps, { quietMs = 90_000 } = {}) {
         if (!st.running) { dirty = false; return 'app fermée'; }           // elle lira tout à son prochain démarrage
         if (st.visible) return 'fenêtre affichée';                         // l'utilisateur la regarde : jamais
         if (deps.busy(quietMs, now())) return 'app au travail';            // requête en cours ou récente : on attend
+        if (now() - lastRestart < minGapMs) return 'trop tôt';              // redémarrée il y a peu : la suite attendra (reste à faire)
         const r = await deps.restart();
         dirty = false;
+        lastRestart = now();
         deps.log?.({ event: 'app-refresh', ok: !!r?.restarted, avant: st.minimized ? 'réduite' : 'cachée' });
         return r?.restarted ? 'redémarrée' : 'échec';
       } finally { busyTick = false; }

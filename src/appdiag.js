@@ -100,6 +100,17 @@ export function diagnose(f, { now = Date.now() } = {}) {
   for (const x of crashes) add('warn', 'Erreur dans la passerelle', `${when(x.t, now)} : ${x.type} — ${first(x.message)}${x.pile ? ` (${first(x.pile.split('\n').slice(1).join('\n'), 100)})` : ''}`);
   if (!stops.length && !crashes.length) add('ok', 'Arrêts et erreurs', 'aucun arrêt anormal ni erreur notés depuis une semaine');
 
+  // 6 bis. ce que la passerelle a vu récemment (vu sur Discord : diagnostic vert, mais les demandes « tournent dans le vide »)
+  const fsErr = (f.fsErrors || []).filter(recent).slice(-4);
+  for (const x of fsErr) add('warn', 'Erreur de France Student', `${when(x.t, now)} : ${x.kind}${x.status ? ` ${x.status}` : ''} — ${first(x.message, 180)}`);
+  const reqs = (f.requests || []).filter(recent);
+  if (reqs.length) {
+    const bad = reqs.filter(x => /perdu|erreur|annulé/.test(String(x.outcome)));
+    const slow = reqs.filter(x => Number(x.ms) > 120_000);
+    const last = reqs.at(-1);
+    add(bad.length || slow.length ? 'warn' : 'ok', 'Dernières demandes', `${reqs.length} récentes, ${bad.length} sans réponse, ${slow.length} de plus de 2 min ; la dernière ${when(last.t, now)} : ${last.outcome} en ${Math.round(Number(last.ms) / 1000)} s`);
+  } else if (f.requests) add('warn', 'Dernières demandes', 'aucune demande de l\'app n\'est arrivée à la passerelle depuis une semaine : l\'app parle-t-elle bien à 127.0.0.1:8787 ?');
+
   // 7. l'app
   if (f.app) add(f.app.installed === false ? 'bad' : 'ok', 'App Claude', f.app.installed === false ? 'pas installée' : f.app.running ? 'installée, ouverte' : 'installée, fermée', f.app.installed === false ? 'https://claude.ai/download' : undefined);
   return { lines, repairs };
@@ -207,6 +218,8 @@ $o | ConvertTo-Json -Depth 5 -Compress`;
   }
   f.stops = tailJson(path.join(HOME_DIR, 'gateway', 'garde.log'), o => o.event === 'garde' && !!o['arrêt'], 6);
   f.crashes = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'plantage', 3);
+  f.fsErrors = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'fs_error' && o.kind !== 'aborted', 6);
+  f.requests = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'request' && (o.kind === 'main' || o.kind === 'subagent'), 30);
 
   const api = await import('./api.js');
   if (!TOKEN) f.session = 'absente';

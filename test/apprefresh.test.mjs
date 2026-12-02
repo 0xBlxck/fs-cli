@@ -67,3 +67,20 @@ test('script PowerShell : relance par l\'identifiant de l\'app avec « --startup
   assert.match(s, /^"@$/m, 'fin du texte C# en début de ligne (sinon PowerShell refuse)');
   assert.match(R.refreshScript('state'), /if \('state' -eq 'state'\)/);
 });
+
+test('(vu le 02/12) conversation écrite sur le site chaque minute : au plus un redémarrage caché toutes les 10 min, le reste attend', async () => {
+  let t = 0, restarts = 0;
+  const r = R.createRefresher({
+    state: async () => ({ running: true, visible: false, minimized: false }),
+    restart: async () => { restarts++; return { restarted: true }; },
+    busy: () => false, log: () => {}, now: () => t,
+  });
+  r.markDirty();
+  assert.equal(await r.tick(), 'redémarrée');
+  for (let m = 1; m <= 9; m++) { t = m * 60_000; r.markDirty(); assert.equal(await r.tick(), 'trop tôt'); }
+  assert.equal(restarts, 1, 'pas un redémarrage par minute');
+  assert.equal(r.dirty, true, 'la mise à jour n\'est pas perdue');
+  t = 10 * 60_000;
+  assert.equal(await r.tick(), 'redémarrée');
+  assert.equal(restarts, 2);
+});

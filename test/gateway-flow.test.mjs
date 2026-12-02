@@ -248,21 +248,24 @@ test('(g) 409 sur toolResults → reconcile → résultats envoyés en content',
 
 const REFUSAL = 'Je ne peux pas accéder à tes fichiers ni exécuter de commandes sur ton PC.';
 
-test('(h) refus GPT au 1er tour → chat « bare » ; texte du refus jamais montré', async t => {
-  const { fake, gw } = await setup(t, {
-    files: { [HELLO]: 'x\n' },
-    turns: [REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }],
-  });
+test('(h, mesuré en vrai le 02/12) GPT, conversation neuve → la demande seule dès le premier envoi (sans le contexte qui le faisait refuser)', async t => {
+  const { fake, gw, lines } = await setup(t, { files: { [HELLO]: 'x\n' }, turns: [{ text: 'Je lis. ', toolCalls: [readCall('call_1')] }] });
   const r = await call(gw, ccReq([user('lis hello.txt')], { model: 'gpt-6-astra' }));
   assert.equal(r.sse.toolUses.length, 1);
-  assert.equal(r.sse.text, 'Je lis. ');
-  assert.ok(!r.text.includes('accéder à tes fichiers'));
-  assert.equal(fake.sent.length, 2);
-  assert.equal(fake.registered.length, 2);
-  assert.equal(fake.sent[1].chatId, null);
-  assert.match(fake.sent[1].content, /^\[[0-9a-f]{4}·cc\] lis hello\.txt$/);
-  assert.equal(fake.sent[1].agentId, -1004);
-  assert.equal(decodeId(r.sse.toolUses[0].id).chatId, 'chat-2');
+  assert.equal(fake.sent.length, 1, 'un seul envoi, aucune conversation gaspillée');
+  assert.match(fake.sent[0].content, /^\[[0-9a-f]{4}·cc\] lis hello\.txt$/, 'la demande seule, avec l\'étiquette de session');
+  assert.equal(fake.sent[0].agentId, -1004);
+  assert.ok(lines.some(l => l.event === 'gpt'));
+  checkInvariants(fake);
+});
+
+test('(h) GPT refuse quand même au 1er tour → message clair qui renvoie au sélecteur de l\'app, jamais un autre modèle à sa place', async t => {
+  const { fake, gw } = await setup(t, { turns: [REFUSAL] });
+  const r = await call(gw, ccReq([user('lis hello.txt')], { model: 'gpt-6-astra' }));
+  assert.equal(fake.sent.length, 1);
+  assert.ok(r.sse.text.startsWith(MESSAGES.giveUp));
+  assert.match(MESSAGES.giveUp, /sélecteur de modèles de l'app/);
+  assert.ok(fake.sent.every(s => s.agentId === -1004), 'toujours le modèle choisi');
   checkInvariants(fake);
 });
 
@@ -1909,4 +1912,50 @@ test('(occupé) France Student injoignable dès le premier message → 3 nouveau
   assert.match(r.json.error.message, /fs-cli app-diagnostic/);
   assert.equal(fake.sent.length, 4, 'un envoi et trois nouveaux essais, pas plus');
   assert.equal(fake.created, 0, 'aucune conversation créée, rien de perdu');
+});
+
+test('(testé en vrai, Cowork) passage à GPT après une note de connecteur faite pour Claude → fil France Student neuf avec le résumé, sans la note ; une seule fois', async t => {
+  const fsm = await import('node:fs');
+  const { HOME_DIR } = await import('../src/config.js');
+  const f = path.join(HOME_DIR, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => fsm.rmSync(f, { force: true }));
+  const { fake, gw, lines } = await setup(t, { turns: ['Liste faite.', 'Version : v24.', 'Encore.'] });
+  const tools = [...structuredClone(BASE.body.tools || []),
+    { name: 'mcp__skills__list_skills', description: 'Liste les skills.', input_schema: { type: 'object', properties: {} } }];
+  const m = [user('liste les skills')];
+  const r1 = await call(gw, ccReq(m, { model: 'claude-opus-5-5', body: { tools } }));
+  assert.match(fake.sent[0].content, /serveur MCP « skills »/, 'Claude : la note du connecteur part');
+  m.push(asst(r1), user('lance node --version'));
+  const r2 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
+  const s2 = fake.sent[1];
+  assert.equal(s2.agentId, -1004);
+  assert.equal(s2.chatId ?? null, null, 'fil France Student neuf');
+  assert.match(s2.content, /Récapitulatif/);
+  assert.match(s2.content, /lance node --version/);
+  assert.doesNotMatch(s2.content, /serveur MCP|fs-mcp/, 'la note de Claude ne repart pas');
+  assert.ok(r2.sse.text.startsWith(MESSAGES.freshForGpt));
+  assert.ok(lines.some(l => l.event === 'chat neuf' && /passage à GPT/.test(l.raison)));
+  m.push(asst(r2), user('et npm --version'));
+  await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.equal(fake.sent[2].chatId, 'chat-2', 'ensuite : le nouveau fil, sans nouvelle remise à zéro');
+  assert.equal(fake.created, 2, 'une seule conversation en plus');
+  checkInvariants(fake);
+});
+
+test('passage à GPT sans aucune note dans le fil → même conversation France Student (rien n\'est gaspillé)', async t => {
+  const fsm = await import('node:fs');
+  const { HOME_DIR } = await import('../src/config.js');
+  const f = path.join(HOME_DIR, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => fsm.rmSync(f, { force: true }));
+  const { fake, gw } = await setup(t, { turns: ['Bonjour.', 'Version : v24.'] });
+  const m = [user('salut')];
+  const r1 = await call(gw, ccReq(m, { model: 'claude-opus-5-5' }));
+  m.push(asst(r1), user('lance node --version'));
+  await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2' }));
+  assert.equal(fake.sent[1].chatId, 'chat-1', 'même fil');
+  assert.equal(fake.created, 1);
 });
