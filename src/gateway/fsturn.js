@@ -13,7 +13,7 @@ import { fpAssistant } from './transcript.js';
 import { pushAnchor } from './store.js';
 import { planToolUses, planDocuments, planImages, imagesDir, LOCAL } from './toolmap.js';
 import { assertClean } from './outbound.js';
-import { isRefusal, nextRefusalStep, switchAgentId, switchNote, modelKeptNote, errorKind, httpErrorFor, MESSAGES, CLARIFY } from './recover.js';
+import { isRefusal, nextRefusalStep, switchAgentId, switchNote, modelKeptNote, errorKind, httpErrorFor, busyMessage, MESSAGES, CLARIFY } from './recover.js';
 
 /** Texte de secours : jamais de réponse vide (même texte que anthropic.js). */
 export const EMPTY_TEXT = '(France Student n\'a renvoyé aucune réponse. Renvoie ton message pour réessayer.)';
@@ -188,13 +188,16 @@ function handlersFor(conv, reply, ctx, st) {
 // ── Erreurs ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** Nouveau chat après un chat perdu (supprimé, verrouillé, historique cassé), une fois par tour. → send | null */
-function restartSend(kind, ctx) {
+function restartSend(kind, ctx, note = MESSAGES.chatGone) {
   if (ctx.restarted || typeof ctx.restart !== 'function') return null;
   ctx.restarted = true;
   const s = ctx.restart(kind);
-  if (s) ctx.prefix.push(MESSAGES.chatGone);
+  if (s) ctx.prefix.push(note);
   return s;
 }
+
+/** attentes avant chaque nouvel essai quand France Student est occupé ou injoignable (avant acceptation : rien n'est enregistré) */
+export const BUSY_DELAYS = [2000, 6000, 15000];
 
 /**
  * Historique refusé par le fournisseur du modèle choisi (conversation compactée avec une autre famille de modèle, vu en vrai) :
@@ -308,6 +311,29 @@ async function beforeAccept(conv, e, send, reply, ctx) {
       break;
     }
     case 'disabled': ctx.onDisabled?.(); break;
+    case 'busy': {
+      // Réseau coupé, délai dépassé, erreur 5xx ou 429 de France Student, AVANT acceptation : rien n'a été enregistré, la même
+      // demande repart (vu sur Discord : « France Student est occupé » renvoyé tout de suite, en boucle, jusqu'à l'abandon de l'app).
+      // 1) nouveaux essais espacés, sans rien changer (l'app reçoit des signaux de vie pendant l'attente) ;
+      // 2) toujours en panne sur une conversation qui a un historique : c'est peut-être CETTE conversation que France Student
+      //    n'arrive plus à traiter → une conversation neuve avec le résumé, une fois (coûte 1 conversation du quota) ;
+      // 3) sinon : erreur « surcharge » avec la cause réelle, l'app réessaie d'elle-même.
+      if (ctx.acceptedOnce) break;
+      const delays = ctx.timing?.busyDelays || BUSY_DELAYS;
+      ctx.busyTries = (ctx.busyTries || 0) + 1;
+      if (ctx.busyTries <= delays.length) {
+        ctx.log?.({ event: 'fs_occupé', essai: ctx.busyTries, dans_ms: delays[ctx.busyTries - 1] });
+        await sleep(delays[ctx.busyTries - 1]);
+        if (conv._abort?.signal?.aborted) return null;
+        return send;
+      }
+      if (conv.chatId && (Number(e?.status) >= 500 || e?.serverError) && !ctx.busyRestarted) {
+        ctx.busyRestarted = true;
+        const s = restartSend('busy', ctx, MESSAGES.busyRestart);
+        if (s) { ctx.busyTries = delays.length; return s; }           // un dernier essai dans la conversation neuve
+      }
+      break;
+    }
     default: break;
   }
   if (ctx.acceptedOnce) return LOST;
@@ -419,6 +445,7 @@ async function post(conv, send, reply, ctx) {
         send = r.restart;                                // nouveau chat : pas un renvoi dans le même chat (I2)
         continue;
       }
+      ctx.lastError = e;
       const next = await beforeAccept(conv, e, send, reply, ctx);
       if (next === LOST) return { r: lostResult(), st };
       if (!next) return e?.name === 'AbortError' ? { aborted: true, st } : null;
@@ -426,7 +453,7 @@ async function post(conv, send, reply, ctx) {
     }
   }
   if (ctx.acceptedOnce) return { r: lostResult(), st: newStream(conv, ctx) };
-  reply.fail('overloaded_error', MESSAGES.busy);
+  reply.fail('overloaded_error', busyMessage(ctx.lastError));
   return null;
 }
 

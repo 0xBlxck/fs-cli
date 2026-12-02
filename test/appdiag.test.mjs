@@ -164,3 +164,21 @@ test('diagnose : réseau du bac à sable absent (installation d\'avant la 3.63.1
   assert.equal(D.diagnose(facts({ settings: { ...base.settings, egress: [] } }), { now: NOW }).lines.find(l => l.label === 'Réseau du bac à sable').level, 'warn');
   assert.ok(!D.diagnose(facts(), { now: NOW }).lines.some(l => l.label === 'Réseau du bac à sable'), 'réglage non relevé : rien affiché');
 });
+
+test('diagnose : France Student injoignable, pare-feu, panne du serveur → chacun dit quoi faire (vu sur Discord : « occupé » en boucle)', () => {
+  const l = f => D.diagnose(facts(f), { now: NOW }).lines.find(x => x.label === 'Connexion à France Student');
+  const net = l({ session: 'injoignable', netError: 'adresse introuvable : ENOTFOUND, pas d\'internet ou DNS bloqué' });
+  assert.equal(net.level, 'bad');
+  assert.match(net.detail, /impossible depuis ce PC \(adresse introuvable/);
+  assert.match(net.fix, /VPN/);
+  const fw = l({ session: 'pare-feu' });
+  assert.equal(fw.level, 'bad');
+  assert.match(fw.detail, /pare-feu de France Student/);
+  const srv = l({ session: 'serveur', netError: 'erreur 502' });
+  assert.equal(srv.level, 'warn');
+  assert.match(srv.detail, /erreur 502/);
+});
+
+test('netReason : nom introuvable → message DNS, sans exception', async () => {
+  assert.match(await D.netReason('nexiste-pas.invalid'), /adresse introuvable/);
+});

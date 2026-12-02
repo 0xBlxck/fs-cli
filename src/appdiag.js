@@ -68,6 +68,9 @@ export function diagnose(f, { now = Date.now() } = {}) {
 
   // 3. session France Student
   if (f.session === 'ok') add('ok', 'Session France Student', 'valide');
+  else if (f.session === 'injoignable') add('bad', 'Connexion à France Student', `impossible depuis ce PC${f.netError ? ` (${f.netError})` : ''} : l'app affiche « France Student est occupé »`, 'vérifie que francestudent.org s\'ouvre dans ton navigateur ; sinon coupe le VPN / proxy, ou change de réseau (partage 4G)');
+  else if (f.session === 'pare-feu') add('bad', 'Connexion à France Student', 'ton réseau est bloqué par le pare-feu de France Student (Cloudflare)', 'ouvre francestudent.org dans ton navigateur et passe la vérification, ou change de réseau (partage 4G, sans VPN)');
+  else if (f.session === 'serveur') add('warn', 'Connexion à France Student', `le serveur de France Student répond en erreur (${f.netError || '5xx'}) : panne de leur côté, ça repart en général tout seul`);
   else if (f.session === 'inconnue') add('warn', 'Session France Student', 'France Student ne répond pas pour l\'instant (réseau ?)');
   else add('bad', 'Session France Student', f.session === 'absente' ? 'pas de session' : 'session expirée', 'fs-cli --login');
 
@@ -127,6 +130,19 @@ export function tailJson(file, keep, max = 5) {
 const exists = p => { try { return !!p && fs.existsSync(p); } catch { return false; } };
 const policyModels = v => { if (Array.isArray(v)) return v; try { const j = JSON.parse(String(v || '[]')); return Array.isArray(j) ? j : []; } catch { return []; } };
 const announcedVersion = v => { const t = typeof v === 'string' ? v : JSON.stringify(v || ''); return /fs-cli-(\d+\.\d+\.\d+)/.exec(t)?.[1] || null; };
+
+/** pourquoi api.francestudent.org est injoignable : DNS, connexion refusée, délai… (texte court, jamais d'exception) */
+export async function netReason(host = 'api.francestudent.org') {
+  const dns = await import('node:dns');
+  try { await dns.promises.lookup(host); } catch (e) { return `adresse introuvable : ${e.code || 'DNS'}, pas d'internet ou DNS bloqué`; }
+  const https = await import('node:https');
+  return new Promise(resolve => {
+    const req = https.request({ host, method: 'HEAD', path: '/', timeout: 8000 }, res => { res.resume(); resolve(`le serveur répond (${res.statusCode}) : réessaie`); });
+    req.on('timeout', () => { req.destroy(); resolve('délai dépassé : connexion trop lente ou filtrée'); });
+    req.on('error', e => resolve(`connexion impossible : ${e.code || e.message}`));
+    req.end();
+  });
+}
 
 export async function collectFacts({ platform = process.platform } = {}) {
   const A = await import('./appinstall.js');
@@ -196,7 +212,12 @@ $o | ConvertTo-Json -Depth 5 -Compress`;
   if (!TOKEN) f.session = 'absente';
   else {
     const ping = await api.requestJson('GET', '/chats?limit=1').catch(() => ({ status: 0 }));
-    f.session = ping.status === 200 ? 'ok' : ping.status === 401 || ping.status === 403 ? 'expirée' : 'inconnue';
+    if (ping.status === 200) f.session = 'ok';
+    else if (ping.status === 401) f.session = 'expirée';
+    else if (ping.status === 403) f.session = (await api.firewallProbe().catch(() => null)) === 'blocked' ? 'pare-feu' : 'expirée';
+    else if (ping.status >= 500) { f.session = 'serveur'; f.netError = `erreur ${ping.status}`; }
+    else if (!ping.status) { f.session = 'injoignable'; f.netError = await netReason(); }
+    else f.session = 'inconnue';
     if (f.session === 'ok') {
       const agents = await api.fetchAgentsFull().catch(() => null);
       const list = Array.isArray(agents) ? agents : agents?.data || [];

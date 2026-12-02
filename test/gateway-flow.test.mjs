@@ -19,7 +19,7 @@ const { LOCAL } = await import('../src/gateway/toolmap.js');
 
 const BASE = loadFixture('req-03');
 const FIRST = BASE.body.messages[0];                                     // 1er message réel (rappel de contexte + demande)
-const FAST = { pingMs: 30, headerWaitMs: 5000, idleMs: 60, reattachDelays: [0, 0, 0] };
+const FAST = { pingMs: 30, headerWaitMs: 5000, idleMs: 60, reattachDelays: [0, 0, 0], busyDelays: [0, 0, 0] };
 const HELLO = 'C:\\proj\\hello.txt';
 
 // ── Aides ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1867,4 +1867,46 @@ test('(vu sur Discord) 429 « claude upstream rate limit reached » dans le flux
   assert.equal(r2.status, 200);
   assert.equal(r2.sse.text, 'Réponse.');
   assert.equal(fake.sent.length, 2);
+});
+
+// ── France Student occupé ou injoignable avant acceptation (vu sur Discord : « France Student est occupé » en boucle) ──
+
+test('(occupé) erreur 503 puis coupure réseau avant acceptation → la même demande repart, dans la même conversation, sans erreur pour l\'app', async t => {
+  const { fake, gw, lines } = await setup(t, { turns: ['Bonjour.', { fail: 'busy' }, { fail: 'network' }, 'Voilà.'] });
+  const m1 = user('salut');
+  const r1 = await call(gw, ccReq([m1]));
+  const r2 = await call(gw, ccReq([m1, asst(r1), user('et maintenant ?')]));
+  assert.equal(r2.status, 200);
+  assert.equal(r2.sse.text, 'Voilà.');
+  assert.equal(fake.sent.length, 4);
+  assert.deepEqual(fake.sent.slice(1).map(s => s.chatId), [fake.sent[1].chatId, fake.sent[1].chatId, fake.sent[1].chatId], 'même conversation');
+  assert.ok(fake.sent[1].chatId, 'conversation existante');
+  assert.deepEqual(lines.filter(l => l.event === 'fs_occupé').map(l => l.essai), [1, 2]);
+  assert.equal(fake.created, 1, 'aucune conversation en plus');
+});
+
+test('(occupé) le serveur échoue encore après 3 essais sur une conversation existante → conversation neuve avec le résumé, la demande aboutit', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Bonjour.', { fail: 'busy' }, { fail: 'busy' }, { fail: 'busy' }, { fail: 'busy' }, 'Réponse dans la conversation neuve.'] });
+  const m1 = user('salut');
+  const r1 = await call(gw, ccReq([m1]));
+  const r2 = await call(gw, ccReq([m1, asst(r1), user('fais la suite')]));
+  assert.equal(r2.status, 200);
+  assert.ok(r2.sse.text.startsWith(MESSAGES.busyRestart), 'l\'utilisateur est prévenu');
+  assert.ok(r2.sse.text.endsWith('Réponse dans la conversation neuve.'));
+  const last = fake.sent.at(-1);
+  assert.equal(last.chatId ?? null, null, 'nouvelle conversation');
+  assert.match(last.content, /Récapitulatif/);
+  assert.match(last.content, /fais la suite/);
+  assert.equal(fake.created, 2);
+});
+
+test('(occupé) France Student injoignable dès le premier message → 3 nouveaux essais, puis erreur « surcharge » qui dit la cause (l\'app réessaie seule)', async t => {
+  const { fake, gw } = await setup(t, { turns: [{ fail: 'network' }, { fail: 'network' }, { fail: 'network' }, { fail: 'network' }] });
+  const r = await call(gw, ccReq([user('salut')]));
+  assert.equal(r.status, 529);
+  assert.equal(r.json.error.type, 'overloaded_error');
+  assert.match(r.json.error.message, /connexion à France Student coupée/);
+  assert.match(r.json.error.message, /fs-cli app-diagnostic/);
+  assert.equal(fake.sent.length, 4, 'un envoi et trois nouveaux essais, pas plus');
+  assert.equal(fake.created, 0, 'aucune conversation créée, rien de perdu');
 });

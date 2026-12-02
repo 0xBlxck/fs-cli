@@ -22,6 +22,7 @@ export const MESSAGES = Object.freeze({
   expired: 'Session France Student expirée : lance « fs-cli --login » dans un autre terminal, puis renvoie ton message.',
   nativeOff: '(Ce modèle ne peut pas agir sur tes fichiers avec France Student : réponse en texte seul. Choisis un modèle Claude ou GPT avec /model.)',
   chatGone: '(La conversation France Student n\'est plus disponible : reprise dans une nouvelle conversation.)',
+  busyRestart: '(France Student n\'arrivait plus à répondre dans cette conversation : reprise dans une nouvelle, avec le résumé de celle-ci.)',
   contentPolicy: '(France Student a bloqué cette demande : filtre de contenu.)',
   firewallStripped: '(Le pare-feu de France Student a refusé ta demande avec le contexte que FS-CLI y joint (extrait du CLAUDE.md, rappels) : elle est renvoyée seule, sans ce contexte.)',
   firewallTrimmed: '(Le pare-feu de France Student a refusé une partie du contenu renvoyé au modèle : les lignes qu\'il prend pour une attaque (commandes système, balises script…) ne lui sont pas transmises, tout le reste oui.)',
@@ -234,6 +235,23 @@ export function errorKind(e) {
 }
 
 /**
+ * « France Student est occupé » avec la cause réelle (vu sur Discord : le message revenait en boucle sans que personne ne sache
+ * si c'était le réseau, le serveur ou le compte). → texte affiché par l'app ou Claude Code quand ils abandonnent leurs essais.
+ */
+export function busyMessage(e = null) {
+  const status = Number(e?.status) || 0, msg = String(e?.message || '');
+  const why = status === 429 ? 'trop de demandes en même temps chez France Student'
+    : status >= 500 ? `erreur ${status} du serveur de France Student`
+    : /Délai dépassé|ETIMEDOUT|timeout/i.test(msg) ? 'France Student ne répond pas (délai dépassé)'
+    : /ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(msg) ? 'pas d\'accès à internet, ou adresse de France Student introuvable'
+    : /ECONNREFUSED|ECONNRESET|socket|Réseau|ENETUNREACH/i.test(msg) ? 'connexion à France Student coupée'
+    : msg ? one(msg.replace(/^Erreur du serveur:\s*/, ''), 160) : '';
+  return why
+    ? `France Student ne répond pas pour l'instant (${why}). L'app réessaie toute seule ; si ça dure plus de quelques minutes, vérifie que le site marche, puis lance fs-cli app-diagnostic.`
+    : MESSAGES.busy;
+}
+
+/**
  * Réponse HTTP Anthropic pour une erreur survenue AVANT les en-têtes (jamais 401 ni 429 : Claude Code réessaierait mal).
  * → { status, type, message, headers } ; null si l'erreur se traite sans répondre (reconcile, native, gone… : l'appelant renvoie).
  */
@@ -242,7 +260,7 @@ export function httpErrorFor(kind, quota = null, e = null) {
     case 'daily': return { status: 400, type: 'invalid_request_error', message: limitMessage(quota?.resetText), headers: {} };
     case 'auth': return { status: 400, type: 'invalid_request_error', message: MESSAGES.expired, headers: {} };
     case 'disabled': return { status: 400, type: 'invalid_request_error', message: MESSAGES.accountDisabled, headers: {} };
-    case 'busy': return { status: 529, type: 'overloaded_error', message: MESSAGES.busy, headers: { 'retry-after': '5' } };
+    case 'busy': return { status: 529, type: 'overloaded_error', message: busyMessage(e), headers: { 'retry-after': '5' } };
     // 529 : l'app et Claude Code réessaient d'eux-mêmes (comme l'app officielle quand Anthropic sature) ; s'ils abandonnent, ce texte s'affiche
     case 'upstream': return { status: 529, type: 'overloaded_error', message: MESSAGES.upstreamLimit, headers: { 'retry-after': '20' } };
     // pare-feu : message déjà complet (cause + ligne à retirer), jamais coupé à 300 car. (vu : le conseil disparaissait, « ce pass… »)

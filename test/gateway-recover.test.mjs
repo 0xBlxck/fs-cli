@@ -225,3 +225,15 @@ test('errorKind / httpErrorFor : fournisseur du modèle saturé chez France Stud
   assert.equal(R.errorKind(Object.assign(new Error('429 Daily new chat limit reached'), { status: 429 })), 'daily', 'la limite du jour reste la limite du jour');
   assert.equal(R.errorKind(Object.assign(new Error('Erreur du serveur: 400 BAD_REQUEST "autre chose"'), { code: 'STREAM_FAILED' })), 'stream_failed');
 });
+
+test('(vu sur Discord) « France Student est occupé » dit maintenant pourquoi : réseau, délai, serveur, trop de demandes', () => {
+  const m = e => R.httpErrorFor('busy', null, e).message;
+  assert.match(m(Object.assign(new Error('Réseau: connect ECONNREFUSED 1.2.3.4:443'), { retry: true })), /connexion à France Student coupée/);
+  assert.match(m(Object.assign(new Error('getaddrinfo ENOTFOUND api.francestudent.org'), { retry: true })), /pas d'accès à internet/);
+  assert.match(m(Object.assign(new Error('Délai dépassé (aucune donnée depuis 150 s)'), { retry: true })), /délai dépassé/);
+  assert.match(m(Object.assign(new Error('502 BAD_GATEWAY'), { status: 502 })), /erreur 502 du serveur/);
+  assert.match(m(Object.assign(new Error('Too many requests'), { status: 429 })), /trop de demandes/);
+  assert.match(m(Object.assign(new Error('Réseau: socket hang up'), {})), /fs-cli app-diagnostic/);
+  assert.equal(R.httpErrorFor('busy').message, R.MESSAGES.busy, 'sans erreur connue : le message d\'avant');
+  assert.equal(R.httpErrorFor('busy', null, new Error('x')).status, 529);
+});

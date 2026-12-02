@@ -1,6 +1,11 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.63.2', items: [
+    'App Claude : quand France Student est occupé ou injoignable, la passerelle réessaie d’elle-même (2 s, 6 s, 15 s) au lieu de renvoyer l’erreur tout de suite ; si c’est la conversation elle-même que France Student n’arrive plus à traiter, la demande repart dans une conversation neuve avec le résumé',
+    'L’erreur « France Student est occupé » dit maintenant pourquoi : connexion coupée, délai dépassé, erreur du serveur, trop de demandes',
+    '`fs-cli app-diagnostic` teste la connexion à France Student et distingue réseau coupé, pare-feu et panne du serveur',
+  ] },
   { version: '3.63.1', items: [
     'Refus « le chat France Student ne peut pas servir de moteur à FS-CLI » : corrigé à la source. Les notes que FS-CLI joint aux demandes (dossier changé, interruption, guide ou serveur MCP qui correspond) portaient son nom, et ce nom faisait refuser GPT (testé en vrai : refus 3 fois sur 3 avec, 0 sur 3 sans)',
     'App Claude : le bac à sable de Cowork et Code a enfin accès au réseau (recherche par commande, pip, npm, plugins). Avant, l’app coupait tout et verrouillait le bac à sable de Claude Code. Relance `fs-cli app-install` une fois pour l’avoir',
