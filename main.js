@@ -1398,6 +1398,17 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
     }
     const ex = extractImagePaths(text, S.images.length);               // image glissée-déposée (chemin collé) → [Image #n]
     if (ex.paths.length) { text = ex.text; for (const p of ex.paths) if (!S.images.includes(p)) S.images.push(p); }
+    // GPT, conversation neuve : ta demande seule, sans les notes de FS-CLI. Le prompt système de France Student lui fait refuser
+    // les « protocoles d'outils » écrits dans le texte (client-tools.md) ; mesuré dans l'app le 02/12 : demande seule 5/5, avec le contexte 0/3.
+    // Après un compactage, le résumé reste (mesuré le 03/12 : GPT accepte les outils derrière le résumé, 4/4) ; ce sont les notes
+    // de FS-CLI ajoutées avec lui (contexte, préférences, skills) qui le faisaient refuser.
+    let gptSummary = null;
+    if (cfg.engine === 'native' && !S.chatId && !S.bareChat && isOpenAiModel(S) && cfg.gptBare !== false) {
+      gptSummary = S.pendingSummary; S.pendingSummary = null;
+      S.bareChat = true; S.ctxSent = true;
+    } else if (S.bareChat && S.chatId && !isOpenAiModel(S)) {            // conversation « demande seule » reprise par Claude : contexte de travail une fois
+      S.bareChat = false; S.ctxSent = false;
+    }
     // « … dans C:\Users\moi\Downloads\SITE » → les fichiers y seront écrits. Seulement d'après CE QUE TU AS TAPÉ : le fichier ouvert ou la
     // sélection de l'éditeur ne changent plus le dossier en silence (audit 17/11) ; jamais un dossier trop large ; un changement est annoncé.
     const dir = detectTargetDir(own);                                   // own : ce que tu as tapé (déclaré en haut de chatTurn)
@@ -1407,6 +1418,7 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
       println(was ? c.yellow(`  ＋ dossier cible changé : ${was} → ${dir}  (/target pour voir ou effacer)`) : c.dim(`  ＋ dossier cible : ${dir}  (/target pour voir ou effacer)`));
     }
     let message = buildMessage(text);
+    if (gptSummary) { message = `[Reprise : résumé de la conversation précédente (même session de travail), à garder comme contexte]\n${gptSummary}\n\n[Nouvelle demande de l'utilisateur]\n${message}`; println(c.dim('  ＋ résumé de la conversation précédente')); }
     if (S.images.length) message = await sendImages(message);          // images : envoyées sur Files v2 puis jointes au message
     if (cfg.engine === 'chat' && cfg.fileHint && FILE_INTENT.test(text)) {
       message += '\n\n' + formatHint();

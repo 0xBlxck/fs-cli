@@ -247,7 +247,7 @@ export async function runNative(S, userText, opts) {
   const firstTurn = !S.chatId;                                         // 1er message d'une conversation (pour la récupération des refus)
   let content = userText;
   // « Info de FS-CLI » : reconnu et masqué quand la conversation est reprise (sinon la note s'affiche comme un message de l'utilisateur)
-  if (S.notes.length) { content = `[Info : ${S.notes.join(' ')}]\n${content}`; S.notes = []; }
+  if (S.notes.length) { if (!S.bareChat) content = `[Info : ${S.notes.join(' ')}]\n${content}`; S.notes = []; }   // « demande seule » (GPT) : rien n'est ajouté
   S.sid ||= newSid();
   if (!S.chatId && cfg.tagChats !== false) content = tag(S.sid, S.tagRole || '') + content;   // agents de /team : « [abcd·w0] »
   const root = baseDir(S);

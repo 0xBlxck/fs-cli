@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { cfg, saveCfg, saveCfgKeys, upsertSession, loadSessions } from './config.js';
-import { fetchChat } from './api.js';
+import { fetchChat, compactChat } from './api.js';
 import { streamChat, fetchChatsList, deleteChat, findOrCreateFsProject, attachChatToProject, requestJson, listFsProjects, projectChats, deleteFsProjectSafely } from './api.js';
 import { fetchChatUsage, fetchUserUsage, contextPercent, describeChatUsage, describeUserUsage } from './account.js';
 import * as mem from './memory.js';
@@ -58,8 +58,20 @@ const compactPrompt = (extra = '') =>
 const compactSeed = summary =>
   'Reprise de session : voici le résumé de la conversation précédente. Garde-le comme contexte pour les prochaines demandes. Réponds seulement « Compris. ».\n\n' + summary;
 
-export async function compactSession(S, { instruction = '', signal, stream = streamChat } = {}) {
+export async function compactSession(S, { instruction = '', signal, stream = streamChat, official = stream === streamChat ? compactChat : null } = {}) {
   if (!S.chatId) throw new Error('aucune conversation à résumer');
+  // d'abord le compactage de France Student (POST /chats/{id}/context) : même conversation, rien d'injecté, pas une conversation
+  // de plus. GPT refusait la conversation neuve qui commençait par le résumé maison (« ne peut pas servir de moteur… », Discord 03/12).
+  // Le résumé maison reste en secours (refus de France Student) et pour /compact avec une consigne.
+  if (!instruction && official) {
+    ui.spinner.start('résumé de la conversation par France Student…');
+    let r = null;
+    try { r = await official(S.chatId); } finally { ui.spinner.stop(); }
+    if (r?.status >= 200 && r.status < 300) {
+      S.ctxPercent = null; S.lastPromptTokens = 0; S.needCompact = null;
+      return { official: true, chars: 0, previous: S.chatId, chatId: S.chatId, percent: null };
+    }
+  }
   // la nouvelle conversation compte dans la limite des 50 par jour : limite déjà atteinte → on ne paie même pas le résumé
   if ((cfg.dailyLimitHitAt || 0) >= lastReset()) throw new Error('limite des 50 nouvelles conversations atteinte aujourd\'hui : le résumé attendra la remise à zéro (rien n\'a été consommé)');
   const prev = S.chatId;
@@ -92,11 +104,11 @@ export async function maybeAutoCompact(S, signal, { stream } = {}) {
   const heavy = (S.lastPromptTokens || 0) >= compactLimit(S)    // chaque message renvoie tout l'historique : au-delà, il coûte trop
     || (!!S.needCompact && S.needCompact === S.chatId);           // demande arrêtée en cours de route par runNative (conversation trop chargée)
   if (!full && !heavy) return;
-  if ((cfg.dailyLimitHitAt || 0) >= lastReset()) return;                     // limite atteinte : pas de nouvelle conversation possible, on n'essaie pas
   println(c.yellow(full ? `  ⚠ contexte à ${Math.round(S.ctxPercent)} % — résumé automatique de la conversation` : `  ⚠ conversation lourde (≈${Math.round(S.lastPromptTokens / 1000)}k tokens envoyés à chaque message) — résumé automatique pour l'alléger`) + c.dim('  (/autocompact off pour désactiver)'));
   try {
     const r = await compactSession(S, { signal, ...(stream ? { stream } : {}) });
-    println(c.dim(`  ✓ conversation résumée (${r.chars} caractères) : la suite repart dans une conversation légère\n`));
+    println(c.dim(r.official ? '  ✓ conversation résumée par France Student : la suite continue dans la même conversation\n'
+      : `  ✓ conversation résumée (${r.chars} caractères) : la suite repart dans une conversation légère\n`));
   } catch (e) { println(c.yellow(`  compactage impossible : ${e.message}`)); }
 }
 
@@ -602,6 +614,7 @@ export async function extraCommand(cmd, arg, env) {
       if (!S.chatId) { println(c.dim('  aucune conversation à compacter')); return true; }
       await withAbort(async signal => {
         const r = await compactSession(S, { instruction: arg, signal });
+        if (r.official) { println(c.green('  ✓ ') + 'conversation résumée par France Student' + c.dim(' : la suite continue dans la même conversation')); return; }
         println(c.green('  ✓ ') + `conversation résumée (${r.chars} caractères)` + c.dim(' : ton prochain message part dans une conversation légère, avec ce résumé'));
         println(c.dim(`    l'ancienne reste disponible dans l'historique (${r.previous.slice(0, 8)}…)`));
       });

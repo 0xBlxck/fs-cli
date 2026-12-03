@@ -1,6 +1,10 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.5', items: [
+    'GPT dans le terminal et le panneau VS Code : une conversation neuve ne reçoit plus que ta demande, sans les notes de FS-CLI qui le faisaient refuser (mesuré le 03/12 : GPT-6.2 lance les commandes et écrit les fichiers du premier coup, 4 fois sur 4)',
+    'Compactage : celui de France Student d’abord, dans la même conversation (pas une conversation de plus sur tes 50 du jour). Avec GPT, France Student ne sait pas encore le faire : FS-CLI repart avec son résumé, mais sans ses notes, et GPT garde le fil au lieu de répondre « ne peut pas servir de moteur à un agent externe »',
+  ] },
   { version: '3.64.4', items: [
     'App Claude sous Windows : quand une nouvelle version sort pendant que tu utilises l’app, une fenêtre te propose « Mettre à jour maintenant ? ». Oui : c’est fait en une minute. Non : elle se fera toute seule plus tard. Une seule fois par version, plus besoin de PowerShell',
   ] },

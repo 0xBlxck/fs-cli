@@ -392,3 +392,33 @@ test('/team avec GPT Astra : l\'utilisateur choisit le modèle des agents (menu)
     assert.equal(S.agentId, main, 'ta conversation garde son modèle');
   }
 });
+
+test('compactage : celui de France Student d\'abord (même conversation, aucune conversation neuve) ; refusé → résumé maison ; consigne → résumé maison', async () => {
+  const { compactSession } = await import('../src/extra-commands.js');
+  const sent = [];
+  const stream = async req => { sent.push(req); return { text: 'Résumé : on corrigeait le login.' }; };
+  const mk = () => ({ chatId: 'chat-1', agentId: -1004, ctxPercent: 85, lastPromptTokens: 120000, needCompact: 'chat-1', notes: [] });
+
+  let S = mk();
+  const calls = [];
+  let r = await compactSession(S, { stream, official: async id => (calls.push(id), { status: 200 }) });
+  assert.equal(r.official, true);
+  assert.deepEqual(calls, ['chat-1']);
+  assert.equal(S.chatId, 'chat-1', 'même conversation');
+  assert.equal(S.pendingSummary, undefined, 'rien à injecter');
+  assert.equal(S.ctxPercent, null); assert.equal(S.lastPromptTokens, 0); assert.equal(S.needCompact, null);
+  assert.equal(sent.length, 0, 'pas de résumé demandé au modèle');
+
+  S = mk();
+  r = await compactSession(S, { stream, official: async () => ({ status: 422 }) });
+  assert.ok(!r.official);
+  assert.equal(S.chatId, null, 'secours : conversation légère au prochain message');
+  assert.match(S.pendingSummary, /on corrigeait le login/);
+  assert.equal(sent.length, 1);
+
+  S = mk(); sent.length = 0;
+  const never = async () => { throw new Error('ne doit pas être appelé'); };
+  r = await compactSession(S, { instruction: 'garde les chemins', stream, official: never });
+  assert.ok(!r.official);
+  assert.match(sent[0].content, /garde les chemins/);
+});
