@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:          # relancée par release.yml avant toute publication
 
 permissions:
   contents: read        # aucun droit d'écriture, aucun secret utilisé

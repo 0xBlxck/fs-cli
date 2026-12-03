@@ -1,0 +1,48 @@
+name: Publication
+
+# Un tag vX.Y.Z poussé : toute la CI (Windows, Mac, Linux), puis la version GitHub avec les installeurs et les notes tirées
+# de src/whatsnew.js (le lien « releases/latest/download/installer-fs-cli.cmd » du README ne casse plus).
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publication
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    uses: ./.github/workflows/ci.yml
+
+  publier:
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tag = version de package.json, commit présent sur main
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          test "$(node -p "require('./package.json').version")" = "$v" || { echo "::error::package.json n'est pas en $v"; exit 1; }
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::le commit du tag n'est pas sur main"; exit 1; }
+      - name: Notes tirées des nouveautés
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME" > notes.md
+      - name: Version GitHub avec les installeurs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" installer-fs-cli.cmd installer-fs-cli.sh --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" installer-fs-cli.cmd installer-fs-cli.sh --latest \
+              --title "v$(git log -1 --format=%s "$GITHUB_SHA")" --notes-file notes.md
+          fi

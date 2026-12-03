@@ -148,3 +148,14 @@ test('updateAll : Windows, app installée → passerelle arrêtée avant npm, re
   assert.equal(code, 0);
   assert.deepEqual(seq, ['stop', 'npm', 'panneau', 'restart']);
 });
+
+test('publication : notes tirées des nouveautés de la version du package, refus sans nouveautés', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const v = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+  const ok = spawnSync(process.execPath, [path.join(ROOT, 'scripts/release-notes.mjs'), `v${v}`], { encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(ok.stdout, /^- /);
+  assert.match(ok.stdout, /installer-fs-cli\.cmd/);
+  const none = spawnSync(process.execPath, [path.join(ROOT, 'scripts/release-notes.mjs'), '0.0.1'], { encoding: 'utf8' });
+  assert.equal(none.status, 1);
+});
