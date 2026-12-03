@@ -32,6 +32,8 @@ export const MESSAGES = Object.freeze({
   accountDisabled: 'Compte France Student désactivé : la passerelle ne peut plus rien envoyer. Vérifie ton compte sur le site de France Student.',
   giveUp: '(Le modèle a refusé d\'utiliser les outils : il n\'a rien lu ni modifié. Les modèles GPT de France Student refusent souvent les outils, c\'est leur règle. Choisis un modèle Claude (Sonnet ou Opus) dans le sélecteur de modèles de l\'app (ou /model sonnet dans Claude Code), puis renvoie ta demande.)',
   freshAfterRefusals: '(Cette conversation continue, mais son fil France Student repart à neuf : l\'ancien contenait des refus d\'utiliser les outils, que le modèle relisait à chaque message. Le résumé est en tête ; sur le site, c\'est une nouvelle conversation.)',
+  // note au modèle Claude qui reprend un fil où GPT a refusé (pas montrée à l'utilisateur)
+  otherModelRefused: '(Les réponses plus haut qui disent ne pas pouvoir utiliser les outils venaient d\'un autre modèle, qui n\'y avait pas accès. Toi, tu as run_command et les autres outils : utilise-les normalement pour cette demande.)',
   continueCut: 'Continue : ta réponse précédente a été coupée par une coupure réseau.',
   lost: '\n\n[FS-CLI] Connexion à France Student perdue. Renvoie ton message pour reprendre.',
   serverError: '\n\n[FS-CLI] Réponse interrompue par une erreur de France Student. Renvoie ton message pour réessayer.',

@@ -1501,6 +1501,31 @@ test('(vu en vrai, Discord 29/11) GPT et connecteur MCP nommé : rien n\'est joi
   checkInvariants(fake);
 });
 
+test('(vu en vrai le 03/12) conversation commencée avec GPT puis passée à Claude : Claude reçoit une fois le contexte de travail et le connecteur demandé à GPT', async t => {
+  const fsm = await import('node:fs');
+  const f = path.join(process.env.FS_CLI_HOME, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => fsm.rmSync(f, { force: true }));
+  const { fake, gw } = await setup(t, { turns: ['Oui.', 'Je regarde.', 'Voilà.'] });
+  const tools = [...structuredClone(BASE.body.tools || []),
+    { name: 'mcp__blender__get_objects_summary', description: 'Liste les objets de la scène Blender.', input_schema: { type: 'object', properties: {} } }];
+  const m = [user('fais un humain dans blender')];
+  const r1 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.doesNotMatch(fake.sent[0].content, /Contexte : dossier de travail/, 'GPT : la demande seule');
+  m.push(asst(r1), user('mcp connecté'));
+  const r2 = await call(gw, ccReq(m, { model: 'claude-opus-5-5', body: { tools } }));
+  const toClaude = fake.sent.at(-1).content;
+  assert.match(toClaude, /^Contexte : dossier de travail/, 'Claude : le contexte de travail en tête');
+  assert.match(toClaude, /serveur MCP « blender »[\s\S]*fs-mcp/, 'Claude : le connecteur demandé à GPT, avec fs-mcp');
+  assert.match(toClaude, /mcp connecté$/);
+  assert.doesNotMatch(toClaude, /^\[[0-9a-f]{4}·cc\]/, 'pas de seconde étiquette de conversation');
+  m.push(asst(r2), user('et alors ?'));
+  await call(gw, ccReq(m, { model: 'claude-opus-5-5', body: { tools } }));
+  assert.doesNotMatch(fake.sent.at(-1).content, /Contexte : dossier de travail|serveur MCP/, 'donnés une seule fois');
+  checkInvariants(fake);
+});
+
 test('(vu en vrai) image générée par GPT (« dessine un humain ») : enregistrée sur le PC et signalée, plus « aucune réponse » ; le modèle apprend où elle est', async t => {
   const { fake, gw, lines } = await setup(t, { turns: [{ text: '', images: [{ id: 'img12345678', url: '/chats/chat-1/files/img12345678', ext: 'png', contentType: 'image/png' }] }, 'Ok.'] });
   const saved = [];
@@ -1526,10 +1551,10 @@ test('image générée mais téléchargement impossible : message clair (visible
   checkInvariants(fake);
 });
 
-test('(vu en vrai) GPT refuse les outils, l\'utilisateur passe à Claude → chat neuf, récapitulatif SANS les refus, note ; conversation reprise exprès : jamais déplacée', async t => {
+test('(mesuré le 03/12) GPT refuse les outils, l\'utilisateur passe à Claude → même fil, note « le refus venait d\'un autre modèle » ; si Claude refuse à son tour → fil neuf sans les refus', async t => {
   const { fake, gw, lines } = await setup(t, {
     files: { [HELLO]: 'x\n' },
-    turns: ['Bonjour.', 'D\'accord.', REFUSAL, REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }],
+    turns: ['Bonjour.', 'D\'accord.', REFUSAL, REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }, 'Fini.', REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_2')] }],
   });
   const gpt = { model: 'gpt-6-luna' };
   const m = [user('salut')];
@@ -1541,18 +1566,24 @@ test('(vu en vrai) GPT refuse les outils, l\'utilisateur passe à Claude → cha
   assert.ok(r3.sse.text.startsWith(MESSAGES.giveUp));
   m.push(asst(r3), user('lis hello.txt stp'));
   const r4 = await call(gw, ccReq(m, { model: 'claude-sonnet-5-5' }));   // /model sonnet
-  assert.ok(r4.sse.text.startsWith(MESSAGES.freshAfterRefusals), r4.sse.text);
+  assert.doesNotMatch(r4.sse.text, /fil France Student repart à neuf/, 'pas de conversation en plus');
   assert.equal(r4.sse.toolUses.length, 1);
-  assert.equal(fake.registered.length, 2, 'un chat neuf');
-  const s = fake.sent.at(-1);
-  assert.equal(s.chatId, null);
-  assert.equal(s.agentId, -2003);
-  assert.match(s.content, /Récapitulatif de notre conversation précédente/);
-  assert.match(s.content, /Utilisateur : salut/);
-  assert.match(s.content, /Toi : Bonjour\./);
-  assert.doesNotMatch(s.content, /accéder à tes fichiers/, 'les refus de GPT ne sont pas rejoués à Claude');
-  assert.match(s.content, /lis hello\.txt stp$/);
-  assert.ok(lines.some(l => l.event === 'chat neuf' && /refus des outils/.test(l.raison)));
+  assert.equal(fake.registered.length, 1, 'même fil');
+  const s4 = fake.sent.at(-1);
+  assert.ok(s4.chatId, 'envoyé dans le fil existant');
+  assert.equal(s4.agentId, -2003);
+  assert.ok(s4.content.includes(MESSAGES.otherModelRefused), 'note : le refus venait d\'un autre modèle');
+  assert.match(s4.content, /lis hello\.txt stp$/);
+  assert.ok(lines.some(l => l.event === 'refus de GPT'));
+  m.push(asst(r4), results([r4.sse.toolUses[0].id, 'x']));
+  const r5 = await call(gw, ccReq(m, { model: 'claude-sonnet-5-5' }));
+  m.push(asst(r5), user('relis-le'));
+  const r6 = await call(gw, ccReq(m, { model: 'claude-sonnet-5-5' }));   // Claude refuse lui-même
+  m.push(asst(r6), user('relis-le stp'));
+  const r7 = await call(gw, ccReq(m, { model: 'claude-sonnet-5-5' }));   // filet de sécurité : fil neuf sans les refus
+  assert.ok(r7.sse.text.startsWith(MESSAGES.freshAfterRefusals), r7.sse.text);
+  assert.equal(fake.registered.length, 2, 'un chat neuf seulement quand Claude refuse lui-même');
+  assert.doesNotMatch(fake.sent.at(-1).content, /accéder à tes fichiers/, 'les refus ne sont pas rejoués');
   checkInvariants(fake);
 });
 

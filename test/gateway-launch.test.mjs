@@ -456,12 +456,15 @@ test('cli.js : aide (2 lignes), /claude dans l\'aide du terminal mais pas dans l
   assert.match(CLI, /case '\/claude':[^\n]*\n\s*return println\([^\n]*fs-cli claude/);
 });
 
-test('nouveautés : entrée 3.64.2 en tête, puis 3.64.1, 3.64.0, 3.63.4, 3.63.3, 3.63.2, 3.63.1, 3.63.0, 3.62.2, 3.62.1, 3.62.0, 3.61.3, 3.61.2, 3.61.1, 3.61.0, 3.60.0, 3.59.1, 3.59.0, 3.58.1, 3.58.0, 3.57.3, 3.57.2, 3.57.1, 3.57.0, 3.56.15, 3.56.14, 3.56.13, 3.56.12, 3.56.11, 3.56.10, 3.56.9, 3.56.8, 3.56.7, 3.56.6, 3.56.5, 3.56.4, 3.56.3, 3.56.2, 3.56.1, 3.56.0, 3.55.4, 3.55.3, 3.55.2, 3.55.1, 3.55.0, 3.54.4, 3.54.3, 3.54.2, 3.54.1, 3.54.0, 3.53.0, 3.52.2, 3.52.1, 3.52.0, 3.51.0, 3.50.0, 3.49.2, 3.49.1, 3.49.0, 3.48.2, 3.48.1 et 3.48.0', () => {
-  assert.equal(ALL_NEWS[0].version, '3.64.2');
-  assert.match(ALL_NEWS[0].items[0], /connecteur est bien activé/);
-  assert.equal(ALL_NEWS[1].version, '3.64.1');
-  assert.match(ALL_NEWS[1].items[0], /Cowork.*dossier du PC que tu acceptes/);
-  const WHATS_NEW = ALL_NEWS.slice(2);                                  // la suite : à partir de la 3.64.0
+test('nouveautés : entrée 3.64.3 en tête, puis 3.64.2, 3.64.1, 3.64.0, 3.63.4, 3.63.3, 3.63.2, 3.63.1, 3.63.0, 3.62.2, 3.62.1, 3.62.0, 3.61.3, 3.61.2, 3.61.1, 3.61.0, 3.60.0, 3.59.1, 3.59.0, 3.58.1, 3.58.0, 3.57.3, 3.57.2, 3.57.1, 3.57.0, 3.56.15, 3.56.14, 3.56.13, 3.56.12, 3.56.11, 3.56.10, 3.56.9, 3.56.8, 3.56.7, 3.56.6, 3.56.5, 3.56.4, 3.56.3, 3.56.2, 3.56.1, 3.56.0, 3.55.4, 3.55.3, 3.55.2, 3.55.1, 3.55.0, 3.54.4, 3.54.3, 3.54.2, 3.54.1, 3.54.0, 3.53.0, 3.52.2, 3.52.1, 3.52.0, 3.51.0, 3.50.0, 3.49.2, 3.49.1, 3.49.0, 3.48.2, 3.48.1 et 3.48.0', () => {
+  assert.equal(ALL_NEWS[0].version, '3.64.3');
+  assert.match(ALL_NEWS[0].items[0], /passée à Claude/);
+  assert.match(ALL_NEWS[0].items[1], /même fil/);
+  assert.equal(ALL_NEWS[1].version, '3.64.2');
+  assert.match(ALL_NEWS[1].items[0], /connecteur est bien activé/);
+  assert.equal(ALL_NEWS[2].version, '3.64.1');
+  assert.match(ALL_NEWS[2].items[0], /Cowork.*dossier du PC que tu acceptes/);
+  const WHATS_NEW = ALL_NEWS.slice(3);                                  // la suite : à partir de la 3.64.0
   const [, , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , m, z, y, x, u, s, r, p, e, g, w, n, v] = WHATS_NEW;
   assert.equal(WHATS_NEW[0].version, '3.64.0');
   assert.match(WHATS_NEW[0].items[0], /seulement|que quand ta demande en a besoin/);

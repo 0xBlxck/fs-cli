@@ -1,6 +1,10 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.3', items: [
+    'App Claude : une conversation commencée avec GPT puis passée à Claude marche enfin avec les connecteurs. Claude reçoit le dossier de travail et le mode d’emploi du connecteur demandé (vu le 03/12 : Claude ne trouvait pas Blender, puis a lu la scène)',
+    'Retour à Claude après un refus de GPT : la conversation reste dans le même fil France Student, au lieu d’en ouvrir un nouveau à chaque fois (mesuré le 03/12 : 4 fois sur 4, Claude travaille normalement dans le même fil). Une conversation de moins sur tes 50 du jour à chaque aller-retour',
+  ] },
   { version: '3.64.2', items: [
     'App Claude avec un modèle GPT : quand tu demandes un connecteur (Blender, Roblox Studio…), le message dit clairement que le connecteur est bien activé mais que les modèles GPT de France Student n’ont pas le droit de s’en servir, et qu’il faut choisir un modèle Claude en bas à droite (avant, on croyait que le connecteur était en panne)',
   ] },

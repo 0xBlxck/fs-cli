@@ -781,7 +781,15 @@ export function createGateway(deps, opts = {}) {
     // GPT : jamais de fil neuf pour un refus (mesuré le 02/12 : GPT refuse aussi un fil neuf amorcé par un résumé, 4 fois sur 4 ;
     // ça ne faisait que gaspiller une conversation à chaque fois). Le refus reste reconnu et l'utilisateur reçoit le message clair.
     const refusedFp = !fresh && kind !== 'rewind' && u.text && agent.provider !== 'openai' ? lastRefusalFp(turns, ia) : null;
-    if (refusedFp && conv.refusalResetFp !== refusedFp && (Number(conv.refusalResets) || 0) < 2 && q.remaining > 10 && !q.limitHit) {
+    // refus écrit par GPT dans ce fil, Claude prend la suite : même fil, avec une note qui dit d'où vient le refus (pas de
+    // conversation France Student en plus). Mesuré en vrai le 03/12 (voir test/gateway-flow.test.mjs).
+    if (refusedFp && conv.refusalResetFp !== refusedFp && conv.answeredBy === 'openai' && conv.chatId) {
+      conv.refusalResetFp = refusedFp;
+      conv.notes = [...(conv.notes || []), MESSAGES.otherModelRefused];
+      const said = turns.slice(0, ia + 1).filter(t => t.role === 'user').map(t => t.text || '').join('\n');
+      for (const s of mcpNamed(said, tools).filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...conv.notes, mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
+      line({ event: 'refus de GPT', suite: 'même fil, note pour Claude' });
+    } else if (refusedFp && conv.refusalResetFp !== refusedFp && (Number(conv.refusalResets) || 0) < 2 && q.remaining > 10 && !q.limitHit) {
       conv.refusalResetFp = refusedFp;
       conv.refusalResets = (Number(conv.refusalResets) || 0) + 1;
       resetChat(conv);
@@ -894,7 +902,10 @@ export function createGateway(deps, opts = {}) {
         conv.gptMcpWarned = [...(conv.gptMcpWarned || []), ...named];
       }
     } else if (cls.kind !== 'memory') {
-      for (const s of mcpNamed(u.text, tools).filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
+      // conversation commencée avec GPT puis passée à Claude : les connecteurs que GPT ne pouvait pas utiliser sont expliqués à
+      // Claude (vu le 03/12 : « mcp connecté » après une demande Blender faite à GPT, Claude n'avait aucun moyen de joindre Blender)
+      const wanted = [...new Set([...mcpNamed(u.text, tools), ...(conv.bare ? (conv.gptMcpWarned || []).filter(s => mcpBrief(s, tools)) : [])])];
+      for (const s of wanted.filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
       aiguillage(conv, u.text, body, tools, env);
     }
     // notes de mémoire de l'app (MEMORY.md, jointes par Claude Code au premier message) : dans le préambule d'un chat neuf,
@@ -953,6 +964,8 @@ export function createGateway(deps, opts = {}) {
       },
     };
     const result = await runFsTurn(conv, send, reply, ctx);
+    if (result.accepted && send.unbare) conv.bare = false;              // contexte de travail donné au modèle Claude qui prend la suite
+    if (result.accepted) conv.answeredBy = agent.provider;              // qui a écrit les dernières réponses de ce fil (refus de GPT)
     if (result.accepted && memHash) conv.memoryHash = memHash;
     if (result.accepted && memBriefed) conv.memoryBriefed = true;
     if (cls.kind === 'memory' && result.accepted && conv.chatId && readMemoryChat(dir) !== conv.chatId) saveMemoryChat(dir, conv.chatId);

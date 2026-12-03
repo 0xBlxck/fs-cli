@@ -114,9 +114,9 @@ export function buildSend(conv, delta, agent, env, extras = {}) {
   ];
   const send = { agentId: agent.agentId, chatId: conv.chatId || null, webSearch: !!extras.web };
   if (agent.native) send.clientTools = conv.planMode ? [...READ_TOOLS] : [...CLIENT_TOOLS];
-  const pre = () => preamble(env, {
+  const pre = (bare = !!conv.bare) => preamble(env, {
     sid: conv.sid, claudeMd: u.claudeMd, provider: agent.provider, shellTool: extras.shellTool, date: extras.date ?? u.date, claudeTools: extras.claudeTools || '',
-    forceClaudeMd: !!extras.forceClaudeMd, bare: !!conv.bare, memory: extras.memory || '',
+    forceClaudeMd: !!extras.forceClaudeMd, bare, memory: extras.memory || '',
   });
   if (!send.chatId) {
     const head = conv.bare ? tag(conv.sid, 'cc') : pre();
@@ -134,8 +134,12 @@ export function buildSend(conv, delta, agent, env, extras = {}) {
     // GPT en « demande seule » : pas de note de dossier/shell/CLAUDE.md non plus (mesuré le 03/12 : la moindre ligne de
     // contexte, même « mes commandes passent par bash », fait refuser GPT-6.2 Sol une fois sur deux ; demande seule : 2/2)
     const quiet = extras.borrowed || (conv.bare && agent.provider === 'openai');
-    const allNotes = quiet ? notes : [...changeNotes(conv, env, u, agent, extras), ...notes];
-    const text = [allNotes.join('\n'), u.text].filter(Boolean).join('\n\n');
+    // chat commencé avec GPT en « demande seule », repris par Claude : le contexte de travail (dossier, shell, CLAUDE.md) une fois
+    const lift = !!conv.bare && agent.provider !== 'openai' && !extras.borrowed;
+    if (lift) Object.defineProperty(send, 'unbare', { value: true, enumerable: false, configurable: true });
+    const context = lift ? pre(false).slice(tag(conv.sid || '0000', 'cc').length).trimEnd() : '';
+    const allNotes = quiet ? notes : [...(lift ? [] : changeNotes(conv, env, u, agent, extras)), ...notes];
+    const text = [context, allNotes.join('\n'), u.text].filter(Boolean).join('\n\n');
     if (extras.borrowed) {
       const head = conv.bare ? tag(conv.sid, 'cc') : pre();
       // conversation en cours qui repart dans un chat emprunté (limite du jour) : son récapitulatif suit, avec la note « suite
