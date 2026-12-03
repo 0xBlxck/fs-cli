@@ -798,6 +798,7 @@ export async function runGatewayCmd(argv, io = {}) {
           firstMs: Number(process.env.FS_CLI_AUTO_UPDATE_FIRST_MS) || undefined,      // tests réels : première vérification plus tôt
           allowed: () => U.autoUpdateAllowed({ root: ROOT, cfgValue: cfg.autoUpdate, unitExists: !!posixUnit && fs.existsSync(posixUnit) }),
           launch: () => AU.launchAutoUpdate({ cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), home: HOME_DIR }),
+          ask: version => AU.askUpdate({ version, home: HOME_DIR }),
         });
         stopSync = () => { stopLoop(); refresher.stop(); stopAuto(); };
         file.line({ event: 'app-sync', démarrée: true });

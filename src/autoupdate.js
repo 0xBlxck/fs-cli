@@ -18,13 +18,20 @@ export const QUIET_MS = 15 * 60_000;
 export function startAutoUpdate(d) {
   if (!d.allowed()) return () => {};
   let running = false, done = false;
+  const asked = new Set();
   const tick = async () => {
     if (running || done) return;
     running = true;
     try {
-      if (d.activity?.busy(QUIET_MS)) return;                         // une demande en cours ou récente : plus tard
       const u = await d.check().catch(() => null);
       if (!u?.newer) return;
+      if (d.activity?.busy(QUIET_MS)) {                               // l'app sert en ce moment : fenêtre « maintenant ? », une fois par version
+        if (!d.ask || asked.has(u.latest)) return;
+        asked.add(u.latest);
+        const now = await d.ask(u.latest).catch(() => false);
+        d.log({ event: 'mise-à-jour-proposée', vers: u.latest, réponse: now ? 'maintenant' : 'plus tard' });
+        if (!now || done) return;                                      // « plus tard » : faite seule quand l'app sera au repos
+      }
       d.log({ event: 'mise-à-jour-auto', vers: u.latest, de: u.current });
       done = true;                                                     // la mise à jour arrête puis relance cette passerelle
       d.launch();
@@ -34,6 +41,25 @@ export function startAutoUpdate(d) {
   const t2 = (d.every ?? setInterval)(tick, d.everyMs ?? EVERY_MS);
   t1?.unref?.(); t2?.unref?.();
   return () => { done = true; (d.clear ?? clearTimeout)(t1); (d.clearEvery ?? clearInterval)(t2); };
+}
+
+/**
+ * Fenêtre Windows « Mettre à jour maintenant ? » (Oui / Non, fermée seule au bout de 10 min), une fois par version même
+ * après un redémarrage de la passerelle (~/.fs-cli/update-popup.json). → true si « Oui ». Autres systèmes : false.
+ */
+export function askUpdate({ version, home, platform = process.platform, run = spawn }) {
+  const file = path.join(home, 'update-popup.json');
+  try { if (JSON.parse(fs.readFileSync(file, 'utf8')).version === version) return Promise.resolve(false); } catch {}
+  if (platform !== 'win32') return Promise.resolve(false);
+  try { fs.writeFileSync(file, JSON.stringify({ version, at: Date.now() })); } catch {}
+  const texte = `Une nouvelle version de FS-CLI est disponible (${version}).\n\nLa mettre à jour maintenant ? L'app Claude sera indisponible environ une minute.\n\nNon : elle se fera toute seule plus tard, quand tu ne te sers pas de l'app.`;
+  // texte passé par l'environnement (pas de guillemets à échapper) ; 4 = Oui/Non, 64 = information, 4096 = au premier plan
+  return new Promise(resolve => {
+    const child = run('powershell.exe', ['-NoProfile', '-Command', 'exit (New-Object -ComObject WScript.Shell).Popup($env:FSCLI_TEXTE, 600, $env:FSCLI_TITRE, 4 + 64 + 4096)'],
+      { windowsHide: true, stdio: 'ignore', env: { ...process.env, FSCLI_TEXTE: texte, FSCLI_TITRE: `FS-CLI ${version}` } });
+    child.on('error', () => resolve(false));
+    child.on('exit', code => resolve(code === 6));                    // 6 = Oui, 7 = Non, -1 = fermée seule
+  });
 }
 
 /** « node cli.js update --auto » détaché, sortie dans ~/.fs-cli/update.log (survit à l'arrêt de la passerelle) */

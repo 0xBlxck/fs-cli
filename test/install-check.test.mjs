@@ -136,6 +136,42 @@ test('startAutoUpdate : nouvelle version + passerelle au repos → lancée une f
   assert.equal(none, 0);
 });
 
+test('startAutoUpdate : app en service + nouvelle version → fenêtre « maintenant ? » une fois par version ; Oui → lancée ; Non → plus tard', async () => {
+  const mk = answer => {
+    const timers = [], launched = [], asked = [];
+    A.startAutoUpdate({ allowed: () => true, activity: { busy: () => true }, check: async () => ({ newer: true, latest: '9.9.9', current: '1.0.0' }),
+      ask: async v => (asked.push(v), answer), launch: () => launched.push(1), log: () => {},
+      setTimer: fn => (timers.push(fn), 0), every: fn => (timers.push(fn), 0), clear: () => {}, clearEvery: () => {} });
+    return { timers, launched, asked };
+  };
+  const no = mk(false);
+  await no.timers[0](); await no.timers[1]();
+  assert.deepEqual(no.asked, ['9.9.9'], 'demandé une seule fois pour cette version');
+  assert.equal(no.launched.length, 0, 'Non : rien tout de suite');
+  const yes = mk(true);
+  await yes.timers[0]();
+  assert.equal(yes.launched.length, 1, 'Oui : lancée tout de suite');
+});
+
+test('askUpdate : fenêtre Windows Oui/Non (texte par l\'environnement), une fois par version, rien hors Windows', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-popup-'));
+  try {
+    const { EventEmitter } = await import('node:events');
+    const calls = [];
+    const run = (cmd, args, opts) => { calls.push({ cmd, args, opts }); const c = new EventEmitter(); setImmediate(() => c.emit('exit', 6)); return c; };
+    assert.equal(await A.askUpdate({ version: '9.9.9', home, platform: 'darwin', run }), false);
+    assert.equal(calls.length, 0, 'pas de fenêtre hors Windows');
+    assert.equal(await A.askUpdate({ version: '9.9.9', home, platform: 'win32', run }), true, '6 = Oui');
+    assert.equal(calls[0].cmd, 'powershell.exe');
+    assert.match(calls[0].args.at(-1), /WScript\.Shell\)\.Popup\(\$env:FSCLI_TEXTE, 600, \$env:FSCLI_TITRE/);
+    assert.match(calls[0].opts.env.FSCLI_TEXTE, /nouvelle version de FS-CLI est disponible \(9\.9\.9\)/);
+    assert.equal(await A.askUpdate({ version: '9.9.9', home, platform: 'win32', run }), false, 'déjà demandé pour cette version');
+    assert.equal(calls.length, 1);
+    const no = (cmd, args, opts) => { const c = new EventEmitter(); setImmediate(() => c.emit('exit', 7)); return c; };
+    assert.equal(await A.askUpdate({ version: '9.9.10', home, platform: 'win32', run: no }), false, '7 = Non');
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('updateAll : Windows, app installée → passerelle arrêtée avant npm, relancée après', async () => {
   const seq = [];
   const app = { stop: async () => { seq.push('stop'); return true; }, restart: async () => { seq.push('restart'); return true; } };
