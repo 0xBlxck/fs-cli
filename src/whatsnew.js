@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.2', items: [
+    'App Claude avec un modèle GPT : quand tu demandes un connecteur (Blender, Roblox Studio…), le message dit clairement que le connecteur est bien activé mais que les modèles GPT de France Student n’ont pas le droit de s’en servir, et qu’il faut choisir un modèle Claude en bas à droite (avant, on croyait que le connecteur était en panne)',
+  ] },
   { version: '3.64.1', items: [
     'App Claude (Cowork) : un dossier du PC que tu acceptes en cours de tâche est enfin utilisable par les commandes (vu le 03/12 : « lis mon dossier Téléchargements » échouait). Lister un dossier se fait dans le Linux de Cowork au lieu de parcourir tout le dossier (fini « Ripgrep search timed out after 20 seconds ») ; un chemin Windows écrit dans une commande est traduit ; une commande PowerShell reçoit tout de suite « c’est un Linux, voici les chemins »',
   ] },

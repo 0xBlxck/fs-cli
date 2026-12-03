@@ -27,7 +27,13 @@ import { hookVerdict } from '../goal.js';
 import { readImports } from '../fsexport.js';
 
 /** connecteur MCP demandé avec un modèle GPT de France Student (qui refuse les outils externes) */
-export const gptMcpNote = servers => `(Les modèles GPT de France Student refusent les connecteurs MCP de ton PC (${servers.join(', ')}) : c'est une règle de France Student. Pour ça, choisis un modèle Claude.)`;
+// (03/12 : l'ancien texte, « GPT refuse les connecteurs », faisait croire que le connecteur était en panne)
+export const gptMcpNote = servers => {
+  const list = servers.join(', ');
+  return servers.length > 1
+    ? `(Les connecteurs ${list} sont bien activés, mais les modèles GPT de France Student n'ont pas le droit de s'en servir. Pour ${list}, choisis un modèle Claude en bas à droite.)`
+    : `(Le connecteur ${list} est bien activé, mais les modèles GPT de France Student n'ont pas le droit de s'en servir. Pour ${list.charAt(0).toUpperCase() + list.slice(1)}, choisis un modèle Claude en bas à droite.)`;
+};
 import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
 import { planTeam, teamUses, teamReport } from './team.js';
 import { MEMORY_MIN_MS, memoryDirFrom, memoryFromMessages, memoryIndexFromSystem, memoryHowTo, memoryExcerpt, memoryNote, memoryInstruction, recentExchanges, readMemoryChat, saveMemoryChat } from './memory.js';
@@ -879,6 +885,8 @@ export function createGateway(deps, opts = {}) {
     // GPT de France Student : ses consignes FS lui font refuser tout ce qui ressemble à un outil externe (MCP, fs-mcp, guide à
     // suivre) et il refusait alors TOUTE la demande (vu en vrai, Discord 29/11) : rien n'est joint, un connecteur nommé est
     // signalé à l'utilisateur. Les modèles Claude gardent les connecteurs et l'aiguillage.
+    // (remesuré le 03/12 : note du connecteur jointe, puis formulation neutre sans « MCP » ni nom de programme : GPT-6.2 Sol et
+    // Astra refusent toujours de piloter un programme du PC, « le chat France Student ne peut pas piloter l'outil externe »)
     if (agent?.provider === 'openai') {
       const named = mcpNamed(u.text, tools);
       if (named.length && !(conv.gptMcpWarned || []).some(x => named.includes(x))) {

@@ -1490,7 +1490,7 @@ test('(vu en vrai, Discord 29/11) GPT et connecteur MCP nommé : rien n\'est joi
   const r1 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
   assert.equal(fake.sent[0].agentId, -1004);
   assert.doesNotMatch(fake.sent[0].content, /Info de FS-CLI|fs-mcp|serveur MCP/, 'rien sur le connecteur pour GPT');
-  assert.match(r1.sse.text, /^\(Les modèles GPT de France Student refusent les connecteurs MCP de ton PC \(blender\)/);
+  assert.match(r1.sse.text, /^\(Le connecteur blender est bien activé, mais les modèles GPT de France Student n'ont pas le droit de s'en servir\. Pour Blender, choisis un modèle Claude en bas à droite\.\)/);
   assert.match(r1.sse.text, /Oui\.$/);
   m.push(asst(r1), user('et avec blender maintenant ?'));
   const r2 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
