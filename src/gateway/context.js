@@ -59,6 +59,21 @@ export function sandboxOf(sys) {
   return mounts.length ? { mounts } : null;
 }
 
+/** Cowork : dossiers acceptés en cours de session, lus dans les réponses de request_cowork_directory → [{ host, guest }] */
+export function connectedFolders(messages) {
+  const out = [];
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (!Array.isArray(m?.content)) continue;
+    for (const b of m.content) {
+      if (b?.type !== 'tool_result') continue;
+      const t = typeof b.content === 'string' ? b.content : Array.isArray(b.content) ? b.content.map(x => x?.text || '').join('\n') : '';
+      const r = /Folder connected:\s*([^\r\n]+?)\s*(?:\r?\n|$)[\s\S]*?appears at\s+(\/sessions\/\S+?)\.?(?:\s|$)/.exec(t);
+      if (r) out.push({ host: r[1].trim().replace(/[\\/]+$/, ''), guest: r[2].replace(/\/+$/, '') });
+    }
+  }
+  return out;
+}
+
 export function extractEnv(system, fallbackCwd = process.cwd(), messages = null) {
   const sys = envSource(system, messages);
   const sandbox = sandboxOf(sys);
@@ -73,6 +88,16 @@ export function extractEnv(system, fallbackCwd = process.cwd(), messages = null)
       if (sandbox.mounts.some(m => norm(m.host) === norm(d))) continue;
       const name = String(d).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
       if (name) sandbox.mounts.push({ host: String(d).replace(/[\\/]+$/, ''), guest: `${root}/${name}`, readOnly: false, outputs: false, inferred: true });
+    }
+  }
+  // dossier accepté en cours de session (request_cowork_directory) : Cowork donne son chemin exact dans le Linux isolé
+  // (« Folder connected: C:\…\Downloads … this folder appears at /sessions/x/mnt/Downloads ») ; il prime sur la déduction
+  if (sandbox) {
+    const norm = p => String(p).replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+    for (const c of connectedFolders(messages)) {
+      const old = sandbox.mounts.find(m => norm(m.host) === norm(c.host));
+      if (old) { if (old.inferred) { old.guest = c.guest; delete old.inferred; } continue; }
+      sandbox.mounts.push({ host: c.host, guest: c.guest, readOnly: false, outputs: false });
     }
   }
   const cwd = outputs || line(sys, /^\s*-?\s*Primary working directory:\s*(.+)$/m) || fallbackCwd;

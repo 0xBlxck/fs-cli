@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.1', items: [
+    'App Claude (Cowork) : un dossier du PC que tu acceptes en cours de tâche est enfin utilisable par les commandes (vu le 03/12 : « lis mon dossier Téléchargements » échouait). Lister un dossier se fait dans le Linux de Cowork au lieu de parcourir tout le dossier (fini « Ripgrep search timed out after 20 seconds ») ; un chemin Windows écrit dans une commande est traduit ; une commande PowerShell reçoit tout de suite « c’est un Linux, voici les chemins »',
+  ] },
   { version: '3.64.0', items: [
     'Recherche web : GPT ne la reçoit plus que quand ta demande en a besoin (actualité, dernière version, prix, météo, lien public, « cherche sur le web »…), et jamais quand tu écris « sans chercher ». Mesuré le 02/12 : GPT cherchait dans 58 réponses sur 97 sans raison, ce qui rendait ses réponses 2 à 7 fois plus longues et plus lentes. Claude la garde à chaque message',
     '`/web toujours` pour laisser la recherche à GPT à chaque message, `/web auto` pour revenir au mode par défaut (aussi dans le panneau VS Code et dans l’app Claude)',

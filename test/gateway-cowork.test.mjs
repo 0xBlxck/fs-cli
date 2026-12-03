@@ -98,6 +98,39 @@ test('run_command → commande dans le Linux isolé (placée dans le dossier mon
   assert.equal(T.hostPath('/etc/hosts', env), null);
 });
 
+test('(vu le 03/12) dossier accepté en cours de session : chemin Linux lu dans la réponse de Cowork ; lister = ls là-bas ; commande PowerShell → réponse claire', () => {
+  const b = body();
+  // réponse réelle de request_cowork_directory (app Claude, 03/12/2026), avec un chemin fictif
+  const RESULT = 'Folder connected: C:\\Users\\bob\\Downloads\n\nUse this exact path with Read/Write/Edit/Grep/Glob.\n\nFor mcp__workspace__bash ONLY, this folder appears at /sessions/calm-fox/mnt/Downloads. Do NOT pass that /sessions/… form to Read/Write/Edit/Grep/Glob — those run on the host, where that path does not exist.\n\nRead/Write/Edit/Grep/Glob can use this folder immediately.';
+  b.messages.push({ role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'mcp__cowork__request_cowork_directory', input: { path: 'C:\\Users\\bob\\Downloads' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: [{ type: 'text', text: RESULT }] }] });
+  const env = extractEnv(b.system, 'C:\\ailleurs', b.messages);
+  assert.equal(T.guestPath('C:\\Users\\bob\\Downloads\\a.pdf', env), '/sessions/calm-fox/mnt/Downloads/a.pdf');
+  const ctx = { env, tools: TOOLS, readSet: { sessionId: 's', paths: {} }, sessionId: 's', fsExists: () => false, chatId: 'chat-1' };
+  const r = T.planToolUses([
+    { callId: 'a', name: 'list_directory', arguments: { path: 'C:\\Users\\bob\\Downloads' } },
+    { callId: 'b', name: 'run_command', arguments: { command: "powershell -NoProfile -Command \"Get-ChildItem -LiteralPath 'C:\\Users\\bob\\Downloads'\"" } },
+    { callId: 'c', name: 'run_command', arguments: { command: "ls -la 'C:\\Users\\bob\\Downloads' | head" } },
+    { callId: 'd', name: 'list_directory', arguments: { path: 'C:\\Users\\bob\\Bureau' } },
+  ], ctx);
+  assert.deepEqual(r.uses[0], { id: r.uses[0].id, name: 'mcp__workspace__bash', input: { command: "ls -la -- '/sessions/calm-fox/mnt/Downloads'" } }, 'plus de Glob « * » sur tout le dossier');
+  const ps = r.pending.find(p => p.callId === 'b');
+  assert.equal(ps.local.isError, true);
+  assert.match(ps.local.output, /« powershell » n'existe pas ici : run_command s'exécute dans un Linux \(bash\)/);
+  assert.match(ps.local.output, /C:\\Users\\bob\\Downloads = \/sessions\/calm-fox\/mnt\/Downloads/);
+  assert.doesNotMatch(ps.local.output, /FS-CLI|fs-cli|France Student/, 'pas de nom de programme (refus de GPT, 3.63.1)');
+  assert.equal(r.uses[1].input.command, "cd '/sessions/calm-fox/mnt/outputs' && ls -la '/sessions/calm-fox/mnt/Downloads' | head", 'chemin du PC → chemin du Linux');
+  assert.equal(r.uses[2].name, 'Glob', 'dossier non monté : comme avant');
+  // (vu le 03/12) chemin entre guillemets doubles DANS un script entre guillemets simples : mêmes guillemets gardés
+  const js = `node -e 'const fs=require("fs"); const p=["C:\\\\Users\\\\bob\\\\Downloads","/mnt/c/x"].find(p=>fs.existsSync(p)); console.log(p)'`;
+  assert.equal(T.guestPathsIn(js.replace(/\\\\/g, '\\'), env), `node -e 'const fs=require("fs"); const p=["/sessions/calm-fox/mnt/Downloads","/mnt/c/x"].find(p=>fs.existsSync(p)); console.log(p)'`);
+  assert.equal(T.guestPathsIn('cat C:\\Users\\bob\\Downloads\\a.txt', env), 'cat /sessions/calm-fox/mnt/Downloads/a.txt');
+  assert.equal(T.guestPathsIn('cat C:\\Users\\bob\\Bureau\\a.txt', env), 'cat C:\\Users\\bob\\Bureau\\a.txt', 'non monté : inchangé');
+  assert.equal(T.windowsShellIn("cd '/x' && pwsh -c ls"), 'pwsh');
+  assert.equal(T.windowsShellIn('cmd /c dir'), 'cmd');
+  assert.equal(T.windowsShellIn('ls -la && cat a.txt'), null);
+});
+
 test('document du site : page HTML → écrite puis ouverte en artefact ; autre fichier → écrit puis présenté en carte ; sans ces outils (fs claude) rien de plus', () => {
   const b = body();
   const env = extractEnv(b.system, 'C:\\ailleurs', b.messages);

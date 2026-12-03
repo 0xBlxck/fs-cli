@@ -263,6 +263,30 @@ export function guestPath(abs, env) {
     .sort((x, y) => y.host.length - x.host.length)[0];
   return hit ? hit.guest + a.slice(slashes(hit.host).length) : null;
 }
+/** Cowork : chemins du PC écrits dans une commande (« ls 'C:\Users\x\Downloads' ») → chemins du Linux isolé, s'ils y sont montés */
+export function guestPathsIn(command, env) {
+  if (!env?.sandbox?.mounts?.length) return command;
+  // mêmes guillemets qu'avant : le chemin peut être DANS une autre chaîne (node -e '… "C:\x" …') ; des guillemets simples
+  // à la place de doubles y fermaient le script (vu le 03/12 : « Invalid regular expression flags »)
+  return String(command).replace(/(['"])([A-Za-z]:[\\/][^'"]*)\1|(?<![\w/])([A-Za-z]:[\\/][^\s'"|;&<>()]*)/g, (all, q, quoted, bare) => {
+    const g = guestPath(quoted ?? bare, env);
+    if (!g) return all;
+    if (q === '"') return /["$`\\]/.test(g) ? all : `"${g}"`;
+    if (q === "'") return g.includes("'") ? all : `'${g}'`;
+    return /^[\w./+@%:,=-]+$/.test(g) ? g : all;                       // sans guillemets : seulement un chemin sans caractère spécial
+  });
+}
+/** Cowork : commande écrite pour Windows (PowerShell, cmd) envoyée au Linux isolé → nom du programme, sinon null */
+export function windowsShellIn(command) {
+  const s = String(command || '').replace(/^\s*cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*&&\s*/, '');
+  const m = /^\s*(powershell(?:\.exe)?|pwsh(?:\.exe)?|cmd(?:\.exe)?(?=\s+\/[ck]\b)|Get-ChildItem|Get-Content|Set-Content|Select-Object|Get-Item|Test-Path|dir(?=\s+[A-Za-z]:\\))\b/i.exec(s);
+  return m ? m[1] : null;
+}
+/** réponse au modèle : le shell est un Linux, avec les dossiers et leur chemin là-bas (sans nom de programme : voir 3.63.1) */
+export function sandboxShellHint(name, env) {
+  const list = (env?.sandbox?.mounts || []).slice(0, 8).map(m => `${m.host} = ${m.guest}`).join(' ; ');
+  return `« ${name} » n'existe pas ici : run_command s'exécute dans un Linux (bash), pas sous Windows. Utilise les commandes Linux (ls, cat, find, grep…) avec les chemins Linux.${list ? ` Dossiers : ${list}.` : ''}`;
+}
 /** Cowork : chemin du Linux isolé (« /sessions/nom/mnt/outputs/a.txt ») → chemin du PC, pour les outils de fichiers */
 export function hostPath(p, env) {
   const mounts = env?.sandbox?.mounts;
@@ -449,6 +473,14 @@ function listUse(args, ctx, avail, shell) {
     const command = `Get-ChildItem -LiteralPath ${psq(abs)} -Force -Depth ${d - 1} | Select-Object -First 500 FullName,Length,Mode | Format-Table -AutoSize | Out-String -Width 200`;
     return { name: 'PowerShell', input: { command, description: `Lister ${rel}` }, path: abs };
   }
+  // Cowork : dossier monté dans le Linux isolé → ls là-bas. Glob « * » parcourait tout le dossier du PC (vu le 03/12 sur
+  // Téléchargements : « Ripgrep search timed out after 20 seconds »)
+  const guest = shell === SANDBOX_SHELL ? guestPath(abs, env) : null;
+  if (guest) {
+    const q = shq(guest);
+    const command = d <= 1 ? `ls -la -- ${q}` : `find ${q} -maxdepth ${d} \\( -name node_modules -o -name .git \\) -prune -o -print | head -n 500`;
+    return { name: SANDBOX_SHELL, input: { command }, path: abs };
+  }
   if (avail.has('Glob')) return { name: 'Glob', input: { pattern: d > 1 ? '**/*' : '*', path: abs }, path: abs, note: '(fichiers seulement)' };
   return null;
 }
@@ -496,11 +528,17 @@ function mapUse(name, a, ctx, avail, shell) {
       const command = asText(a.command);
       const cwdAbs = typeof a.cwd === 'string' && a.cwd.trim() ? absPath(a.cwd, env) : null;
       if (shell === SANDBOX_SHELL) {                                       // Cowork : Linux isolé, chaque appel repart de zéro → on se place dans le dossier monté
+        // commande Windows dans le Linux isolé (GPT ne reçoit pas la note du shell : vu le 03/12, « powershell: command not found ») :
+        // réponse tout de suite, avec les chemins à utiliser
+        const winCmd = windowsShellIn(command);
+        if (winCmd) return { local: { output: sandboxShellHint(winCmd, env), isError: true } };
+        // chemins du PC écrits dans la commande (« ls D:\docs ») → chemins du Linux isolé quand le dossier y est monté
+        const cmd = guestPathsIn(command, env);
         // dossier du Linux isolé non monté sur le PC (uploads…) : la commande y va telle quelle, il existe dans le Linux
         const rawCwd = typeof a.cwd === 'string' ? a.cwd.trim().replace(/\/+$/, '') : '';
         const guest = unmountedGuestPath(rawCwd, env) ? rawCwd : guestPath(cwdAbs || env.cwd, env);
         const ms = timeoutMs(a.timeout_seconds);
-        return { name: shell, input: { command: guest ? `cd ${shq(guest)} && ${command}` : command, ...(ms ? { timeout_ms: ms } : {}) }, path: cwdAbs, command };
+        return { name: shell, input: { command: guest ? `cd ${shq(guest)} && ${cmd}` : cmd, ...(ms ? { timeout_ms: ms } : {}) }, path: cwdAbs, command };
       }
       const input = {
         command: shell === 'Bash' ? wrapBash(command, cwdAbs, env) : wrapPowerShell(command, cwdAbs),
@@ -558,6 +596,7 @@ export function planToolUses(calls, ctx) {
     const guest = call.name !== 'run_command' && typeof args.path === 'string' ? unmountedGuestPath(args.path, ctx.env) : null;
     if (guest) { p.local = { output: guest, isError: true }; continue; }
     const m = mapUse(call.name, args, ctx, avail, shell);
+    if (m?.local) { p.local = m.local; continue; }                     // réponse prête sans outil (commande Windows dans Cowork…)
     const input = m && fitSchema(m.name, m.input, ctx);
     if (!input) { p.local = { output: LOCAL.unavailable, isError: true }; continue; }
     if (m.write) {
