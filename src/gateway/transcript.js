@@ -159,12 +159,16 @@ export function requestKey(turns, model = '') {
 // ── Delta ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 /** la réponse a est-elle la dernière émise (même empreinte, ou texte partiel d'une réponse interrompue par Échap) ? */
+// Comparaison qui ignore tous les blancs : un texte coupé en deux blocs par une réflexion revient joint par « \n », alors
+// que les conversations enregistrées avant la 3.64 gardaient le texte collé (lastText, lastFp) ; le texte partiel d'une
+// génération abandonnée est aussi le texte brut, sans séparateur de blocs.
+const squash = s => norm(s).replace(/\s+/g, '');
 function isLastEmitted(conv, a) {
   if (fpAssistant(a) === conv.lastFp) return true;
-  const t = norm(a.text);
+  const t = squash(a.text);
   if (a.toolUses.length || !t) return false;
   const partial = conv.undelivered?.partial;
-  return (!!partial && norm(partial).startsWith(t)) || (!!conv.lastText && norm(conv.lastText).startsWith(t));
+  return (!!partial && squash(partial).startsWith(t)) || (!!conv.lastText && squash(conv.lastText).startsWith(t));
 }
 
 /**

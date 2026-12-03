@@ -50,6 +50,24 @@ test('autres fonctions', () => {
   assert.equal(cmd('compare ces deux fonctions'), null);
 });
 
+test('demandes de dev ordinaires : jamais détournées vers une commande, elles partent au modèle', () => {
+  for (const t of [
+    'combien de requêtes SQL fait getUsers ?',
+    'compare les deux modèles Django Article et Comment',
+    'résume la session de debug dans notes.md',
+    'ajoute une équipe dans le modèle de données',
+    'retiens que PORT reste 3000 et relance le serveur',
+    'combien de messages envoie la fonction sendBatch ?',
+    'compacte la conversation et corrige app.js',
+    'compare gpt et claude sur utils.py',
+  ]) assert.equal(detectIntent(t), null, t);
+  // les vraies demandes restent comprises
+  assert.equal(cmd('demande à deux modèles : quelle est la capitale de l\'Australie'), '/compare');
+  assert.equal(cmd('fais cette appli avec une équipe d\'agents'), '/team');
+  assert.equal(cmd('résume la conversation'), '/compact');
+  assert.equal(cmd('il me reste combien de messages ?'), '/usage');
+});
+
 test('URL citées', () => {
   assert.deepEqual(urlsIn('résume https://exemple.fr/page. merci'), ['https://exemple.fr/page']);
   assert.deepEqual(urlsIn('rien ici'), []);

@@ -304,32 +304,41 @@ function killTree(child) {
   } catch {}
 }
 
-function runProc({ file, args, cwd, timeoutMs, signal, onData }) {
+/** délai de grâce après la fin du shell (sortie encore en transit), puis tubes fermés ; et délai maximal après un arrêt forcé */
+export const PROC_GRACE_MS = IS_WIN ? 1500 : 1000, PROC_KILL_WAIT_MS = 2000;
+export function runProc({ file, args, cwd, timeoutMs, signal, onData, env }) {
   return new Promise(resolve => {
     let out = '', timedOut = false, aborted = false, settled = false;
     let child;
     try {
-      child = spawn(file, args, { cwd, windowsHide: true, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv() });
-    } catch (e) { return resolve({ code: -1, out: `Impossible de lancer ${file}: ${e.message}`, timedOut, aborted }); }
+      child = spawn(file, args, { cwd, windowsHide: true, detached: !IS_WIN, stdio: ['ignore', 'pipe', 'pipe'], env: env || childEnv() });
+    } catch (e) { return resolve({ code: -1, signal: null, out: `Impossible de lancer ${file}: ${e.message}`, timedOut, aborted }); }
     if (!IS_WIN && child.pid) GROUPS.add(child.pid);
-    let exitTimer = null;
-    const done = (code) => {
+    let exitTimer = null, forceTimer = null;
+    const closePipes = () => { try { child.stdout.destroy(); child.stderr.destroy(); } catch {} };
+    const done = (code, sig = null) => {
       if (settled) return; settled = true;
-      clearTimeout(timer); clearTimeout(exitTimer); signal?.removeEventListener('abort', onAbort);
+      clearTimeout(timer); clearTimeout(exitTimer); clearTimeout(forceTimer); signal?.removeEventListener('abort', onAbort);
       if (!IS_WIN && child.pid && !groupAlive(child.pid)) GROUPS.delete(child.pid);   // groupe vide : plus rien à tuer
-      resolve({ code, out, timedOut, aborted });
+      resolve({ code, signal: sig || null, out, timedOut, aborted });
     };
-    const onAbort = () => { aborted = true; killTree(child); };
-    const timer = setTimeout(() => { timedOut = true; killTree(child); }, timeoutMs);
+    // arrêt forcé (délai, Ctrl+C) : un petit-fils qui garde les tubes ne bloque pas l'outil, on rend la main au plus tard 2 s après
+    const kill = () => {
+      killTree(child);
+      if (!forceTimer) forceTimer = setTimeout(() => { closePipes(); done(child.exitCode, child.signalCode); }, PROC_KILL_WAIT_MS);
+    };
+    const onAbort = () => { aborted = true; kill(); };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
     signal?.addEventListener('abort', onAbort);
     if (signal?.aborted) onAbort();
     const take = d => { const s = stripAnsi(d); if (out.length < 4_000_000) out += s; onData?.(s); };
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', take); child.stderr.on('data', take);
     child.on('error', e => { out += `\n${e.message}`; done(-1); });
-    child.on('close', code => done(code));
-    // le shell est fini mais un processus lancé en fond (« … & », nohup, démon) garde le pipe : on rend la main 1 s après
-    if (!IS_WIN) child.on('exit', code => { exitTimer = setTimeout(() => { try { child.stdout.destroy(); child.stderr.destroy(); } catch {} done(code); }, 1000); });
+    child.on('close', (code, sig) => done(code, sig));
+    // le shell est fini mais un processus lancé en fond (« … & », nohup, démon ; Windows : Start-Process -NoNewWindow,
+    // cmd /c start /b) hérite des tubes et les garde ouverts : on rend la main peu après la fin du shell, sur tous les systèmes
+    child.on('exit', (code, sig) => { exitTimer = setTimeout(() => { closePipes(); done(code, sig); }, PROC_GRACE_MS); });
   });
 }
 
@@ -429,6 +438,10 @@ export async function startServerJob(command, cwd, { onData, waitMs = 8000, sign
 /** Windows : « Start-Process powershell/cmd/node/npm/python… » ouvrirait une console visible → fenêtre cachée (les fichiers et les URL s'ouvrent toujours normalement) */
 export function hideConsoleLaunch(command) {
   if (!IS_WIN) return command;
+  // « Start-Process … -NoNewWindow » : le processus lancé hérite des tubes de la commande et les garde ouverts après elle
+  // (l'outil attendrait sa fin) → fenêtre cachée à la place. Avec -Wait, la sortie est attendue : inchangé.
+  command = String(command).replace(/(^|[;&|(\n]\s*)(Start-Process|saps|start)(\s[^;\n|]*)/gi, (m, pre, kw, rest) =>
+    /\s-NoNew\w*/i.test(rest) && !/\s-Wait\b/i.test(rest) && !/^\s*\//.test(rest) ? pre + kw + rest.replace(/-NoNew\w*/gi, '-WindowStyle Hidden') : m);
   const CONSOLE = String.raw`['"]?(?:[\w:\\/.-]*[\\/])?(?:powershell|pwsh|cmd|node|npm|npx|pnpm|yarn|bun|deno|python3?|py|php|uvicorn|flask)(?:\.exe|\.cmd|\.bat)?['"]?(?=[\s;]|$)`;
   const re = new RegExp(String.raw`(^|[;&|(\n]\s*)(Start-Process|saps|start)(\s+(?:-FilePath\s+)?)(${CONSOLE})`, 'gi');
   return String(command).replace(re, (m, pre, kw, sp, exe, off, all) => {
@@ -491,15 +504,17 @@ export function runShellDirect(command, ctx) {
     .then(r => { live.end(); return r; });
 }
 
-function formatProc(r, { timeoutS }) {
+/** fin anormale lisible : « tué par SIGSEGV », « code de sortie 2 » ; jamais « 0 » pour un échec (code null = tué par un signal) */
+const exitText = r => r.signal ? `tué par ${r.signal}` : r.code == null ? 'arrêté sans code de sortie' : `code de sortie ${r.code}`;
+export function formatProc(r, { timeoutS }) {
   let o = resolveCarriageReturns(r.out.replace(/\r\n/g, '\n')).trimEnd();   // barres de progression : seul l'état final, comme dans un terminal
   if (r.timedOut) o += `\n[délai dépassé après ${timeoutS}s — processus tué]`;
   else if (r.aborted) o += '\n[interrompu par l\'utilisateur]';
-  else if (r.code !== 0) o += `\n[code de sortie ${r.code | 0}]`;
+  else if (r.code !== 0 || r.signal) o += `\n[${exitText(r)}]`;
   else if (!o) o = '(aucune sortie, code 0)';
   return o;
 }
-const procDisplay = r => r.timedOut ? 'délai dépassé — processus tué' : r.aborted ? 'interrompu' : r.code !== 0 ? `code de sortie ${r.code | 0}` : null;
+export const procDisplay = r => r.timedOut ? 'délai dépassé — processus tué' : r.aborted ? 'interrompu' : r.code !== 0 || r.signal ? exitText(r) : null;
 
 // ── Walk / glob ───────────────────────────────────────────────────────────────
 const escapeRe = s => s.replace(/[.+^$()|[\]\\]/g, '\\$&');
@@ -577,17 +592,50 @@ export function encodeText(text, enc) {
  * Remplacement de edit_file, sans rien écrire : { error } · { idx } (introuvable ou ambigu : idx vide ou > 1 sans replace_all) · { idx, updated }.
  * Partagé par l'outil et par la proposition affichée dans le diff de l'éditeur (même résultat garanti).
  */
+/** fins de ligne de la zone [start, end) du texte : celles de la zone si elle n'en a qu'une sorte, sinon celles de sa ligne ; null = zone mixte */
+function eolOfZone(text, start, end) {
+  const zone = text.slice(start, end);
+  if (zone.includes('\n')) {
+    const crlf = (zone.match(/\r\n/g) || []).length, all = (zone.match(/\n/g) || []).length;
+    return crlf === all ? '\r\n' : crlf === 0 ? '\n' : null;
+  }
+  const nl = text.indexOf('\n', end);
+  if (nl >= 0) return text[nl - 1] === '\r' ? '\r\n' : '\n';
+  const pl = text.lastIndexOf('\n', start - 1);
+  if (pl >= 0) return text[pl - 1] === '\r' ? '\r\n' : '\n';
+  return '\n';
+}
 function applyEdit(text, a) {
   if (a.old_string === '') return { error: 'old_text est vide.' };                       // noms des paramètres de France Student (old_text / new_text)
   if (a.old_string === a.new_string) return { error: 'old_text et new_text sont identiques.' };
-  const crlf = text.includes('\r\n');
-  const fix = s => crlf ? s.replace(/\r?\n/g, '\r\n') : s;
-  const o = fix(a.old_string), n = fix(a.new_string);
-  const idx = []; let i = -1;
-  while ((i = text.indexOf(o, i + 1)) >= 0) { idx.push(i); if (idx.length > 50) break; }
+  const find = (o, max = 50) => { const r = []; let i = -1; while ((i = text.indexOf(o, i + 1)) >= 0) { r.push(i); if (r.length > max) break; } return r; };
+  // fins de ligne mixtes : old_text tel quel d'abord, puis en CRLF, puis en LF
+  const variants = [...new Set([a.old_string, ...(text.includes('\r\n') ? [a.old_string.replace(/\r?\n/g, '\r\n')] : []), a.old_string.replace(/\r\n/g, '\n')])];
+  let o = variants[0], idx = [];
+  for (const v of variants) { idx = find(v); if (idx.length) { o = v; break; } }
   if (!idx.length || (idx.length > 1 && !a.replace_all)) return { idx };
-  const updated = a.replace_all ? text.split(o).join(n) : text.slice(0, idx[0]) + n + text.slice(idx[0] + o.length);
+  // new_text prend les fins de ligne de la zone remplacée (zone mixte : texte fourni tel quel)
+  const newFor = pos => { const eol = eolOfZone(text, pos, pos + o.length); return eol ? a.new_string.replace(/\r?\n/g, eol) : a.new_string; };
+  const at = []; if (a.replace_all) { let i = text.indexOf(o); while (i >= 0) { at.push(i); i = text.indexOf(o, i + o.length); } } else at.push(idx[0]);
+  let updated = '', last = 0;
+  for (const p of at) { updated += text.slice(last, p) + newFor(p); last = p + o.length; }
+  updated += text.slice(last);
   return { idx, updated };
+}
+
+/**
+ * Contenu à écrire par write_file : un fichier existant garde ses fins de ligne (s'il était entièrement en CRLF) et son encodage
+ * (Latin-1, UTF-16, BOM) → { text, data } (data = octets ou texte UTF-8 à écrire).
+ */
+export function contentForWrite(fp, content, prev) {
+  let text = content;
+  const dec = prev ? decodeText(prev) : null;                                   // null : nouveau fichier ou binaire
+  if (/\.(bat|cmd)$/i.test(fp)) text = text.replace(/\r?\n/g, '\r\n');
+  else if (dec && dec.text.includes('\r\n') && !/(^|[^\r])\n/.test(dec.text)) text = text.replace(/\r?\n/g, '\r\n');   // fichier entièrement CRLF
+  const enc = dec?.enc;
+  if (enc === 'utf16le' || enc === 'utf8bom' || (enc === 'latin1' && !/[^\u0000-ÿ]/.test(text))) return { text, data: encodeText(text, enc), enc };
+  const bom = IS_WIN && /\.ps1$/i.test(fp) && /[^\x00-\x7f]/.test(text) ? '﻿' : '';
+  return { text, data: bom + text, enc: 'utf8' };
 }
 
 /** au-delà, pas de diff dans l'éditeur (la carte de confirmation reste) */
@@ -612,7 +660,7 @@ export function proposedChange(name, a, cwd) {
     let after;
     if (name === 'write_file') {
       if (typeof a.content !== 'string') return null;
-      after = /\.(bat|cmd)$/i.test(fp) ? a.content.replace(/\r?\n/g, '\r\n') : a.content;   // comme l'outil
+      after = contentForWrite(fp, a.content, buf).text;               // comme l'outil (fins de ligne gardées)
     } else {
       if (typeof a.old_string !== 'string' || typeof a.new_string !== 'string') return null;
       const r = applyEdit(before, a);
@@ -790,17 +838,17 @@ export const TOOLS = {
       const stale = staleReason(fp); if (stale) return err(stale);
       let prev = null;
       try { prev = fs.readFileSync(fp); } catch {}
-      let content = a.content;
-      if (/\.(bat|cmd)$/i.test(fp)) content = content.replace(/\r?\n/g, '\r\n');
-      const bom = IS_WIN && /\.ps1$/i.test(fp) && /[^\x00-\x7f]/.test(content) ? '﻿' : '';
+      // fichier existant : ses fins de ligne (tout en CRLF) et son encodage (Latin-1, UTF-16, BOM) sont gardés
+      const { text: content, data } = contentForWrite(fp, a.content, prev);
       fs.mkdirSync(path.dirname(fp), { recursive: true });
-      writeAtomic(fp, bom + content);
+      writeAtomic(fp, data);
       ctx.undo?.push({ path: fp, prev });
-      const n = a.content.split('\n').length;
+      const n = a.content.split('\n').length, size = human(Buffer.byteLength(data));
       // fichier existant réécrit : on montre le diff (comme Claude Code) si c'est du texte de taille raisonnable
-      const diff = prev && prev.length < 400_000 && !looksBinary(prev) ? [prev.toString('utf8').replace(/^﻿/, ''), content] : undefined;
-      return { ok: true, output: `${prev ? 'Fichier écrasé' : 'Fichier créé'}: ${fp} (${n} lignes, ${human(Buffer.byteLength(content))})`,
-        display: `${prev ? 'écrasé' : 'créé'} · ${n} lignes · ${human(Buffer.byteLength(content))}`, kind: prev ? 'warn' : 'ok', ...(diff ? { diff } : {}) };
+      const before = prev && prev.length < 400_000 ? decodeText(prev) : null;
+      const diff = before ? [before.text.replace(/^﻿/, ''), content] : undefined;
+      return { ok: true, output: `${prev ? 'Fichier écrasé' : 'Fichier créé'}: ${fp} (${n} lignes, ${size})`,
+        display: `${prev ? 'écrasé' : 'créé'} · ${n} lignes · ${size}`, kind: prev ? 'warn' : 'ok', ...(diff ? { diff } : {}) };
     },
   },
 

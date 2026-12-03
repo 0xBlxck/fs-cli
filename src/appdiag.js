@@ -24,6 +24,83 @@ export function missingModels(expected, current) {
   return (expected || []).filter(m => m?.name && !have.has(String(m.name).toLowerCase())).map(m => String(m.labelOverride || m.name));
 }
 
+// ── qui tient le port de la passerelle ? ──────────────────────────────────────────────────
+
+/** sortie de « netsh int ipv4 show excludedportrange protocol=tcp » → [{ start, end }] (plages réservées par Windows) */
+export function parseExcludedRanges(text) {
+  const out = [];
+  for (const l of String(text || '').split(/\r?\n/)) {
+    const m = /^\s*(\d{1,5})\s+(\d{1,5})(?:\s+\*)?\s*$/.exec(l);
+    if (m && Number(m[1]) <= Number(m[2])) out.push({ start: Number(m[1]), end: Number(m[2]) });
+  }
+  return out;
+}
+/** plage réservée qui contient le port, ou null */
+export const excludedRange = (port, ranges) => (ranges || []).find(r => port >= r.start && port <= r.end) || null;
+/** port à proposer pour « fs-cli app-install --port N » : hors des plages réservées */
+export const suggestPort = (ranges, port = 8787) => [18787, 28787, 9787, 7787].find(p => p !== port && !excludedRange(p, ranges)) || 18787;
+
+const isGatewayCmd = cmd => /\bgateway\b/.test(String(cmd || '')) && /cli\.js|fs-cli/i.test(String(cmd || ''));
+const base = p => String(p?.name || String(p?.cmd || '').split(/[\\/]/).pop() || '').toLowerCase().replace(/\s.*$/, '');
+const SHELLS = /^(powershell|pwsh|cmd|bash|zsh|sh|fish|dash|ksh|tcsh|nu|tmux|screen|windowsterminal|wt|openconsole|code|cursor|antigravity|sshd|login|.*term.*|alacritty|kitty|wezterm.*)(\.exe)?$/i;
+
+/**
+ * Processus qui tient le port (chaîne : lui, son parent, son grand-parent…) → genre :
+ *  'app'    : passerelle de l'app (« gateway --fs-port <port> », lancée par le démarrage automatique, hors d'un terminal) ;
+ *  'manuel' : passerelle lancée à la main (fs-cli gateway dans un terminal, ou sans « --fs-port <port> ») ;
+ *  'autre'  : un autre programme ; null : processus inconnu (relevé impossible).
+ */
+export function ownerKind(chain, { port, fsCli = false } = {}) {
+  const c = Array.isArray(chain) ? chain.filter(Boolean) : [];
+  if (!c.length) return null;
+  const owner = c[0];
+  const gw = isGatewayCmd(owner.cmd);
+  if (!gw && !fsCli) return 'autre';
+  // ligne de commande illisible (processus d'un autre compte) mais signature FS-CLI : arguments inconnus, on juge par le parent
+  if (gw && !new RegExp(`--fs-port[ =]["']?${port}(?!\\d)`).test(owner.cmd)) return 'manuel';
+  const up = c.slice(1).find(p => !isGatewayCmd(p.cmd));                  // au-dessus de la passerelle et de son gardien
+  if (up && SHELLS.test(base(up))) return 'manuel';
+  return 'app';
+}
+
+/**
+ * État de la passerelle de l'app, d'après les faits relevés (fonction pure, partagée par le diagnostic et l'installation).
+ * g = { answers, fsCli, portOpen, kept, supervised, owner:{ pid, name, cmd, kind }|null, excluded:{start,end}|null, ranges }.
+ * → { ok (c'est bien NOTRE passerelle et elle répond), level, detail, fix?, repair ('gateway' | null) }
+ */
+export function gatewayStatus(g = {}, { port = 8787, platform = process.platform, lastFailure = null } = {}) {
+  const o = g.owner || null;
+  const kind = o?.kind ?? (g.fsCli ? 'app' : null);
+  const who = o ? `${o.name || 'programme'}${o.pid ? `, PID ${o.pid}` : ''}` : '';
+  const other = `fs-cli app-install --port ${suggestPort(g.ranges, port)}`;
+  const manualStop = platform === 'win32' ? `ferme le terminal où tourne « fs-cli gateway » (ou arrête le processus ${o?.pid ?? ''} dans le Gestionnaire des tâches)` : `ferme le terminal où tourne « fs-cli gateway » (ou kill ${o?.pid ?? ''})`;
+  if (g.answers) {
+    if (kind === 'autre') return { ok: false, level: 'bad', detail: `le port ${port} est pris par un autre programme (${who}) qui répond à la place de la passerelle`, fix: `ferme ce programme, ou choisis un autre port : ${other}`, repair: null };
+    if (kind === 'manuel') return { ok: false, level: 'warn', detail: `c'est une passerelle lancée à la main qui tient le port ${port} (fs-cli gateway dans un terminal${o?.pid ? `, PID ${o.pid}` : ''}) : l'app marche tant que ce terminal reste ouvert, puis « Impossible de joindre 127.0.0.1:${port} »`, fix: `${manualStop}, puis fs-cli app-diagnostic --reparer : la passerelle de l'app prend le relais`, repair: null };
+    if (g.kept || g.supervised) return { ok: true, level: 'ok', detail: `en marche sur le port ${port}, ${g.kept ? 'sous gardien (relancée seule si elle s\'arrête)' : 'relancée par le système si elle s\'arrête'}`, repair: null };
+    return { ok: true, level: 'warn', detail: `en marche sur le port ${port}, mais sans gardien : si elle s'arrête, rien ne la relance (elle tourne encore avec une version d'avant la 3.63)`, fix: 'fs-cli app-diagnostic --reparer', repair: 'gateway' };
+  }
+  if (g.portOpen) {
+    if (kind === 'app') return { ok: false, level: 'bad', detail: `bloquée : son processus (${who || 'passerelle de l\'app'}) tient le port ${port} mais ne répond plus`, fix: 'fs-cli app-diagnostic --reparer (elle est arrêtée puis relancée)', repair: 'gateway' };
+    if (kind === 'manuel') return { ok: false, level: 'bad', detail: `une passerelle lancée à la main (${who}) tient le port ${port} mais ne répond plus`, fix: `${manualStop}, puis fs-cli app-diagnostic --reparer`, repair: null };
+    return { ok: false, level: 'bad', detail: `le port ${port} est occupé par un autre programme${who ? ` (${who})` : ''} : la passerelle ne peut pas démarrer`, fix: `ferme ce programme, puis fs-cli app-diagnostic --reparer ; ou choisis un autre port : ${other}`, repair: null };
+  }
+  if (g.excluded) {
+    return { ok: false, level: 'bad', detail: `le port ${port} est dans une plage réservée par Windows (${g.excluded.start}-${g.excluded.end} : Hyper-V, WSL2 ou Docker) : la passerelle ne peut pas l'ouvrir (EACCES)`,
+      fix: `${other} (un port hors des plages de « netsh int ipv4 show excludedportrange protocol=tcp »)`, repair: null };
+  }
+  const why = lastFailure ? ` (au dernier démarrage : ${first(lastFailure, 180)})` : '';
+  return { ok: false, level: 'bad', detail: `arrêtée : l'app affiche « Impossible de joindre 127.0.0.1 »${why}`, fix: 'fs-cli app-diagnostic --reparer', repair: 'gateway' };
+}
+
+/** erreur du dernier démarrage raté noté par le gardien (port refusé, pris…), dans la semaine ; null sinon */
+export function lastStartFailure(stops, now = Date.now()) {
+  const x = (stops || []).filter(s => /au démarrage/.test(String(s['arrêt'] || '')) && s.erreur).at(-1);
+  if (!x) return null;
+  const ms = now - Date.parse(x.t);
+  return !Number.isFinite(ms) || ms < 7 * 86_400_000 ? x.erreur : null;
+}
+
 const first = (text, n = 160) => String(text || '').split('\n').map(l => l.trim()).filter(Boolean)[0]?.slice(0, n) || '';
 const when = (t, now) => {
   const ms = now - Date.parse(t);
@@ -40,6 +117,13 @@ export function diagnose(f, { now = Date.now() } = {}) {
   const lines = [], repairs = [];
   const add = (level, label, detail, fix) => lines.push({ level, label, detail, ...(fix ? { fix } : {}) });
   const url = `http://127.0.0.1:${f.port}`;
+
+  // 0. installation de FS-CLI : fichiers de deux versions (mise à jour coupée en route) = passerelle qui ne démarre plus
+  const broken = f.install && !f.install.ok;
+  if (broken) add('bad', 'Installation de FS-CLI', f.install.mismatch
+    ? `incomplète : fichiers de deux versions différentes (mise à jour coupée en route), la passerelle ne peut pas démarrer — ${f.install.error}`
+    : `ne se charge pas — ${f.install.error}`, `ferme l'app Claude, puis ${f.installCmd || 'fs-cli update'}`);
+  else if (f.install) add('ok', 'Installation de FS-CLI', `v${f.version}, fichiers complets`);
 
   // 1. réglages de l'app
   if (!f.settings) add('bad', 'Réglages de l\'app', 'absents : l\'app Claude n\'est pas branchée sur France Student', 'fs-cli app-install');
@@ -81,15 +165,16 @@ export function diagnose(f, { now = Date.now() } = {}) {
   else if (!s.nodeExists || !s.cliExists) {
     add('bad', 'Démarrage automatique', `${s.kind} qui pointe vers un fichier disparu : ${!s.nodeExists ? s.node : s.cliJs} (Node ou FS-CLI déplacé)`, 'fs-cli app-diagnostic --reparer');
     repairs.push('startup');
+  } else if (s.disabled) {
+    // (Windows) raccourci désactivé dans Gestionnaire des tâches › Démarrage : présent, mais Windows ne le lance plus
+    add('bad', 'Démarrage automatique', `${s.kind} désactivé dans Gestionnaire des tâches › Démarrage : la passerelle ne se lance plus à l'ouverture de ta session`, 'fs-cli app-diagnostic --reparer (le réactive)');
+    repairs.push('startup-enable');
   } else add('ok', 'Démarrage automatique', `${s.kind} en place${s.supervised ? ' (relance automatique par le système)' : ''}`);
 
-  // 5. passerelle
-  const g = f.gateway || {};
-  if (g.answers && (g.kept || g.supervised)) add('ok', 'Passerelle', `en marche sur le port ${f.port}, ${g.kept ? 'sous gardien (relancée seule si elle s\'arrête)' : 'relancée par le système si elle s\'arrête'}`);
-  else if (g.answers) add('warn', 'Passerelle', `en marche sur le port ${f.port}, mais sans gardien : si elle s'arrête, rien ne la relance (elle tourne encore avec une version d'avant la 3.63)`, 'fs-cli app-diagnostic --reparer');
-  else if (g.portOpen) add('bad', 'Passerelle', `le port ${f.port} est occupé par un autre programme : la passerelle ne peut pas démarrer`, 'ferme ce programme, puis fs-cli app-diagnostic --reparer');
-  else { add('bad', 'Passerelle', 'arrêtée : l\'app affiche « Impossible de joindre 127.0.0.1 »', 'fs-cli app-diagnostic --reparer'); repairs.push('gateway'); }
-  if (g.answers && !g.kept && !g.supervised && !repairs.includes('gateway')) repairs.push('gateway');
+  // 5. passerelle : d'après le processus qui tient le port (passerelle de l'app, lancée à la main, bloquée, autre programme)
+  const gs = gatewayStatus(f.gateway || {}, { port: f.port, platform: f.platform, lastFailure: lastStartFailure(f.stops, now) });
+  add(gs.level, 'Passerelle', gs.detail, broken && !gs.ok ? 'répare d\'abord l\'installation (ligne « Installation de FS-CLI »)' : gs.fix);
+  if (gs.repair && !broken && !repairs.includes(gs.repair)) repairs.push(gs.repair);
 
   // 6. derniers arrêts (gardien) et erreurs non rattrapées (passerelle)
   const recent = x => { const ms = now - Date.parse(x.t); return !Number.isFinite(ms) || ms < 7 * 86_400_000; };   // une semaine, pas plus
@@ -109,7 +194,7 @@ export function diagnose(f, { now = Date.now() } = {}) {
     const slow = reqs.filter(x => Number(x.ms) > 120_000);
     const last = reqs.at(-1);
     add(bad.length || slow.length ? 'warn' : 'ok', 'Dernières demandes', `${reqs.length} récentes, ${bad.length} sans réponse, ${slow.length} de plus de 2 min ; la dernière ${when(last.t, now)} : ${last.outcome} en ${Math.round(Number(last.ms) / 1000)} s`);
-  } else if (f.requests) add('warn', 'Dernières demandes', 'aucune demande de l\'app n\'est arrivée à la passerelle depuis une semaine : l\'app parle-t-elle bien à 127.0.0.1:8787 ?');
+  } else if (f.requests) add('warn', 'Dernières demandes', `aucune demande de l'app n'est arrivée à la passerelle depuis une semaine : l'app parle-t-elle bien à 127.0.0.1:${f.port} ?`);
 
   // 7. l'app
   if (f.app) add(f.app.installed === false ? 'bad' : 'ok', 'App Claude', f.app.installed === false ? 'pas installée' : f.app.running ? 'installée, ouverte' : 'installée, fermée', f.app.installed === false ? 'https://claude.ai/download' : undefined);
@@ -155,37 +240,109 @@ export async function netReason(host = 'api.francestudent.org') {
   });
 }
 
-export async function collectFacts({ platform = process.platform } = {}) {
-  const A = await import('./appinstall.js');
-  const X = await import('./appinstall-posix.js');
-  const K = await import('./gateway/keeper.js');
-  const { HOME_DIR, VERSION, TOKEN } = await import('./config.js');
+/** commande sans shell → { ok, stdout } (jamais d'exception) */
+async function defaultRun(cmd, args, opts = {}) {
   const { execFile } = await import('node:child_process');
-  const run = (cmd, args, opts = {}) => new Promise(resolve => execFile(cmd, args, { timeout: 30_000, encoding: 'utf8', windowsHide: true, ...opts }, (e, stdout) => resolve({ ok: !e, stdout: String(stdout || '') })));
-  const f = { version: VERSION, platform, port: A.APP_PORT, settings: null, expected: null, session: 'inconnue', startup: null, gateway: {}, stops: [], crashes: [], app: null };
+  return new Promise(resolve => execFile(cmd, args, { timeout: 30_000, encoding: 'utf8', windowsHide: true, ...opts }, (e, stdout) => resolve({ ok: !e, stdout: String(stdout || '') })));
+}
+const psRun = (run, script, timeout = 60_000) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { timeout });
+const lastJson = text => { try { return JSON.parse(String(text || '').trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}'); } catch { return {}; } };
+const asList = v => (Array.isArray(v) ? v : v ? [v] : []);
 
+/**
+ * Faits sur la passerelle de l'app (lecture seule) : répond-elle (et est-ce une passerelle FS-CLI) ? qui tient le port
+ * (processus, ligne de commande, parents) ? port dans une plage réservée par Windows ? passerelles de l'app en mémoire ?
+ * deps (tests) : { run(cmd, args, opts) → { ok, stdout }, probe(port) → { answers, fsCli, pid }, portOpen(port) → bool }
+ */
+export async function gatewayFacts(port, { platform = process.platform, run = defaultRun, probe = null, portOpen = null } = {}) {
+  const K = await import('./gateway/keeper.js');
+  const g = { pids: [], kept: false, owner: null, excluded: null, ranges: [] };
+  const info = await (probe || (p => K.probeInfo(p, { timeoutMs: 4000 })))(port);
+  g.answers = !!info.answers;
+  g.fsCli = !!info.fsCli;
+  g.portOpen = g.answers || await (portOpen || tcpOpen)(port);
+  let chain = [];
   if (platform === 'win32') {
-    const lnk = path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME);
-    const q = s => `'${String(s).replace(/'/g, "''")}'`;
-    const { APP_ID } = await import('./apprefresh.js');
-    const script = `
+    const script = String.raw`[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$port = ${Number(port)}
+$o = @{}
+$o.procs = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match ('gateway.*--fs-port[ =]"?' + $port + '(\D|$)') } | ForEach-Object { @{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId } })
+$opid = 0
+try { $opid = [int](@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop)[0].OwningProcess) } catch { }
+if (-not $opid) { foreach ($l in @(netstat -ano -p tcp)) { if ($l -match ('^\s*TCP\s+\S+:' + $port + '\s+\S+:0\s+\S+\s+(\d+)\s*$')) { $opid = [int]$Matches[1]; break } } }
+$chain = @(); $p = $opid
+for ($i = 0; $i -lt 6 -and $p -gt 0; $i++) { $w = Get-CimInstance Win32_Process -Filter "ProcessId=$p" -ErrorAction SilentlyContinue; if (-not $w) { break }; $chain += @{ pid = [int]$w.ProcessId; ppid = [int]$w.ParentProcessId; name = [string]$w.Name; cmd = [string]$w.CommandLine }; $p = [int]$w.ParentProcessId }
+$o.chain = $chain
+$o.excluded = [string](netsh int ipv4 show excludedportrange protocol=tcp | Out-String)
+$o | ConvertTo-Json -Depth 5 -Compress`;
+    const j = lastJson((await psRun(run, script)).stdout);
+    const procs = asList(j.procs);
+    g.pids = procs.map(p => p.pid);
+    g.kept = procs.some(p => procs.some(x => x.pid === p.ppid));               // une passerelle dont le parent est le gardien
+    chain = asList(j.chain);
+    g.ranges = parseExcludedRanges(j.excluded);
+    g.excluded = excludedRange(port, g.ranges);
+  } else {
+    const pg = await run('pgrep', ['-f', `gateway --fs-port ${port}( |$)`]);
+    g.pids = pg.stdout.split('\n').map(s => Number(s.trim())).filter(Boolean);
+    g.kept = g.pids.length > 1;
+    let pid = Number(/^p(\d+)/m.exec((await run('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'])).stdout)?.[1]) || 0;
+    if (!pid && platform === 'linux') pid = Number(/pid=(\d+)/.exec((await run('ss', ['-ltnpH', `sport = :${port}`])).stdout)?.[1]) || 0;
+    for (let i = 0; i < 6 && pid > 0; i++) {
+      const m = /^\s*(\d+)\s+(.*)$/.exec((await run('ps', ['-o', 'ppid=,args=', '-p', String(pid)])).stdout.trim());
+      if (!m) break;
+      chain.push({ pid, ppid: Number(m[1]), name: m[2].split(/\s+/)[0].split('/').pop().replace(/^-/, ''), cmd: m[2] });
+      pid = Number(m[1]);
+    }
+  }
+  if (chain.length && g.portOpen) {
+    const top = chain[0];
+    g.owner = { pid: top.pid, name: top.name, cmd: top.cmd, kind: ownerKind(chain, { port, fsCli: g.fsCli }) };
+    if (g.owner.kind === 'app' && chain[1] && isGatewayCmd(chain[1].cmd)) g.kept = true;
+  }
+  return g;
+}
+
+function tcpOpen(port) {
+  return import('node:net').then(net => new Promise(resolve => {
+    const s = net.connect({ host: '127.0.0.1', port }, () => { s.destroy(); resolve(true); });
+    s.on('error', () => resolve(false));
+    s.setTimeout(1500, () => { s.destroy(); resolve(false); });
+  }));
+}
+
+/**
+ * Windows : script PowerShell (lecture seule) des faits de l'app : réglages gérés, raccourci de démarrage (cible, arguments,
+ * désactivé ou non dans Gestionnaire des tâches › Démarrage), app installée / ouverte. Sortie : une ligne JSON.
+ */
+export function windowsFactsScript({ lnk, appId, approvedRead }) {
+  const q = s => `'${String(s).replace(/'/g, "''")}'`;
+  return `[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $o = @{}
 try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop; $o.settings = @{ url = [string]$p.inferenceGatewayBaseUrl; announcement = [string]$p.organizationAnnouncement; models = [string]$p.inferenceModels; egress = $(if ($p.PSObject.Properties.Name -contains 'coworkEgressAllowedHosts') { [string]$p.coworkEgressAllowedHosts } else { $null }) } } catch { $o.settings = $null }
 if (Test-Path -LiteralPath ${q(lnk)}) { $s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $o.startup = @{ target = [string]$s.TargetPath; args = [string]$s.Arguments } } else { $o.startup = $null }
-$o.procs = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*gateway*--fs-port ${A.APP_PORT}*' } | ForEach-Object { @{ pid = [int]$_.ProcessId; ppid = [int]$_.ParentProcessId } })
-try { $o.app = @{ installed = ((Get-StartApps | Where-Object { $_.AppID -eq ${q(APP_ID)} } | Measure-Object).Count -gt 0); running = (@(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\\WindowsApps\\Claude_*' }).Count -gt 0) } } catch { $o.app = $null }
+$o.approved = $(${approvedRead})
+try { $o.app = @{ installed = ((Get-StartApps | Where-Object { $_.AppID -eq ${q(appId)} } | Measure-Object).Count -gt 0); running = (@(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\\WindowsApps\\Claude_*' }).Count -gt 0) } } catch { $o.app = $null }
 $o | ConvertTo-Json -Depth 5 -Compress`;
-    const r = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { timeout: 60_000 });
-    let j = {};
-    try { j = JSON.parse(r.stdout.trim().split(/\r?\n/).filter(Boolean).at(-1) || '{}'); } catch {}
+}
+
+export async function collectFacts({ platform = process.platform } = {}) {
+  const A = await import('./appinstall.js');
+  const X = await import('./appinstall-posix.js');
+  const { HOME_DIR, VERSION, TOKEN } = await import('./config.js');
+  const run = defaultRun;
+  const port = A.appPort();
+  const f = { version: VERSION, platform, port, settings: null, expected: null, session: 'inconnue', startup: null, gateway: {}, stops: [], crashes: [], app: null };
+
+  if (platform === 'win32') {
+    const { APP_ID } = await import('./apprefresh.js');
+    const j = lastJson((await psRun(run, windowsFactsScript({ lnk: path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME), appId: APP_ID, approvedRead: A.startupApprovedReadScript() }))).stdout);
     if (j.settings) f.settings = { url: j.settings.url, version: announcedVersion(j.settings.announcement), models: policyModels(j.settings.models), egress: j.settings.egress == null ? null : policyModels(j.settings.egress) };
     if (j.startup) {
       const t = startupTargets(j.startup.target, j.startup.args) || {};
-      f.startup = { kind: 'raccourci du dossier Démarrage', node: t.node, cliJs: t.cliJs, nodeExists: exists(t.node), cliExists: exists(t.cliJs), supervised: false };
+      f.startup = { kind: 'raccourci du dossier Démarrage', node: t.node, cliJs: t.cliJs, nodeExists: exists(t.node), cliExists: exists(t.cliJs), supervised: false,
+        disabled: A.startupDisabled(j.approved == null ? null : [j.approved]) };
     }
-    const procs = Array.isArray(j.procs) ? j.procs : j.procs ? [j.procs] : [];
-    f.gateway.pids = procs.map(p => p.pid);
-    f.gateway.kept = procs.some(p => procs.some(x => x.pid === p.ppid));        // une passerelle dont le parent est le gardien
     f.app = j.app || null;
   } else {
     const file = X.POLICY_FILE[platform];
@@ -203,19 +360,19 @@ $o | ConvertTo-Json -Depth 5 -Compress`;
       else { const line = /^Exec(?:Start)?=(.+)$/m.exec(text)?.[1] || ''; t = startupTargets('', line); }
       f.startup = { kind: platform === 'darwin' ? 'service launchd' : unit ? 'service systemd' : 'démarrage automatique du bureau', node: t?.node, cliJs: t?.cliJs, nodeExists: exists(t?.node), cliExists: exists(t?.cliJs), supervised: platform === 'darwin' || unit };
     }
-    const pg = await run('pgrep', ['-f', `gateway --fs-port ${A.APP_PORT}`]);
-    f.gateway.pids = pg.stdout.split('\n').map(s => Number(s.trim())).filter(Boolean);
-    f.gateway.kept = f.gateway.pids.length > 1;
-    f.gateway.supervised = !!f.startup?.supervised;
     const ctl = X.appControl(platform);
     try { f.app = { installed: await ctl.present(), running: false }; } catch {}
   }
 
-  f.gateway.answers = await K.probePort(A.APP_PORT, { timeoutMs: 4000 });
-  if (!f.gateway.answers) {
-    const net = await import('node:net');
-    f.gateway.portOpen = await new Promise(resolve => { const s = net.connect({ host: '127.0.0.1', port: A.APP_PORT }, () => { s.destroy(); resolve(true); }); s.on('error', () => resolve(false)); s.setTimeout(1500, () => { s.destroy(); resolve(false); }); });
-  }
+  // fichiers de FS-CLI tous de la même version ? (celui que lance le démarrage automatique, sinon celui-ci)
+  const U = await import('./update.js');
+  const { ROOT } = await import('./config.js');
+  const root = f.startup?.cliExists && f.startup.cliJs ? path.dirname(f.startup.cliJs) : ROOT;
+  f.install = U.verifyInstall(root);
+  f.installCmd = U.installCmd(platform);
+
+  f.gateway = await gatewayFacts(port, { platform, run });
+  if (platform !== 'win32') f.gateway.supervised = !!f.startup?.supervised;
   f.stops = tailJson(path.join(HOME_DIR, 'gateway', 'garde.log'), o => o.event === 'garde' && !!o['arrêt'], 6);
   f.crashes = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'plantage', 3);
   f.fsErrors = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'fs_error' && o.kind !== 'aborted', 6);
@@ -253,7 +410,10 @@ export async function runAppDiag({ repair = false, out = t => process.stdout.wri
     out('');
     const R = await import('./appinstall-run.js');
     if (d.repairs.includes('startup')) out((await R.repairStartup()) ? 'Démarrage automatique réparé (Node et FS-CLI actuels).' : 'Démarrage automatique non réparé : relance « fs-cli app-install ».');
-    out((await R.restartGateway()) ? 'Passerelle relancée : elle répond.' : 'La passerelle ne répond toujours pas : lance « fs-cli gateway --fs-port 8787 » dans un terminal et regarde ce qu\'elle affiche.');
+    // demandé par l'utilisateur (--reparer) : seulement ici le raccourci désactivé dans le Gestionnaire des tâches est réactivé
+    if (d.repairs.includes('startup-enable')) out((await R.enableStartup()) ? 'Démarrage automatique réactivé (Gestionnaire des tâches › Démarrage).' : 'Démarrage automatique non réactivé : Gestionnaire des tâches › Démarrage › « FS-CLI passerelle » › Activer.');
+    const ok = d.repairs.some(r => r === 'gateway' || r === 'startup') ? await R.restartGateway() : await R.startGatewayIfDown();
+    out(ok ? 'Passerelle relancée : elle répond.' : `La passerelle ne répond toujours pas : lance « fs-cli gateway --fs-port ${f.port} » dans un terminal et regarde ce qu'elle affiche.`);
     out('');
     f = await collectFacts();
     d = diagnose(f);

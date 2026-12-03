@@ -35,14 +35,23 @@ const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n
 const writable = res => res && !res.destroyed && !res.writableEnded;
 const unref = h => { h?.unref?.(); return h; };
 
+/** jetons comptés pour une image (ou un document) en base64 : de l'ordre de ce que compte l'API Anthropic pour une capture */
+export const IMAGE_TOKENS = 1600;
+
 /** input_tokens annoncé à Claude Code : taille du corps qu'IL a envoyé (jamais promptTokenCount de FS), § 3.8. */
 export function estimateTokens(body) {
   const b = body && typeof body === 'object' ? body : {};
   // Les définitions d'outils ne sont JAMAIS envoyées à France Student : on ne les compte pas.
   // Sinon un Claude Code avec beaucoup de serveurs MCP (180k tokens d'outils, vu en vrai) se croit plein
   // dès le 1er message (« Context limit reached ») et compacte en boucle.
-  const len = JSON.stringify({ system: b.system, messages: b.messages }).length;
-  return Math.max(1, Math.ceil(len / 3.5));
+  // Images en base64 : comptées IMAGE_TOKENS chacune, jamais à la taille de leurs données (1 Mo ≈ 400 000 jetons sinon :
+  // Claude Code compactait à chaque capture d'écran).
+  let images = 0;
+  const len = JSON.stringify({ system: b.system, messages: b.messages }, function (k, v) {
+    if (k === 'data' && typeof v === 'string' && this?.type === 'base64') { images++; return ''; }
+    return v;
+  }).length;
+  return Math.max(1, Math.ceil(len / 3.5) + images * IMAGE_TOKENS);
 }
 
 /** Réponse JSON simple (count_tokens, /v1/models, non-stream). Ne lève jamais d'exception. */
@@ -124,6 +133,7 @@ export class Reply {
     this._blocks = [];                        // { type, id? } par index
     this._open = null;                        // index du bloc ouvert (texte uniquement : un tool_use s'ouvre et se ferme d'un coup)
     this._text = '';
+    this._texts = [];                         // texte de chaque bloc texte, dans l'ordre (canonicalText)
     this._toolIds = [];
     this._ping = null; this._headerTimer = null; this._idleTimer = null;
     this._push('message_start', {
@@ -137,6 +147,12 @@ export class Reply {
 
   // ── état lisible ──
   get emittedText() { return this._text; }
+  /**
+   * Texte tel que Claude Code le renverra dans son historique : les blocs texte joints par « \n » (comme
+   * transcript.assistantTurn). Différent de emittedText quand un bloc de réflexion coupe le texte en deux blocs :
+   * c'est lui qui sert à conv.lastText et conv.lastFp (sinon l'empreinte ne correspond plus au tour suivant).
+   */
+  get canonicalText() { return this._texts.join('\n'); }
   get toolUseIds() { return [...this._toolIds]; }
   get hasContent() { return this._blocks.length > 0; }
   get headersSent() { return this._headersSent; }
@@ -167,10 +183,12 @@ export class Reply {
     if (this._open === null) {
       const index = this._blocks.length;
       this._blocks.push({ type: 'text' });
+      this._texts.push('');
       this._open = index;
       this._push('content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } });
     }
     this._text += t;
+    this._texts[this._texts.length - 1] += t;
     this._push('content_block_delta', { type: 'content_block_delta', index: this._open, delta: { type: 'text_delta', text: t } });
   }
 
@@ -291,8 +309,8 @@ export class Reply {
     const msg = foldEvents(r._events);
     for (const b of msg?.content || []) {
       r._blocks.push({ type: b.type, ...(b.id ? { id: b.id } : {}) });
-      if (b.type === 'text') r._text += b.text;
-      else r._toolIds.push(b.id);
+      if (b.type === 'text') { r._text += b.text; r._texts.push(b.text); }
+      else if (b.type === 'tool_use') r._toolIds.push(b.id);
     }
     r._phase = snap.phase === 'open' ? 'failed' : snap.phase;       // un instantané pris en cours de route n'est jamais rejoué « en direct »
     return r;
@@ -332,6 +350,7 @@ export class Reply {
     this._closeText();
     const index = this._blocks.length;
     this._blocks.push({ type: 'text' });
+    this._texts.push('');
     this._push('content_block_start', { type: 'content_block_start', index, content_block: { type: 'text', text: '' } });
     this._push('content_block_stop', { type: 'content_block_stop', index });
   }

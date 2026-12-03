@@ -36,7 +36,7 @@ test('plan : réglages complets de l\'app, programme de ligne d\'état sous Prog
   assert.deepEqual(JSON.parse(p.values.allowedPluginMarketplaces).map(m => m.repo), ['anthropics/claude-plugins-official', 'anthropics/knowledge-work-plugins',
     'anthropics/financial-services', 'anthropics/claude-for-legal', 'anthropics/life-sciences'], 'Répertoire › Plugins : les bibliothèques officielles');
   const mcp = JSON.parse(p.values.managedMcpServers);
-  assert.deepEqual(mcp.map(c => c.name), ['Notion', 'Trendtrack', 'Meta Ads'], 'par défaut : aucun serveur de recherche (France Student cherche dans la conversation ; un fournisseur local est refusé par l\'app : https exigé)');
+  assert.deepEqual(mcp.map(c => c.name), ['Notion'], 'par défaut : Notion seul, aucun serveur de recherche (France Student cherche dans la conversation ; un fournisseur local est refusé par l\'app : https exigé)');
   const off = A.planInstall({ fsHome: home, node: 'n', cliJs: 'c', token: 'jeton', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, webSearch: 'off' });
   assert.equal(JSON.parse(off.values.managedMcpServers)[0].name, 'Notion', '--recherche-web off : aucun serveur de recherche');
   const tav = A.planInstall({ fsHome: home, node: 'n', cliJs: 'c', token: 'jeton', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, webSearch: { provider: 'tavily', key: 'tvly-1' } });
@@ -176,4 +176,133 @@ test('planInstall : le réglage réseau du bac à sable est posé (tous les hôt
   assert.deepEqual(JSON.parse(p.values.coworkEgressAllowedHosts), ['*']);
   const q = A.planInstall({ fsHome: dir, node: 'node.exe', cliJs: 'cli.js', token: 't', version: '9.9.9', claudeModels: [], network: 'aucun' });
   assert.deepEqual(JSON.parse(q.values.coworkEgressAllowedHosts), []);
+});
+
+test('connecteurs : Notion par défaut ; ceux déjà dans la configuration gérée gardés (rien retiré), sans doublon ni serveur de recherche', () => {
+  const trend = { name: 'Trendtrack', url: 'https://api.trendtrack.io/v1/mcp', transport: 'http', oauth: { mode: 'dcr' } };
+  const web = { name: 'Recherche web (Tavily)', server: 'websearch', provider: 'tavily', headers: {} };
+  const notion = { name: 'Notion', url: 'https://mcp.notion.com/mcp/', transport: 'http' };
+  assert.deepEqual(A.keepConnectors([]).map(c => c.name), ['Notion']);
+  assert.deepEqual(A.keepConnectors([web, notion, trend, trend, null, 'x']).map(c => c.name), ['Notion', 'Trendtrack']);
+  const p = A.planInstall({ fsHome: path.join(tmp, 'fshome-c'), node: 'n', cliJs: 'c', token: 't', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, connectors: [web, trend] });
+  assert.deepEqual(JSON.parse(p.values.managedMcpServers).map(c => c.name), ['Notion', 'Trendtrack'], 'réinstallation : Trendtrack déjà posé reste');
+});
+
+test('--port N : lu, vérifié, gardé pour la suite (diagnostic, mise à jour, désinstallation) ; 8787 par défaut', () => {
+  assert.equal(A.parsePortOption(['app-install']), null);
+  assert.equal(A.parsePortOption(['app-install', '--port', '18787']), 18787);
+  assert.equal(A.parsePortOption(['--port=9000']), 9000);
+  assert.ok(Number.isNaN(A.parsePortOption(['--port', 'abc'])));
+  assert.ok(Number.isNaN(A.parsePortOption(['--port', '80'])), 'port réservé à l\'administrateur refusé');
+  const home = path.join(tmp, 'fshome-port');
+  assert.equal(A.appPort({ fsHome: home }), 8787);
+  A.appPort({ fsHome: home, set: 18787 });
+  assert.equal(A.appPort({ fsHome: home }), 18787);
+  assert.throws(() => A.appPort({ fsHome: home, set: 70000 }));
+  fs.writeFileSync(path.join(home, 'claude-app', 'port.json'), 'abîmé');
+  assert.equal(A.appPort({ fsHome: home }), 8787, 'fichier illisible : défaut');
+  const p = A.planInstall({ fsHome: home, node: 'n.exe', cliJs: 'c.js', token: 't', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, port: 18787 });
+  assert.equal(p.url, 'http://127.0.0.1:18787');
+  assert.deepEqual(p.gateway.args.slice(-2), ['--fs-port', '18787']);
+});
+
+test('dossier Démarrage : le vrai, donné par Windows (redirigé vers OneDrive…), sinon déduit de %APPDATA%', () => {
+  const d = A.shortcutDirs({ APPDATA: 'C:\\x' }, { folders: { startup: 'D:\\OneDrive\\Démarrage', programs: 'D:\\OneDrive\\Programmes' } });
+  assert.deepEqual(d, { startupDir: 'D:\\OneDrive\\Démarrage', programsDir: 'D:\\OneDrive\\Programmes' });
+  assert.match(A.shortcutDirs({ APPDATA: 'C:\\x' }, { folders: null }).startupDir, /Start Menu[\\/]Programs[\\/]Startup$/);
+  let asked = '';
+  const f = A.windowsFolders(script => { asked = script; return '\uFEFFD:\\OneDrive\\Démarrage\r\nD:\\OneDrive\\Programmes\r\n'; });
+  assert.deepEqual(f, { startup: 'D:\\OneDrive\\Démarrage', programs: 'D:\\OneDrive\\Programmes' });
+  assert.match(asked, /GetFolderPath\('Startup'\)/);
+  assert.equal(A.windowsFolders(() => 'erreur'), null, 'réponse illisible : rien (repli sur %APPDATA%)');
+});
+
+test('Gestionnaire des tâches › Démarrage : raccourci désactivé reconnu (1er octet impair), réactivé seulement par un script dédié', () => {
+  assert.equal(A.startupDisabled([3, 0, 0]), true);
+  assert.equal(A.startupDisabled([2, 0, 0]), false);
+  assert.equal(A.startupDisabled([]), false);
+  assert.equal(A.startupDisabled(null), false);
+  const read = A.startupApprovedReadScript();
+  assert.match(read, /StartupApproved\\StartupFolder/);
+  assert.doesNotMatch(read, /Set-ItemProperty/, 'lecture seule');
+  const en = A.startupEnableScript();
+  assert.match(en, /if \(\$v -and \(\$v\[0\] -band 1\)\) \{ \$v\[0\] = 2; Set-ItemProperty/, 'seulement s\'il est désactivé, le reste des octets gardé');
+  assert.match(en, /\$name = 'FS-CLI passerelle \(app Claude\)\.lnk'/);
+});
+
+// ── appinstall-run.js : chemin de Node, launchd, vérification finale (tout est simulé : rien n'est lancé ni modifié) ──
+
+test('realNode : fnm (lien temporaire) résolu ; chemin versionné (Homebrew, Scoop, nvm-windows) remplacé par un lien stable vers le même binaire ; sinon gardé', async () => {
+  const R = await import('../src/appinstall-run.js');
+  const links = {
+    'C:\\Users\\x\\AppData\\Local\\fnm_multishells\\123_456\\node.exe': 'C:\\Users\\x\\AppData\\Roaming\\fnm\\node-versions\\v22.1.0\\installation\\node.exe',
+    '/opt/homebrew/opt/node/bin/node': '/opt/homebrew/Cellar/node/23.1.0/bin/node',
+    '/opt/homebrew/bin/node': '/opt/homebrew/Cellar/node/23.1.0/bin/node',
+    'C:\\Users\\x\\scoop\\apps\\nodejs\\current\\node.exe': 'C:\\Users\\x\\scoop\\apps\\nodejs\\22.1.0\\node.exe',
+    'C:\\Program Files\\nodejs\\node.exe': 'C:\\Users\\x\\AppData\\Roaming\\nvm\\v22.1.0\\node.exe',
+  };
+  const deps = (platform, env = {}) => ({ platform, env, realpath: p => links[p] || p, exists: p => p in links || Object.values(links).includes(p) });
+  assert.equal(R.realNode('C:\\Users\\x\\AppData\\Local\\fnm_multishells\\123_456\\node.exe', deps('win32')), 'C:\\Users\\x\\AppData\\Roaming\\fnm\\node-versions\\v22.1.0\\installation\\node.exe', 'fnm : chemin réel (le lien disparaît)');
+  assert.equal(R.realNode('/opt/homebrew/Cellar/node/23.1.0/bin/node', deps('darwin')), '/opt/homebrew/opt/node/bin/node', 'Homebrew : opt/node, pas le Cellar versionné');
+  assert.equal(R.realNode('C:\\Users\\x\\scoop\\apps\\nodejs\\22.1.0\\node.exe', deps('win32')), 'C:\\Users\\x\\scoop\\apps\\nodejs\\current\\node.exe', 'Scoop : current');
+  assert.equal(R.realNode('C:\\Users\\x\\AppData\\Roaming\\nvm\\v22.1.0\\node.exe', deps('win32', { NVM_SYMLINK: 'C:\\Program Files\\nodejs' })), 'C:\\Program Files\\nodejs\\node.exe', 'nvm-windows : le lien stable');
+  assert.equal(R.realNode('C:\\Program Files\\nodejs\\node.exe', deps('win32')), 'C:\\Program Files\\nodejs\\node.exe', 'lien stable : jamais résolu vers le dossier versionné');
+  assert.equal(R.realNode('/usr/bin/node', deps('linux')), '/usr/bin/node');
+  assert.equal(R.realNode('/opt/homebrew/Cellar/node/23.1.0/bin/node', { ...deps('darwin'), exists: () => false }), '/opt/homebrew/Cellar/node/23.1.0/bin/node', 'aucun lien stable : chemin gardé');
+});
+
+test('launchd (macOS) : bootout puis attente que le service soit retiré avant bootstrap ; toujours là → kickstart -k ; échec signalé', async () => {
+  const R = await import('../src/appinstall-run.js');
+  const fake = printsLoaded => {
+    const calls = [];
+    let n = 0;
+    const run = async (cmd, args) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'print') { n++; return { ok: printsLoaded(n), stdout: '', stderr: '' }; }
+      if (args[0] === 'bootstrap') return { ok: true, stdout: '', stderr: '' };
+      return { ok: true, stdout: '', stderr: '' };
+    };
+    return { calls, run };
+  };
+  // bootout rend la main avant que le service soit retiré : encore chargé au 1er « print », retiré au 2e, rechargé par bootstrap
+  let loaded = true, prints = 0;
+  const a = { calls: [], run: async (cmd, args) => {
+    a.calls.push(args.join(' '));
+    if (args[0] === 'print') { if (++prints === 2) loaded = false; return { ok: loaded, stdout: '', stderr: '' }; }
+    if (args[0] === 'bootstrap') { if (loaded) return { ok: false, stdout: '', stderr: 'Bootstrap failed: 5' }; loaded = true; }
+    return { ok: true, stdout: '', stderr: '' };
+  } };
+  const ra = await R.launchdReload({ run: a.run, sleep: async () => {}, domain: 'gui/501', label: 'org.fs-cli.gateway', plist: '/p.plist' });
+  assert.equal(a.calls[0], 'bootout gui/501/org.fs-cli.gateway');
+  assert.ok(a.calls.indexOf('bootstrap gui/501 /p.plist') > a.calls.indexOf('print gui/501/org.fs-cli.gateway'), 'bootstrap seulement après que print ne le trouve plus');
+  assert.equal(ra.ok, true);
+  const b = fake(() => true);                                          // jamais retiré
+  const rb = await R.launchdReload({ run: b.run, sleep: async () => {}, domain: 'gui/501', label: 'org.fs-cli.gateway', plist: '/p.plist', tries: 3 });
+  assert.ok(b.calls.includes('kickstart -k gui/501/org.fs-cli.gateway'));
+  assert.ok(!b.calls.some(c => c.startsWith('bootstrap')));
+  assert.equal(rb.ok, true);
+  const c = fake(() => false);                                         // jamais rechargé
+  const rc = await R.launchdReload({ run: async (cmd, args) => (args[0] === 'bootstrap' || args[0] === 'load' ? { ok: false, stdout: '', stderr: 'Bootstrap failed: 5: Input/output error\n' } : c.run(cmd, args)), sleep: async () => {}, domain: 'gui/501', label: 'l', plist: '/p' });
+  assert.equal(rc.ok, false);
+  assert.match(rc.error, /Bootstrap failed: 5/);
+});
+
+test('vérification finale de l\'installation : NOTRE passerelle doit répondre ; sinon la cause en clair (lancée à la main, EACCES…)', async () => {
+  const R = await import('../src/appinstall-run.js');
+  const facts = g => async () => g;
+  const up = async () => true;
+  const ok = await R.verifyGateway(8787, { facts: facts({ answers: true, fsCli: true, portOpen: true, kept: true, owner: { pid: 1, name: 'node.exe', kind: 'app' } }), ready: up, wait: async () => {}, platform: 'win32' });
+  assert.equal(ok.ok, true);
+  const manual = await R.verifyGateway(8787, { facts: facts({ answers: true, fsCli: true, portOpen: true, owner: { pid: 21, name: 'node.exe', kind: 'manuel' } }), ready: up, wait: async () => {}, platform: 'win32' });
+  assert.equal(manual.ok, false, 'port ouvert par une passerelle lancée à la main : PAS la passerelle de l\'app');
+  assert.match(manual.detail, /lancée à la main/);
+  let n = 0;
+  const down = await R.verifyGateway(8787, { facts: facts({ answers: false, portOpen: false }), ready: async () => { n++; return false; }, wait: async () => {}, tries: 4, platform: 'win32', lastFailure: () => 'Windows refuse le port 8787 (listen EACCES)' });
+  assert.equal(n, 4, 'on lui laisse le temps de démarrer (tries essais)');
+  assert.equal(down.ok, false);
+  assert.match(down.detail, /EACCES/);
+  let m = 0;
+  const late = await R.verifyGateway(8787, { facts: facts({ answers: true, fsCli: true, portOpen: true, kept: true, owner: { kind: 'app' } }), ready: async () => ++m >= 3, wait: async () => {}, platform: 'win32' });
+  assert.equal(late.ok, true, 'démarrée au 3e essai');
+  assert.equal(m, 3);
 });

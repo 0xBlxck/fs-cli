@@ -225,6 +225,24 @@ test('delta : texte partiel après Échap → append', () => {
   assert.notEqual(computeDelta(mkConv({ lastFp: 'A:toolu_1', lastText: 'abc' }), empty, MODEL).kind, 'append', 'texte vide : pas une réponse partielle');
 });
 
+test('delta : texte coupé en deux blocs par une réflexion, revenu joint par « \\n » → append (conversation enregistrée avec le texte collé)', () => {
+  // avant la 3.64, lastText et lastFp gardaient le texte des blocs collé sans séparateur ; Claude Code le renvoie en deux blocs
+  const glued = 'Je regarde le fichier.Voici la réponse : tout va bien.';
+  const conv = mkConv({ lastFp: fpAssistant({ text: glued, toolUses: [] }), lastText: glued });
+  const back = { role: 'assistant', content: [text('Je regarde le fichier.'), { type: 'thinking', thinking: 'réflexion', signature: '' }, text('Voici la réponse : tout va bien.')] };
+  const turns = canonicalize([user(text('q')), back, user(text('et ensuite ?'))]);
+  assert.equal(turns[1].text, 'Je regarde le fichier.\nVoici la réponse : tout va bien.');
+  assert.notEqual(fpAssistant(turns[1]), conv.lastFp, 'empreinte différente : le repli sur lastText doit suffire');
+  const d = computeDelta(conv, turns, MODEL);
+  assert.equal(d.kind, 'append');
+  assert.equal(d.userTurns[0].text, 'et ensuite ?');
+  // texte canonique (3.64) : l'empreinte correspond directement
+  const canon = 'Je regarde le fichier.\nVoici la réponse : tout va bien.';
+  assert.equal(computeDelta(mkConv({ lastFp: fpAssistant({ text: canon, toolUses: [] }), lastText: canon }), turns, MODEL).kind, 'append');
+  // un autre texte reste un inconnu
+  assert.equal(computeDelta(mkConv({ lastFp: 'T:0000', lastText: 'Autre chose.' }), turns, MODEL).kind, 'unknown');
+});
+
 test('delta : réponse jamais reçue (Échap dans le terminal, sans texte partiel) → append, demande déjà reçue par FS retirée', () => {
   const r1 = asst('Réponse un.');
   const fp1 = fpAssistant(canonicalize([r1])[0]);

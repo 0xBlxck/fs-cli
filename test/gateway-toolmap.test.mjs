@@ -655,3 +655,60 @@ test('fs-mcp dans fs-cli claude : « fs-mcp call <serveur> <outil> cle=valeur »
   assert.deepEqual(T.mcpNamed('fais un site', tools), []);
   assert.match(T.mcpBrief('leboncoin', tools), /^\[Info : l'utilisateur veut que tu utilises le serveur MCP « leboncoin »[\s\S]*fs-mcp call leboncoin <outil>/);
 });
+
+// ── fs-mcp cle=@fichier / --json-file : lu par la passerelle elle-même → dossiers de la session seulement, 1 Mo au plus ──
+
+test('fs-mcp @fichier : fichier du dossier de travail envoyé ; hors des dossiers, chemin sensible (.ssh), trop gros (> 1 Mo) → refusé en clair', async () => {
+  const fsm = (await import('node:fs')).default, os = (await import('node:os')).default, pathm = (await import('node:path')).default;
+  const work = fsm.mkdtempSync(pathm.join(os.tmpdir(), 'fscli-mcpfile-'));
+  const outside = fsm.mkdtempSync(pathm.join(os.tmpdir(), 'fscli-dehors-'));
+  fsm.writeFileSync(pathm.join(work, 'note.txt'), 'bonjour');
+  fsm.mkdirSync(pathm.join(work, '.ssh'));
+  fsm.writeFileSync(pathm.join(work, '.ssh', 'id_ed25519'), 'CLE PRIVEE');
+  fsm.writeFileSync(pathm.join(outside, 'autre.txt'), 'pas pour toi');
+  fsm.writeFileSync(pathm.join(work, 'gros.json'), 'x'.repeat(T.MCP_FILE_MAX + 10));
+  const env = { cwd: work, platform: process.platform, pathMod: process.platform === 'win32' ? 'win32' : 'posix', extraDirs: [] };
+  const tools = [{ name: 'mcp__srv__echo', input_schema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } }];
+  const run = cmd => planToolUses([call('run_command', { command: cmd })], { env, tools, readSet: { sessionId: 's', paths: {} }, sessionId: 's', fsExists: () => false, chatId: 'c' });
+  const ok = run('fs-mcp call srv echo text=@note.txt');
+  assert.deepEqual(ok.uses[0].input, { text: 'bonjour' });
+  const out = run(`fs-mcp call srv echo text=@${pathm.join(outside, 'autre.txt')}`).pending[0].local;
+  assert.equal(out.isError, true);
+  assert.match(out.output, /Fichier refusé pour text .*hors des dossiers de travail de la session/);
+  const ssh = run('fs-mcp call srv echo text=@.ssh/id_ed25519').pending[0].local;
+  assert.match(ssh.output, /Fichier refusé pour text : \.ssh\/id_ed25519 \(chemin sensible/);
+  assert.doesNotMatch(ssh.output, /CLE PRIVEE/);
+  const big = run('fs-mcp call srv echo --json-file gros.json').pending[0].local;
+  assert.match(big.output, /Fichier refusé : gros\.json .*1 Mo au plus/);
+  const missing = run('fs-mcp call srv echo text=@absent.txt').pending[0].local;
+  assert.match(missing.output, /Fichier illisible pour text : absent\.txt/);
+  // dossier ajouté à la session : accepté
+  const extra = T.mcpFileReader({ ...env, extraDirs: [outside] });
+  assert.equal(extra(pathm.join(outside, 'autre.txt')), 'pas pour toi');
+});
+
+// ── Cowork : chemin du Linux isolé non monté, montages avec espaces ──
+
+test('Cowork : /sessions/…/mnt/uploads non monté → erreur claire (plus de chemin parasite du PC) ; run_command y va tel quel', async () => {
+  const { sandboxOf } = await import('../src/gateway/context.js');
+  const sys = 'You are in an isolated Linux environment.\n## Shell access\n- C:\\Users\\bob\\Mes Documents\\outputs → /sessions/calm-fox/mnt/outputs/ (your outputs directory)\n- C:\\Users\\bob\\Mes Documents\\Mon Projet → /sessions/calm-fox/mnt/Mon Projet/\n';
+  const sb = sandboxOf(sys);
+  assert.deepEqual(sb.mounts.map(m => [m.host, m.guest, m.outputs]), [
+    ['C:\\Users\\bob\\Mes Documents\\outputs', '/sessions/calm-fox/mnt/outputs', true],
+    ['C:\\Users\\bob\\Mes Documents\\Mon Projet', '/sessions/calm-fox/mnt/Mon Projet', false],
+  ], 'chemin du Linux avec espace accepté');
+  const env = { cwd: 'C:\\Users\\bob\\Mes Documents\\outputs', platform: 'win32', pathMod: 'win32', extraDirs: [], sandbox: sb };
+  assert.equal(T.absPath('/sessions/calm-fox/mnt/Mon Projet/a.txt', env), 'C:\\Users\\bob\\Mes Documents\\Mon Projet\\a.txt');
+  assert.equal(T.unmountedGuestPath('/sessions/calm-fox/mnt/outputs/a.txt', env), null);
+  const msg = T.unmountedGuestPath('/sessions/calm-fox/mnt/uploads/x.pdf', env);
+  assert.match(msg, /n'existe que dans le Linux isolé de Cowork/);
+  assert.match(msg, /run_command/);
+  const r = planToolUses([call('read_file', { path: '/sessions/calm-fox/mnt/uploads/x.pdf' })], { env, tools: TOOLS, readSet: { sessionId: 's', paths: {} }, sessionId: 's', fsExists: () => false, chatId: 'c' });
+  assert.equal(r.uses.length, 0, 'aucun Read sur un chemin parasite du PC');
+  assert.equal(r.pending[0].local.isError, true);
+  assert.match(r.pending[0].local.output, /uploads\/x\.pdf n'existe que dans le Linux isolé/);
+  const sh = planToolUses([call('run_command', { command: 'ls', cwd: '/sessions/calm-fox/mnt/uploads' })],
+    { env, tools: [...TOOLS, { name: 'mcp__workspace__bash', input_schema: { type: 'object', properties: { command: { type: 'string' }, timeout_ms: { type: 'number' } }, required: ['command'] } }], shellTool: 'mcp__workspace__bash', readSet: { sessionId: 's', paths: {} }, sessionId: 's', fsExists: () => false, chatId: 'c' });
+  assert.equal(sh.uses[0]?.name, 'mcp__workspace__bash');
+  assert.equal(sh.uses[0].input.command, "cd '/sessions/calm-fox/mnt/uploads' && ls");
+});

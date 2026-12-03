@@ -98,7 +98,7 @@ test('agents-table : FALLBACK_AGENTS et FAMILY_AGENT figés, valeurs attendues',
 });
 
 test('agents-table : cli.js et mcp-server.js importent la table (plus de copie), mcp-server utilise fetchAgentsFull de api.js', () => {
-  const cli = fs.readFileSync(path.join(ROOT, 'cli.js'), 'utf8');
+  const cli = fs.readFileSync(path.join(ROOT, 'main.js'), 'utf8');
   const mcp = fs.readFileSync(path.join(ROOT, 'src', 'mcp-server.js'), 'utf8');
   for (const [name, src] of [['cli.js', cli], ['mcp-server.js', mcp]]) {
     assert.match(src, /import \{ FALLBACK_AGENTS \} from '\.\/(src\/)?agents-table\.js'/, name);

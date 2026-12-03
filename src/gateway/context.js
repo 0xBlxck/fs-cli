@@ -53,7 +53,7 @@ export function envSource(system, messages = null) {
 export function sandboxOf(sys) {
   if (!/isolated Linux environment/.test(sys) || !/## Shell access/.test(sys)) return null;
   const mounts = [];
-  for (const m of sys.matchAll(/^- (.+?) → (\/\S+?)\/?(?:\s+\(([^)]*)\))?\s*$/gm)) {
+  for (const m of sys.matchAll(/^- (.+?) → (\/[^\n]+?)\/?(?:\s+\(([^)]*)\))?[ \t]*$/gm)) {      // chemin du Linux avec espaces accepté
     mounts.push({ host: m[1].trim().replace(/[\\/]+$/, ''), guest: m[2].replace(/\/+$/, ''), readOnly: /read-only/.test(m[3] || ''), outputs: /outputs directory/.test(m[3] || '') });
   }
   return mounts.length ? { mounts } : null;

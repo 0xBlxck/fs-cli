@@ -14,7 +14,7 @@ const { assertClean } = await import('../src/gateway/outbound.js');
 const { decodeId } = await import('../src/gateway/ids.js');
 const { estimateTokens } = await import('../src/gateway/anthropic.js');
 const { MESSAGES, limitMessage, CLARIFY } = await import('../src/gateway/recover.js');
-const { SUBAGENT_REFUSAL, WEB_SEARCH_OFF, SIDE_QUESTION_OFF } = await import('../src/gateway/background.js');
+const { SUBAGENT_REFUSAL, SUBAGENT_BUSY, WEB_SEARCH_OFF, SIDE_QUESTION_OFF } = await import('../src/gateway/background.js');
 const { LOCAL } = await import('../src/gateway/toolmap.js');
 
 const BASE = loadFixture('req-03');
@@ -610,7 +610,7 @@ test('(t) sous-agents au-delà du plafond → réponse locale, 0 conversation de
   const r1 = await call(gw, ccReq([user('cherche les tests')], { agentId: 'agent-1' }));
   assert.equal(r1.sse.text, 'Réponse du sous-agent.');
   const r2 = await call(gw, ccReq([user('cherche la doc')], { agentId: 'agent-2' }));
-  assert.equal(r2.sse.text, SUBAGENT_REFUSAL);
+  assert.equal(r2.sse.text, SUBAGENT_BUSY, 'plafond de sous-agents en cours : pas la limite de conversations');
   assert.equal(r2.sse.message.stop_reason, 'end_turn');
   assert.equal(fake.sent.length, 1);
   assert.equal(fake.registered.length, 1);
@@ -1675,6 +1675,23 @@ test('(recherche web) France Student cherche dans la conversation (--fs-web) : l
   checkInvariants(fake);
 });
 
+test('(recherche web) GPT : proposée seulement quand la demande en a besoin (une note au journal) ; Claude la garde ; webAuto: false → à chaque demande', async t => {
+  const gpt = { model: 'gpt-6-luna' };
+  const { fake, gw, lines } = await setup(t, { turns: ['v24', 'Node 25.2', 'ok'] }, { web: true });
+  const m = [user('Lance node --version et donne le résultat')];
+  const r1 = await call(gw, ccReq(m, gpt));
+  m.push(asst(r1), user('et quelle est la dernière version de node ?'));
+  await call(gw, ccReq(m, gpt));
+  await call(gw, ccReq([user('Lance node --version et donne le résultat')], { session: 'sess-claude' }));
+  assert.deepEqual(fake.sent.map(s => s.webSearch), [false, true, true]);
+  assert.equal(lines.filter(l => l.event === 'web').length, 1, 'la note n\'est écrite qu\'une fois par conversation');
+  checkInvariants(fake);
+
+  const all = await setup(t, { turns: ['v24'] }, { web: true, webAuto: false });
+  await call(all.gw, ccReq([user('Lance node --version et donne le résultat')], gpt));
+  assert.equal(all.fake.sent[0].webSearch, true, '« toujours » : GPT a le web à chaque demande');
+});
+
 test('(réflexion) résumé de raisonnement de France Student → bloc « thinking » avant le texte, signature vide, texte visible inchangé', async t => {
   const { fake, gw } = await setup(t, { turns: [{ reasoning: 'Je regarde ce que veut l\'utilisateur.', text: 'Bonjour !' }] });
   const r = await call(gw, ccReq([user('salut')]));
@@ -1946,6 +1963,31 @@ test('(mesuré le 02/12) GPT dans une conversation qui contient déjà un refus 
   checkInvariants(fake);
 });
 
+test('(mesuré le 03/12) passage à GPT dans un fil ouvert par Claude, GPT refuse → la demande repart seule dans un fil neuf (une fois), l\'utilisateur est prévenu', async t => {
+  const fsm = await import('node:fs');
+  const { HOME_DIR } = await import('../src/config.js');
+  const f = path.join(HOME_DIR, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => fsm.rmSync(f, { force: true }));
+  const { fake, gw, lines } = await setup(t, { files: { [HELLO]: 'x\n' }, turns: ['Bonjour.', REFUSAL, { text: 'Je lis. ', toolCalls: [readCall('call_1')] }, 'Suite.'] });
+  const m = [user('salut')];
+  const r1 = await call(gw, ccReq(m, { model: 'claude-opus-5-5' }));
+  m.push(asst(r1), user('lis hello.txt'));
+  const r2 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2' }));
+  assert.equal(fake.sent.length, 3);
+  assert.equal(fake.sent[1].chatId, 'chat-1', 'd\'abord dans le fil de la conversation');
+  assert.equal(fake.sent[2].chatId ?? null, null, 'puis un fil neuf');
+  assert.match(fake.sent[2].content, /^\[[0-9a-f]{4}·cc\] lis hello\.txt$/, 'la demande seule');
+  assert.ok(fake.sent.slice(1).every(s => s.agentId === -1004), 'toujours le modèle choisi');
+  assert.ok(r2.sse.text.startsWith(MESSAGES.bareRestart), r2.sse.text);
+  assert.doesNotMatch(r2.sse.text, /accéder à tes fichiers/, 'le refus n\'est pas montré');
+  assert.equal(r2.sse.toolUses.length, 1, 'GPT utilise l\'outil');
+  assert.equal(fake.created, 2, 'une seule conversation de plus');
+  assert.deepEqual(lines.filter(l => l.event === 'refus').map(l => l.step), ['bare']);
+  checkInvariants(fake);
+});
+
 test('passage à GPT sans aucune note dans le fil → même conversation France Student (rien n\'est gaspillé)', async t => {
   const fsm = await import('node:fs');
   const { HOME_DIR } = await import('../src/config.js');
@@ -1960,4 +2002,142 @@ test('passage à GPT sans aucune note dans le fil → même conversation France 
   await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2' }));
   assert.equal(fake.sent[1].chatId, 'chat-1', 'même fil');
   assert.equal(fake.created, 1);
+});
+
+// ── Correctifs de la revue du 03/12 ───────────────────────────────────────────────────────────────────────────────────
+
+test('(revue 1) texte, réflexion, texte : Claude Code renvoie deux blocs joints par « \\n » → même chat, pas de conversation perdue', async t => {
+  const fake = fakeFs({ turns: ['Voici la réponse complète.', 'Suite.'] });
+  const orig = fake.deps.stream;
+  // 1er tour : un premier morceau de texte, puis une réflexion, puis le texte du tour (deux blocs texte dans la réponse)
+  fake.deps.stream = o => orig({ ...o, onAccepted: () => { o.onAccepted?.(); if (fake.sent.length === 1) { o.onText?.('Je regarde.'); o.onReasoning?.('je réfléchis'); } } });
+  const { gw } = await setup(t, {}, {}, { fake });
+  const u1 = user('regarde le projet');
+  const r1 = await call(gw, ccReq([u1]));
+  assert.deepEqual(r1.sse.message.content.map(b => b.type), ['text', 'thinking', 'text']);
+  assert.equal(r1.sse.text, 'Je regarde.Voici la réponse complète.');
+  const r2 = await call(gw, ccReq([u1, asst(r1), user('et ensuite ?')]));
+  assert.equal(r2.sse.text, 'Suite.');
+  assert.equal(fake.sent[1].chatId, 'chat-1', 'même chat France Student');
+  assert.equal(fake.sent[1].content, 'et ensuite ?', 'ni récapitulatif ni préambule : la suite seule');
+  assert.equal(fake.registered.length, 1, 'aucune conversation du quota en plus');
+  checkInvariants(fake);
+});
+
+test('(revue 3) sous-agent interrompu pendant un outil : ne bloque plus les suivants au-delà de 10 min ; message « trop de sous-agents » distinct du quota', async t => {
+  const { fake, gw } = await setup(t, { files: { [HELLO]: 'x\n' }, turns: [{ text: 'Je lis. ', toolCalls: [readCall('c1')] }, 'Réponse C.'] }, { subagents: 1 });
+  const a = await call(gw, ccReq([user('cherche les tests')], { agentId: 'agent-1' }));
+  assert.equal(a.sse.message.stop_reason, 'tool_use');                    // puis Échap : agent-1 ne reviendra jamais
+  const b = await call(gw, ccReq([user('cherche la doc')], { agentId: 'agent-2' }));
+  assert.equal(b.sse.text, SUBAGENT_BUSY, 'agent-1 attend encore son outil : plafond atteint');
+  assert.doesNotMatch(b.sse.text, /limite de conversations/);
+  fake.advance(11 * 60_000);
+  const c = await call(gw, ccReq([user('cherche le changelog')], { agentId: 'agent-3' }));
+  assert.equal(c.sse.text, 'Réponse C.', 'un appel en attente depuis plus de 10 min ne compte plus');
+  assert.equal(fake.sent.length, 2);
+  // quota presque épuisé : c'est la limite de conversations qui est dite
+  const low = await setup(t, { created: 45, turns: [] }, { subagents: 3 });
+  const d = await call(low.gw, ccReq([user('cherche')], { agentId: 'agent-9' }));
+  assert.equal(d.sse.text, SUBAGENT_REFUSAL);
+  assert.equal(low.fake.sent.length, 0);
+});
+
+test('(revue 4) limite du jour : le fil « mémoire » partagé n\'est jamais emprunté ni repris (/fs:reprendre, --fs-conversation)', async t => {
+  const MEMID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';                 // fausse valeur de test (scan-ignore)
+  const { fake, gw, dir } = await setup(t, { created: 48, turns: [{ text: 'Rien à retenir.', chatId: MEMID }, 'Réponse A.', 'Réponse B.'] }, { memory: true });
+  const sysOpt = { body: { system: MEM_SYSTEM() } };
+  // le fil mémoire est le plus ancien : c'est lui qu'on aurait emprunté en premier
+  await call(gw, ccReq([user('x'), { role: 'assistant', content: [{ type: 'text', text: 'ok' }] }, user(MEM_FORK)], { ...sysOpt, session: 'sess-m' }));
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'memory.json'), 'utf8')).chatId, MEMID);
+  fake.advance(60_000);
+  await call(gw, ccReq([user('tâche A')], { session: 'sess-a' }));          // chat-1, 50e conversation du jour
+  fake.advance(11 * 60_000);
+  const rb = await call(gw, ccReq([user('tâche B')], { session: 'sess-b' }));
+  assert.equal(rb.status, 200);
+  assert.equal(fake.sent[2].chatId, 'chat-1', 'emprunt du chat de A, jamais du fil mémoire');
+  // /fs:reprendre sur le fil mémoire : refusé, la session garde son chat
+  const rc = await call(gw, ccReq([user(`FSCLI-COMMANDE reprendre ${MEMID}`)], { session: 'sess-c' }));
+  assert.match(rc.sse.text, /fil « mémoire »/);
+  assert.equal(fake.sent.length, 3);
+  // --fs-conversation sur le fil mémoire : conversation neuve, l'utilisateur est prévenu
+  const dir2 = tmpHome({ prefix: 'fscli-gwflow-' });
+  fs.writeFileSync(path.join(dir2, 'memory.json'), JSON.stringify({ chatId: 'site-mem' }));
+  const att = await setup(t, { turns: ['Nouvelle conversation.'] }, { attachChat: { id: 'site-mem' } }, { storeDir: dir2 });
+  const r = await call(att.gw, ccReq([user('bonjour')]));
+  assert.equal(att.fake.sent[0].chatId, null, 'jamais envoyé dans le fil mémoire');
+  assert.match(r.sse.text, /fil « mémoire »/);
+});
+
+test('(revue 5) chat perdu sous la limite du jour → chat emprunté AVEC le récapitulatif (note « suite », jamais « nouvelle tâche »)', async t => {
+  const { fake, gw } = await setup(t, { created: 48, turns: ['Réponse A.', 'Réponse B1 : calc.js corrigé.', { fail: { status: 404, body: 'Chat not found' } }, 'Réponse B2.'] });
+  await call(gw, ccReq([user('tâche A')], { session: 'sess-a' }));          // chat-1
+  const uB = user('corrige calc.js');
+  const rB = await call(gw, ccReq([uB], { session: 'sess-b' }));            // chat-2, limite atteinte
+  fake.advance(11 * 60_000);
+  const r = await call(gw, ccReq([uB, asst(rB), user('ajoute les tests')], { session: 'sess-b' }));
+  assert.equal(r.sse.text.endsWith('Réponse B2.'), true);
+  assert.equal(fake.sent[2].chatId, 'chat-2');
+  const s = fake.sent[3];
+  assert.equal(s.chatId, 'chat-1', 'chat de A emprunté');
+  assert.ok(s.content.startsWith('[Suite d\'une autre conversation de l\'utilisateur'), s.content.slice(0, 80));
+  assert.doesNotMatch(s.content, /Nouvelle tâche/);
+  assert.match(s.content, /Récapitulatif de notre conversation précédente/);
+  assert.match(s.content, /corrige calc\.js[\s\S]*Réponse B1 : calc\.js corrigé\.[\s\S]*ajoute les tests$/);
+  checkInvariants(fake);
+});
+
+test('(revue 6) redémarrage + lecture du chat ratée (réseau) → les vrais résultats partent en toolResults, jamais « non exécutés »', async t => {
+  const fake = fakeFs({ files: { [HELLO]: 'contenu\n' }, turns: [{ text: 'Je lis. ', toolCalls: [readCall('call_1')] }, 'Fin.'] });
+  const dir = tmpHome({ prefix: 'fscli-gwflow-' });
+  const opts = { storeDir: dir, agentsFile: path.join(dir, 'agents.json'), defaultAgentId: -2003, timing: FAST, cwd: 'C:\\proj' };
+  const gw1 = await startGateway({ port: 0, deps: fake.deps, opts });
+  const r1 = await call(gw1, ccReq([FIRST]));
+  await gw1.close();
+  let n = 0;
+  const fetchChat = async id => { if (n++ === 0) throw new Error('Réseau : ECONNRESET'); return fake.deps.fetchChat(id); };
+  const gw2 = await startGateway({ port: 0, deps: { ...fake.deps, fetchChat }, opts });
+  t.after(() => gw2.close());
+  const use = r1.sse.toolUses[0];
+  const r2 = await call(gw2, ccReq([FIRST, asst(r1), results([use.id, '1\tcontenu\n'])]));
+  assert.equal(r2.sse.text, 'Fin.');
+  const s = fake.sent[1];
+  assert.equal(s.chatId, 'chat-1');
+  assert.deepEqual(s.toolResults.map(r => r.callId), ['call_1'], 'résultat envoyé à l\'appel que FS attend');
+  assert.notEqual(s.toolResults[0].isError, true);
+  assert.match(String(s.toolResults[0].output), /contenu/);
+  assert.doesNotMatch(String(s.content || ''), /Résultats des actions précédentes/);
+  assert.equal(n, 1, 'une seule lecture du chat (ratée)');
+});
+
+test('(revue 7) recherche web --fs-web : une à la fois, chat annexe du jour réutilisé, neuf le lendemain ; chat supprimé → nouvel essai dans un chat neuf', async t => {
+  const { fake, gw, dir } = await setup(t, { turns: ['Résultat un.', 'Résultat deux.', 'Résultat trois.', { fail: { status: 404, body: 'Chat not found' } }, 'Résultat quatre.'] }, { web: true });
+  const ws = q => ({ body: { model: 'claude-haiku-5-5', max_tokens: 512, stream: true, system: [{ type: 'text', text: 'x' }],
+    tools: [{ type: 'web_search_20250305', name: 'web_search' }], messages: [user(`Perform a web search for the query: ${q}`)] }, headers: { 'x-claude-code-session-id': 'sess-a' } });
+  const [a, b] = await Promise.all([call(gw, ws('météo')), call(gw, ws('bourse'))]);
+  assert.deepEqual([a.sse.text, b.sse.text].sort(), ['Résultat deux.', 'Résultat un.']);
+  assert.deepEqual(fake.sent.map(s => s.chatId), [null, 'chat-1'], 'deux recherches simultanées : un seul chat annexe');
+  fake.advance(24 * 3600_000);                                           // le lendemain : chat neuf
+  await call(gw, ws('actualité'));
+  assert.equal(fake.sent[2].chatId, null);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'side.json'), 'utf8')).chatId, 'chat-2');
+  const r = await call(gw, ws('cinéma'));                                 // chat-2 supprimé sur le site
+  assert.equal(r.sse.text, 'Résultat quatre.');
+  assert.deepEqual(fake.sent.slice(3).map(s => s.chatId), ['chat-2', null], 'oublié, puis un seul nouvel essai dans un chat neuf');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'side.json'), 'utf8')).chatId, 'chat-3');
+  assert.equal(fake.registered.length, 3);
+});
+
+test('(revue 9) Échap pendant l\'attente d\'un flux (--fs-flux 1) : abandon AVANT l\'envoi → rien ne part chez France Student', async t => {
+  const hold = deferred();
+  const { fake, gw, lines } = await setup(t, { turns: [{ chunks: ['Je travaille. '], hold: hold.promise }, 'Réponse B.'] }, { flows: 1 });
+  const a = call(gw, ccReq([user('tâche A')], { session: 'sess-a' }));
+  await until(() => fake.sent.length === 1);
+  await callUntil(gw, ccReq([user('tâche B')], { session: 'sess-b' }), s => /message_start/.test(s));   // attend son tour, puis Échap
+  await until(() => lines.some(l => l.event === 'abandon' && l.avant === 'envoi'));
+  hold.open();
+  const ra = await a;
+  assert.match(ra.sse.text, /Je travaille/);
+  await tick(50);
+  assert.equal(fake.sent.length, 1, 'la demande abandonnée n\'est jamais envoyée');
+  assert.equal(fake.registered.length, 1);
 });

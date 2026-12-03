@@ -14,7 +14,7 @@ const clip = (s, n) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); 
 
 /**
  * Notes et messages en français produits par la passerelle (jamais de vocabulaire propre à Claude Code).
- * kind : interrupted | foreign {text} | rewind {excerpt} | rewound | notRun | borrowed | continue | cwd {cwd}
+ * kind : interrupted | foreign {text} | rewind {excerpt} | rewindAll | rewound | notRun | borrowed | borrowedRecap | continue | cwd {cwd}
  *        | shell {shellTool} | claudeMd {text}
  */
 export function frenchNote(kind, data = {}) {
@@ -22,9 +22,12 @@ export function frenchNote(kind, data = {}) {
     case 'interrupted': return '(L\'utilisateur a interrompu l\'action précédente.)';
     case 'foreign': return `(Réponse affichée entre-temps, hors France Student : « ${clip(data.text, 400)} ».)`;
     case 'rewind': return `[Retour en arrière : l'utilisateur a annulé tout ce qui suit ta réponse « ${clip(data.excerpt, 64)} ». Les fichiers ont pu être restaurés : relis-les avant de les modifier. Ne tiens plus compte des échanges annulés.]`;
+    // retour au tout premier message (aucune réponse gardée) : citer une réponse ferait dire l'inverse (on gardait la dernière)
+    case 'rewindAll': return '[Retour en arrière : l\'utilisateur a annulé tout l\'échange précédent de cette conversation et repart de sa demande ci-dessous. Les fichiers ont pu être restaurés : relis-les avant de les modifier. Ne tiens plus compte des échanges annulés.]';
     case 'rewound': return 'Annulé (retour en arrière).';
     case 'notRun': return LOCAL.notRun;
     case 'borrowed': return '[Nouvelle tâche, sans rapport avec ce qui précède.]';
+    case 'borrowedRecap': return '[Suite d\'une autre conversation de l\'utilisateur, reprise ici : ce qui précède dans ce fil est sans rapport. Le récapitulatif ci-dessous est le contexte à suivre.]';
     case 'attached': return '[Suite de cette conversation : l\'utilisateur la continue maintenant depuis son dossier de travail (ci-dessous). Ce qui précède reste valable.]';
     case 'continue': return CONTINUE_FR;
     case 'cwd': return `(Le dossier de travail est maintenant ${data.cwd} : les chemins relatifs partent de ce dossier.)`;
@@ -102,7 +105,8 @@ export function buildSend(conv, delta, agent, env, extras = {}) {
   const u = mergeUserTurns(delta?.userTurns);
   const notes = [
     ...(conv.notes || []),
-    ...(delta?.kind === 'rewind' && extras.rewind === 'note' ? [frenchNote('rewind', { excerpt: conv.anchors?.[delta.anchorIndex]?.[2] || conv.lastText || '' })] : []),
+    ...(delta?.kind === 'rewind' && extras.rewind === 'note' ? [delta.anchorIndex < 0 ? frenchNote('rewindAll')
+      : frenchNote('rewind', { excerpt: conv.anchors?.[delta.anchorIndex]?.[2] || conv.lastText || '' })] : []),
     ...(delta?.foreignAssistantText ? [frenchNote('foreign', { text: delta.foreignAssistantText })] : []),
     ...u.notes,
     ...(extras.notes || []),
@@ -127,10 +131,23 @@ export function buildSend(conv, delta, agent, env, extras = {}) {
       send.toolResults = delta?.kind === 'rewind' && extras.rewind === 'note' ? answerAll(conv.fs.pending, frenchNote('rewound'))
         : Array.isArray(extras.toolResults) ? extras.toolResults : answerAll(conv.fs.pending, frenchNote('notRun'));
     }
-    const allNotes = extras.borrowed ? notes : [...changeNotes(conv, env, u, agent, extras), ...notes];
+    // GPT en « demande seule » : pas de note de dossier/shell/CLAUDE.md non plus (mesuré le 03/12 : la moindre ligne de
+    // contexte, même « mes commandes passent par bash », fait refuser GPT-6.2 Sol une fois sur deux ; demande seule : 2/2)
+    const quiet = extras.borrowed || (conv.bare && agent.provider === 'openai');
+    const allNotes = quiet ? notes : [...changeNotes(conv, env, u, agent, extras), ...notes];
     const text = [allNotes.join('\n'), u.text].filter(Boolean).join('\n\n');
-    if (extras.borrowed) send.content = `${frenchNote(extras.attached ? 'attached' : 'borrowed')}\n${conv.bare ? tag(conv.sid, 'cc') : pre()}${text || frenchNote('continue')}`;
-    else if (text) send.content = text;
+    if (extras.borrowed) {
+      const head = conv.bare ? tag(conv.sid, 'cc') : pre();
+      // conversation en cours qui repart dans un chat emprunté (limite du jour) : son récapitulatif suit, avec la note « suite
+      // de la conversation » (avant : « nouvelle tâche, sans rapport », tout le contexte était perdu). GPT en « demande
+      // seule » (conv.bare) : rien de plus (mesuré : tout contexte ajouté le fait refuser).
+      const recap = extras.recap && !extras.attached && !conv.bare ? safeRecap(extras.recap) : '';
+      if (recap) {
+        send.content = `${frenchNote('borrowedRecap')}\n${head}${[recap, text || frenchNote('continue')].join('\n\n')}`;
+        // repli si le pare-feu de France Student refuse ce message : la demande seule, comme une nouvelle tâche
+        if (u.text) Object.defineProperty(send, 'lite', { value: `${frenchNote('borrowed')}\n${head}${u.text}`, enumerable: false, configurable: true });
+      } else send.content = `${frenchNote(extras.attached ? 'attached' : 'borrowed')}\n${head}${text || frenchNote('continue')}`;
+    } else if (text) send.content = text;
     else if (!send.toolResults) send.content = frenchNote('continue');     // I7 : un content texte est toujours accepté
   }
   const files = [...new Set([...(extras.images || []), ...(extras.files || [])])].slice(0, 4);

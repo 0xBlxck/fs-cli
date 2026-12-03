@@ -12,21 +12,24 @@ import { pluginFiles } from './gateway/fschats.js';
 
 export const MARKETPLACE_NAME = 'france-student';
 
+/** dossier de données réellement utilisé par l'app (elle y pose son verrou et ses sessions), pas un dossier créé par un autre */
+const usedByApp = d => fs.existsSync(path.join(d, 'lockfile')) || fs.existsSync(path.join(d, 'local-agent-mode-sessions'));
+
 /** dossiers de l'app : données du mode tiers (Windows : %LOCALAPPDATA%\Claude-3p) */
 export function appDirs({ env = process.env, home = os.homedir(), platform = process.platform } = {}) {
   if (platform === 'win32') {
     const local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
     const real = path.join(local, 'Claude-3p');
-    // app du Microsoft Store : Windows peut ranger ses données dans le dossier du paquet (LocalCache) au lieu du vrai dossier
-    if (!fs.existsSync(real)) {
-      try {
-        for (const p of fs.readdirSync(path.join(local, 'Packages')).filter(n => /^Claude_/i.test(n))) {
-          const v = path.join(local, 'Packages', p, 'LocalCache', 'Local', 'Claude-3p');
-          if (fs.existsSync(v)) return { thirdParty: v };
-        }
-      } catch {}
-    }
-    return { thirdParty: real };
+    // app du Microsoft Store : Windows peut ranger ses données dans le dossier du paquet (LocalCache) au lieu du vrai dossier.
+    // Le vrai dossier peut exister sans être celui de l'app (créé par un autre programme) : celui qui a le verrou ou les
+    // sessions de l'app l'emporte ; sinon le vrai dossier s'il existe, puis celui du paquet.
+    let virt = [];
+    try {
+      virt = fs.readdirSync(path.join(local, 'Packages')).filter(n => /^Claude_/i.test(n))
+        .map(p => path.join(local, 'Packages', p, 'LocalCache', 'Local', 'Claude-3p')).filter(v => fs.existsSync(v));
+    } catch {}
+    const all = [...(fs.existsSync(real) ? [real] : []), ...virt];
+    return { thirdParty: all.find(usedByApp) || all[0] || real };
   }
   if (platform === 'darwin') return { thirdParty: path.join(home, 'Library', 'Application Support', 'Claude-3p') };
   return { thirdParty: path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Claude-3p') };
@@ -106,7 +109,9 @@ export function claudeCodeMcp(claudeJson) {
 
 /**
  * Ajoute des serveurs MCP locaux (programmes lancés sur le PC) à claude_desktop_config.json de l'app. Les serveurs distants
- * (http) et ceux déjà présents sont laissés de côté ; le fichier est sauvegardé avant. → { added, kept, remote, backup }
+ * (http) et ceux déjà présents sont laissés de côté ; le fichier est sauvegardé avant. Le dossier de l'app n'est jamais créé
+ * ici (un dossier créé à la place de l'app la détournait de ses vraies données, app du Microsoft Store) : s'il n'existe pas
+ * encore, rien n'est écrit et `waiting` liste les serveurs à ajouter plus tard. → { added, kept, remote, backup, waiting }
  */
 export function addDesktopMcp(configFile, servers, { exclude = [] } = {}) {
   let cfg = {};
@@ -121,13 +126,13 @@ export function addDesktopMcp(configFile, servers, { exclude = [] } = {}) {
     cfg.mcpServers[name] = { command: s.command, ...(s.args?.length ? { args: s.args } : {}), ...(s.env && Object.keys(s.env).length ? { env: s.env } : {}) };
     added.push(name);
   }
+  if (added.length && !fs.existsSync(path.dirname(configFile))) return { added: [], kept, remote, backup: null, waiting: added };
   let backup = null;
   if (added.length) {
     if (fs.existsSync(configFile)) { backup = `${configFile}.avant-fs-cli-${stamp()}`; fs.copyFileSync(configFile, backup); }
-    fs.mkdirSync(path.dirname(configFile), { recursive: true });
     fs.writeFileSync(configFile, JSON.stringify(cfg, null, 2) + '\n');
   }
-  return { added, kept, remote, backup };
+  return { added, kept, remote, backup, waiting: [] };
 }
 
 // ── Ligne d'état de l'app (réglage officiel « sessionStatusLine ») ───────────────────────────────────────────────────
@@ -303,11 +308,12 @@ export function installAppSkills(pluginDir, skillsDir, { now = new Date(), fsSki
 
 // ── Réglages officiels de l'app (configuration gérée, mode fournisseur tiers) ───────────────────────────────────────
 
-/** connecteurs distants que l'app connecte elle-même, avec sa propre fenêtre de connexion OAuth (comme son préréglage Notion) */
+/**
+ * connecteurs distants que l'app connecte elle-même, avec sa propre fenêtre de connexion OAuth (comme son préréglage Notion).
+ * Par défaut Notion seulement ; ceux que l'utilisateur a déjà dans sa configuration gérée sont gardés (appinstall.keepConnectors).
+ */
 export const REMOTE_CONNECTORS = [
   { name: 'Notion', url: 'https://mcp.notion.com/mcp', transport: 'http', oauth: { mode: 'dcr' } },
-  { name: 'Trendtrack', url: 'https://api.trendtrack.io/v1/mcp', transport: 'http', oauth: { mode: 'dcr' } },
-  { name: 'Meta Ads', url: 'https://mcp.facebook.com/ads', transport: 'http', oauth: { mode: 'dcr' } },
 ];
 
 /** message affiché une fois au lancement de l'app (boîte de dialogue native) */

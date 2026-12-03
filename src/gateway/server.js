@@ -8,6 +8,24 @@ import crypto from 'node:crypto';
 import { sendError, sendJson, estimateTokens } from './anthropic.js';
 
 export const MAX_BODY = 64 * 2 ** 20;
+/** en-têtes de HEAD / : « c'est bien une passerelle FS-CLI », et le processus qui répond */
+export const GATEWAY_HEADER = 'x-fs-cli';
+export const GATEWAY_PID_HEADER = 'x-fs-cli-pid';
+
+/**
+ * Message en clair pour un port qui ne s'ouvre pas. EADDRINUSE : déjà pris ; EACCES : refusé par le système (sous Windows,
+ * le plus souvent une plage de ports réservée par Hyper-V, WSL2 ou Docker, qui change à chaque démarrage).
+ */
+export function listenErrorText(e, port, platform = process.platform) {
+  if (e?.code === 'EADDRINUSE') return `Le port ${port} est déjà utilisé (une autre passerelle ?). Choisis-en un autre avec --fs-port.`;
+  if (e?.code === 'EACCES') {
+    return platform === 'win32'
+      ? `Windows refuse le port ${port} (listen EACCES) : il est sans doute dans une plage réservée par Hyper-V, WSL2 ou Docker. `
+        + 'Vérifie avec « netsh int ipv4 show excludedportrange protocol=tcp », puis choisis un port hors de ces plages (--fs-port N ; pour l\'app Claude : fs-cli app-install --port N).'
+      : `Le système refuse le port ${port} (listen EACCES)${Number(port) < 1024 ? ' : les ports sous 1024 sont réservés à l\'administrateur' : ''}. Choisis-en un autre avec --fs-port (pour l'app Claude : fs-cli app-install --port N).`;
+  }
+  return null;
+}
 const BAD_TOKEN = 'Jeton de la passerelle FS-CLI invalide : relance avec fs-cli claude, ou recopie le jeton affiché par fs-cli gateway.';
 
 const pathOf = req => {
@@ -109,7 +127,8 @@ export async function handleHttp(req, res, { token, port = null, handlers = {}, 
     const denied = checkAuth(req, { token, port: port ?? req.socket?.localPort });
     if (denied) return sendError(res, denied.status, denied.type, denied.message);
     const r = route(req);
-    if (r === 'head') { res.writeHead(200, { 'content-length': 0 }); return void res.end(); }
+    // signature de la passerelle : l'installation et le diagnostic la distinguent d'un autre programme sur le même port
+    if (r === 'head') { res.writeHead(200, { 'content-length': 0, [GATEWAY_HEADER]: 'passerelle', [GATEWAY_PID_HEADER]: String(process.pid) }); return void res.end(); }
     if (r === 'notfound') return sendError(res, 404, 'not_found_error', `Route inconnue de la passerelle FS-CLI : ${req.method} ${pathOf(req) ?? '?'}`);
     if (r === 'models') return handlers.models ? await handlers.models(req, res) : sendJson(res, 200, { data: [], has_more: false });
     let body;
@@ -127,7 +146,7 @@ export async function handleHttp(req, res, { token, port = null, handlers = {}, 
 
 /**
  * Ouvre le serveur HTTP (127.0.0.1 par défaut, port 0 = libre). handler(req, res) → Promise.
- * Renvoie { server, port, url, close() } ; rejette avec un message en français si le port est pris (code EADDRINUSE).
+ * Renvoie { server, port, url, close() } ; rejette avec un message en français si le port est pris ou refusé (EADDRINUSE, EACCES).
  */
 export function listen(handler, { host = '127.0.0.1', port = 0 } = {}) {
   const server = http.createServer((req, res) => { Promise.resolve(handler(req, res)).catch(() => { if (!res.writableEnded) res.destroy(); }); });
@@ -135,7 +154,8 @@ export function listen(handler, { host = '127.0.0.1', port = 0 } = {}) {
   server.keepAliveTimeout = 65000;           // au-delà du délai de réutilisation des connexions de Claude Code
   return new Promise((resolve, reject) => {
     server.once('error', e => {
-      if (e.code === 'EADDRINUSE') e.message = `Le port ${port} est déjà utilisé (une autre passerelle ?). Choisis-en un autre avec --fs-port.`;
+      const text = listenErrorText(e, port);
+      if (text) e.message = text;
       reject(e);
     });
     server.listen(port, host, () => {

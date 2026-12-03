@@ -88,30 +88,70 @@ const DEFAULTS = {
   autoRounds: 6,      // chat + autoRun : nombre max d'allers-retours (réparation après échec)
   mode: 'auto',       // auto = tout s'exécute sauf actions dangereuses · ask = confirmation pour écrire/exécuter
   webSearch: false,
+  webAuto: true,      // recherche web active : proposée à GPT seulement quand la demande en a besoin (src/webneed.js) ; false = à chaque demande
   theme: 'cyan',
   showThinking: false,
   maxSteps: 40,
   claudeDefaults: [], // fs-cli claude --fs-garder : options reprises à chaque « fs-cli claude » (--fs-* et --model / --permission-mode)
+  intents: true,      // /intent : true = les demandes en langage naturel déclenchent les fonctions (équipe, mémoire, quota…) · false = /commandes seulement
+  importTools: true,  // /import : true = MCP et skills de Claude Code, Codex… importés · false = désactivé
+  vscodeTip: false,   // astuce « panneau de chat dans l'éditeur » déjà montrée (une seule fois)
 };
 export const cfg = { ...DEFAULTS };
 try {
   const saved = JSON.parse(fs.readFileSync(FILES.cfg, 'utf8'));
   for (const k of Object.keys(DEFAULTS)) if (saved[k] !== undefined) cfg[k] = saved[k];
 } catch {}
+// valeurs telles que lues sur le disque : saveCfg() n'écrit que les clés que CE processus a changées depuis
+// (la passerelle ou le serveur MCP peuvent écrire d'autres clés du même fichier en même temps)
+const snap = obj => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, JSON.stringify(v)]));
+let cfgDisk = snap(cfg);
 if (!['auto', 'edits', 'ask', 'plan'].includes(cfg.mode)) cfg.mode = 'auto';
 if (cfg.compactTokens === 80000 && !cfg.compactTokensUser) cfg.compactTokens = 0;   // ancienne valeur par défaut enregistrée → seuil automatique selon le modèle
 if (!['native', 'chat'].includes(cfg.engine)) cfg.engine = 'native';
 if (!cfg.engineExplicit && cfg.engine === 'chat') cfg.engine = 'native';      // migration : le mode natif est désormais disponible
 
+const sleepSync = ms => { try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); } catch {} };
+/**
+ * Écriture atomique : fichier temporaire du même dossier puis renommage (jamais de fichier à moitié écrit ni lu à moitié par un
+ * autre processus). Windows : le renommage échoue tant qu'un autre processus lit le fichier → quelques essais, puis copie.
+ */
+export function writeFileAtomic(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+  fs.writeFileSync(tmp, text, { encoding: 'utf8', mode: 0o600 });
+  let lastErr = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try { fs.renameSync(tmp, file); return; } catch (e) { lastErr = e; sleepSync(15 * (attempt + 1)); }
+  }
+  try { fs.copyFileSync(tmp, file); } catch { throw lastErr; } finally { try { fs.unlinkSync(tmp); } catch {} }
+}
+const readCfgFile = () => {
+  try { const j = JSON.parse(fs.readFileSync(FILES.cfg, 'utf8')); return j && typeof j === 'object' && !Array.isArray(j) ? j : {}; } catch { return {}; }
+};
+
 /** enregistre seulement certaines clés (relit le fichier d'abord) : un autre processus FS-CLI peut tourner en même temps */
 export function saveCfgKeys(obj) {
   Object.assign(cfg, obj);
-  try { const cur = JSON.parse(fs.readFileSync(FILES.cfg, 'utf8')); fs.writeFileSync(FILES.cfg, JSON.stringify({ ...cur, ...obj }, null, 2), { mode: 0o600 }); }
-  catch { saveCfg(); }
+  try {
+    writeFileAtomic(FILES.cfg, JSON.stringify({ ...readCfgFile(), ...obj }, null, 2));
+    for (const k of Object.keys(obj)) cfgDisk[k] = JSON.stringify(cfg[k]);
+  } catch {}
 }
 
+/** enregistre les réglages que CE processus a changés (relit le fichier : les clés écrites entre-temps par un autre processus sont gardées) */
 export function saveCfg() {
-  try { fs.writeFileSync(FILES.cfg, JSON.stringify(cfg, null, 2), { mode: 0o600 }); } catch {}
+  const changed = {}, removed = [];
+  for (const k of Object.keys(cfg)) if (JSON.stringify(cfg[k]) !== cfgDisk[k]) changed[k] = cfg[k];
+  for (const k of Object.keys(cfgDisk)) if (!(k in cfg)) removed.push(k);
+  if (!fs.existsSync(FILES.cfg)) Object.assign(changed, cfg);         // premier enregistrement : tous les réglages
+  else if (!Object.keys(changed).length && !removed.length) return;
+  const cur = readCfgFile();
+  for (const k of removed) delete cur[k];
+  try {
+    writeFileAtomic(FILES.cfg, JSON.stringify({ ...cur, ...changed }, null, 2));
+    cfgDisk = snap(cfg);
+  } catch {}
 }
 
 export let TOKEN = process.env.FS_SESSION_TOKEN || '';
@@ -145,14 +185,14 @@ export function loadSessions() {
 export function markSessionsGone(ids) {
   const set = new Set(ids); if (!set.size) return;
   const list = loadSessions().map(x => (set.has(x.chatId) ? { ...x, gone: true } : x));
-  try { fs.writeFileSync(FILES.sessions, JSON.stringify(list, null, 1), { mode: 0o600 }); } catch {}
+  try { writeFileAtomic(FILES.sessions, JSON.stringify(list, null, 1)); } catch {}
 }
 
 /** conversations masquées à tort (elles existent encore sur le site) : de nouveau visibles */
 export function unmarkSessionsGone(ids) {
   const set = new Set(ids); if (!set.size) return;
   const list = loadSessions().map(x => (set.has(x.chatId) && x.gone ? (({ gone, ...rest }) => rest)(x) : x));
-  try { fs.writeFileSync(FILES.sessions, JSON.stringify(list, null, 1), { mode: 0o600 }); } catch {}
+  try { writeFileAtomic(FILES.sessions, JSON.stringify(list, null, 1)); } catch {}
 }
 
 export function upsertSession(s, { touch = true } = {}) {
@@ -160,5 +200,5 @@ export function upsertSession(s, { touch = true } = {}) {
   const i = list.findIndex(x => x.chatId === s.chatId);
   if (!touch && i >= 0) list[i] = { ...list[i], ...s };               // simple mise à jour (ex. titre renommé) : ni date ni place changées
   else { list = list.filter(x => x.chatId !== s.chatId); list.unshift({ ...s, updatedAt: Date.now() }); }
-  try { fs.writeFileSync(FILES.sessions, JSON.stringify(list.slice(0, 50), null, 1), { mode: 0o600 }); } catch {}
+  try { writeFileAtomic(FILES.sessions, JSON.stringify(list.slice(0, 50), null, 1)); } catch {}
 }

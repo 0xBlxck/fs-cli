@@ -6,7 +6,7 @@
 // Rien n'est caché : chaque récupération est annoncée par ctx.note.
 
 /** Pause interrompue tout de suite par Ctrl+C (signal). */
-const sleep = (ms, signal) => (ms > 0 ? new Promise(r => {
+export const sleep = (ms, signal) => (ms > 0 ? new Promise(r => {
   const done = () => { clearTimeout(t); signal?.removeEventListener?.('abort', done); r(); };
   const t = setTimeout(done, ms);                                       // pas d'unref : en fs -p rien d'autre ne retient Node (il quitterait en silence)
   signal?.addEventListener?.('abort', done, { once: true });

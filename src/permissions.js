@@ -16,8 +16,8 @@ const RANK = { safe: 0, ask: 1, deny: 2 };
 const MAX_FINDINGS = 400;
 const MAX_DEPTH = 5;
 
-function newCtx(cwd) {
-  return { cwd: cwd || '', findings: [], depth: 0, budget: { n: 0 } };
+function newCtx(cwd, shell) {
+  return { cwd: cwd || '', cwdEff: cwd || '', shell: shell || null, vars: Object.create(null), findings: [], depth: 0, budget: { n: 0 } };
 }
 function add(ctx, level, reason, key) {
   if (ctx.findings.length >= MAX_FINDINGS) return;
@@ -74,7 +74,7 @@ function sensitiveFileMatch(p) {
     const lab = ext === 'p12' ? '*.pfx' : `*.${ext}`;
     return { label: lab, reason: `fichier de clé ou certificat (${base})` };
   }
-  if (/^(credentials?|secrets?)([._-][^/]*)?$/i.test(base) && !CODE_EXT_RE.test(base)) {
+  if (/^\.?(credentials?|secrets?)([._-][^/]*)?$/i.test(base) && !CODE_EXT_RE.test(base)) {
     return { label: /^cred/i.test(base) ? 'credentials' : 'secrets', reason: `fichier d'identifiants (${base})` };
   }
   if (/^(wallet\.dat|ntds\.dit|logins\.json|key[34]\.db)$/i.test(base)) return { label: base.toLowerCase(), reason: `fichier sensible (${base})` };
@@ -85,6 +85,15 @@ function sensitiveFileMatch(p) {
   if (/^(login data|cookies|web data|local state|key4\.db|logins\.json|cookies\.sqlite)$/i.test(base)
     && /\/library\/application support\/(google\/chrome|bravesoftware|microsoft edge|vivaldi|arc|chromium|firefox)\//i.test(s)) {
     return { label: 'browser-data', reason: 'données de navigateur (mots de passe / cookies)' };
+  }
+  // Linux : profils des navigateurs sous ~/.config et ~/.mozilla
+  if (/^(login data|cookies|web data|local state|key4\.db|logins\.json|cookies\.sqlite)$/i.test(base)
+    && /\/(?:\.config\/(?:google-chrome[^/]*|chromium|bravesoftware|microsoft-edge[^/]*|vivaldi|opera)|\.mozilla\/firefox|snap\/firefox)\//i.test(s)) {
+    return { label: 'browser-data', reason: 'données de navigateur (mots de passe / cookies)' };
+  }
+  if (/(?:^|\/)(?:gh|github cli)\/hosts\.ya?ml$/i.test(s)) return { label: 'gh-hosts', reason: 'jeton GitHub CLI (gh/hosts.yml)' };
+  if (/^(?:\.(?:bash|zsh|sh|python|node_repl|psql|mysql|sqlite|irb|lesshst)_?history|\.history|fish_history|consolehost_history\.txt)$/i.test(base)) {
+    return { label: 'shell-history', reason: `historique de commandes (${base}) : peut contenir des mots de passe` };
   }
   if (/\/library\/(keychains|cookies)(\/|$)/i.test(s)) return { label: 'keychain', reason: 'trousseau ou cookies macOS (~/Library/Keychains, ~/Library/Cookies)' };
   for (const seg of segs.slice(0, -1).concat(segs.length ? [lb] : [])) {
@@ -174,6 +183,47 @@ function catastrophicReason(raw, cwd) {
   } catch { return null; }
 }
 
+// ~, $HOME, $env:USERPROFILE, %USERPROFILE% en tête de chemin
+const HOME_PREFIX_RE = /^(?:~|\$home|\$\{home\}|\$env:userprofile|\$\{env:userprofile\}|%userprofile%)(?=$|[\\/])/i;
+/** Chemin absolu d'une cible (~ développé, relatif résolu depuis cwd, jokers retirés) ; null si inconnaissable. */
+function resolveTarget(raw, cwd) {
+  let t = String(raw ?? '').trim().replace(/^['"]+|['"]+$/g, '');
+  if (!t) return null;
+  const P = winish(cwd || '') ? path.win32 : path.posix;
+  const m = HOME_PREFIX_RE.exec(t);
+  if (m) t = os.homedir() + t.slice(m[0].length);
+  else if (/^[$%]/.test(t)) return null;                        // autre variable : inconnue
+  t = t.replace(/[*?[].*$/, '') || '.';
+  if (!P.isAbsolute(t) && !/^[a-z]:/i.test(t)) { if (!cwd) return null; }
+  try { return P.resolve(cwd || P.sep, t); } catch { return null; }
+}
+const normAbs = p => String(p).replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
+/** La cible est-elle dans le dossier de travail (ou un dossier temporaire) ? null : inconnaissable. */
+function insideWork(raw, ctx) {
+  if (ctx.cwdEff === null) return false;                         // après « cd $x » : dossier inconnu
+  if (!ctx.cwd) return null;
+  const r = resolveTarget(raw, ctx.cwdEff || ctx.cwd);
+  if (!r) return null;
+  const n = normAbs(r);
+  const roots = [ctx.cwd, os.tmpdir(), '/tmp', '/private/tmp', '/var/tmp', process.env.TEMP, process.env.TMP].filter(Boolean).map(normAbs);
+  return roots.some(root => n === root || n.startsWith(root + '/'));
+}
+/** Cible de suppression catastrophique, y compris « ../.. », « ~/.. » et une cible relative après « cd ~ ». */
+function catastrophicTarget(raw, ctx) {
+  const base = catastrophicReason(raw, ctx.cwdEff || ctx.cwd);
+  if (base) return base;
+  const v = String(raw ?? '').trim().replace(/^['"]+|['"]+$/g, '');
+  if (!v || !(HOME_PREFIX_RE.test(v) || /(^|[\\/])\.\.($|[\\/])/.test(v) || (ctx.cwdEff && ctx.cwdEff !== ctx.cwd && !/^[\\/]|^[a-z]:/i.test(v)))) return null;
+  const r = resolveTarget(v, ctx.cwdEff || ctx.cwd);
+  if (!r) return null;
+  const n = r.toLowerCase().replace(/\//g, '\\').replace(/\\+$/, '');
+  if (n === os.homedir().toLowerCase().replace(/\//g, '\\').replace(/\\+$/, '')) return 'dossier personnel';
+  if (!n || /^[a-z]:$/.test(n)) return n ? 'racine d\'un lecteur' : 'racine du système de fichiers';
+  return catastrophicNorm(n);
+}
+// fichiers lus au démarrage d'un shell ou de la session : y écrire, c'est faire exécuter du code plus tard
+const STARTUP_RE = /(?:^|[\\/])(?:\.(?:bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zprofile|zshenv|zlogin|kshrc|cshrc|tcshrc|inputrc)|(?:microsoft\.powershell_|microsoft\.vscode_)?profile\.ps1|config\.fish)$|(?:^|[\\/])(?:start menu[\\/]programs[\\/]startup|library[\\/]launch(?:agents|daemons)|\.config[\\/]autostart|etc[\\/]profile\.d|etc[\\/]cron[^\\/]*)(?:[\\/]|$)|^\$profile(?:\.|$)/i;
+
 // ═══════════════════════════════════════════════════════════════════════════
 //  Tokenisation tolérante d'un script (PowerShell / bash / cmd)
 // ═══════════════════════════════════════════════════════════════════════════
@@ -236,9 +286,9 @@ function tokenize(src, forceBash) {
     } else if (sep !== '|' && sep !== '\n') cur.pipePrev = null;
     redir = null;
   }
-  function open() {
+  function open(kind) {
     flush();
-    stack.push({ stmts: frameStmts, parent: cur });
+    stack.push({ stmts: frameStmts, parent: cur, kind: kind || 'brace' });
     frameStmts = [];
     cur = mkStmt();
     redir = null;
@@ -249,7 +299,11 @@ function tokenize(src, forceBash) {
     const kids = frameStmts;
     cur = fr.parent;
     frameStmts = fr.stmts;
-    for (const k of kids) { for (const w of k.words) cur.words.push(w); cur.kids.push(k); }
+    for (const k of kids) {
+      if (fr.kind === 'paren') k.inParen = true;               // expression entre parenthèses : « if ($a -ne 0) », « (Get-Content f) »
+      for (const w of k.words) { if (fr.kind === 'paren') w.paren = true; cur.words.push(w); }
+      cur.kids.push(k);
+    }
   }
 
   let i = 0;
@@ -374,7 +428,8 @@ function tokenize(src, forceBash) {
       if (contOk && nx === '\n') { i += 2; continue; }
       if (contOk && nx === '\r' && src[i + 2] === '\n') { i += 3; continue; }
       const w = startWord(); w.bare = true; w.digits = false;
-      if (bash && nx && (';|&()<>{}'.includes(nx) || nx === '"' || nx === "'" || nx === ' ')) { w.t += nx; i += 2; continue; }
+      // bash : hors guillemets, « \X » vaut X pour tout caractère (« r\m » est rm)
+      if (bash && nx && nx !== '\n' && nx !== '\r') { w.t += nx; i += 2; continue; }
       if (!bash && nx && '{}'.includes(nx)) { w.t += ch + nx; i += 2; continue; }
       w.t += ch; i++; continue;
     }
@@ -406,6 +461,8 @@ function tokenize(src, forceBash) {
       if (src[i + 1] === '>') {
         flush(); i += 2; if (src[i] === '>') i++; redir = 'out'; continue;
       }
+      // « & » en tête d'instruction : opérateur d'appel PowerShell (« & $cmd … », « & ('r'+'m') … »)
+      if (!wb && !cur.words.length) { cur.callOp = true; i++; continue; }
       endStmt('&'); i++; continue;
     }
     if (ch === '>' || ch === '<') {
@@ -445,7 +502,7 @@ function tokenize(src, forceBash) {
     }
     if (ch === '(') {
       if (wb && wb.t === '@' && !wb.sq && !wb.dq) wb = null;
-      open(); i++; continue;
+      open('paren'); i++; continue;
     }
     if (ch === ')') { flush(); if (stack.length) close(); else endStmt(';'); i++; continue; }
     if (ch === '{') {
@@ -517,6 +574,7 @@ function resolveHead(words) {
     if (name === 'env') {
       i++;
       while (i < n && (words[i].t[0] === '-' || ASSIGN_RE.test(words[i].t))) { i += (words[i].t === '-u' || words[i].t === '-C' || words[i].t === '-S') ? 2 : 1; }
+      if (i >= n) return { name: 'env', raw: w.t, idx: i - 1, args: [], elev, rawLower: lower };   // « env » seul : affiche tout
       continue;
     }
     if (name === 'nice' || name === 'ionice' || name === 'stdbuf' || name === 'setsid' || name === 'unbuffer' || name === 'timeout' || name === 'caffeinate') {
@@ -640,21 +698,48 @@ function analyzeWords(words, ctx, parent) {
   analyzeStatement(st, ctx);
 }
 
-function analyzeScript(text, ctx) {
+// Lecture d'un script : bash (true), PowerShell (false) ou devinée (undefined). Le shell réel est connu au premier niveau
+// (run_command : PowerShell sous Windows, bash ailleurs) et pour « bash -c » / « pwsh -Command » ; un sous-script $(…)
+// garde la lecture de son parent.
+function analyzeScript(text, ctx, reading) {
   if (ctx.depth >= MAX_DEPTH) { add(ctx, 'ask', 'imbrication de commandes trop profonde (code dynamique)', 'dynamic-code'); return; }
   if (++ctx.budget.n > 600) return;
   ctx.depth++;
+  const prevReading = ctx.reading, prevCwd = ctx.cwdEff;
   try {
-    const stmts = tokenize(text);
-    for (const st of stmts) st.h = resolveHead(st.words);
-    for (const st of stmts) analyzeStatement(st, ctx);
-    // Antislash / backtick ambigus entre PowerShell et bash : on relit avec l'autre lecture (pire cas retenu).
-    if (/\\["'`]|\\\r?\n|`/.test(text)) {
-      const alt = tokenize(text, !stmts.bash);
-      for (const st of alt) st.h = resolveHead(st.words);
-      for (const st of alt) analyzeStatement(st, ctx);
-    }
-  } finally { ctx.depth--; }
+    const run = (forced) => {
+      const stmts = tokenize(text, forced);
+      ctx.reading = stmts.bash;
+      ctx.cwdEff = prevCwd;
+      for (const st of stmts) st.h = resolveHead(st.words);
+      for (const st of stmts) { trackVar(st, ctx); analyzeStatement(st, ctx); trackCd(st, ctx); }
+      return stmts;
+    };
+    const stmts = run(typeof reading === 'boolean' ? reading : undefined);
+    // Antislash, backtick ou "" ambigus entre PowerShell et bash : on relit avec l'autre lecture (pire cas retenu).
+    // Shell connu : l'autre lecture ne sert que de complément, jamais à la place de la vraie.
+    if (/\\["'`]|\\\r?\n|`/.test(text) || (typeof reading !== 'boolean' && /""/.test(text))) run(!stmts.bash);
+  } finally { ctx.depth--; ctx.reading = prevReading; ctx.cwdEff = prevCwd; }
+}
+
+// « $a = 'rm' » (PowerShell) ou « a=rm » (bash) : valeur littérale retenue pour juger « & $a … » / « $a … » plus loin
+function trackVar(st, ctx) {
+  const w = st.words;
+  let m;
+  if (w.length === 3 && /^\$[A-Za-z_]\w*$/.test(w[0].t) && w[1].t === '=' && isLit(w[2]) && w[2].q !== 'h') ctx.vars[w[0].t.toLowerCase()] = w[2].t;
+  else if (w.length === 1 && !w[0].subs.length && (m = /^(\$[A-Za-z_]\w*)=([^$`]*)$/.exec(w[0].t))) ctx.vars[m[1].toLowerCase()] = m[2];   // « $a='rm' »
+  else if (w.length === 1 && w[0].q === 'b' && /^[A-Za-z_]\w*=[^\s$`]*$/.test(w[0].t) && isLit(w[0])) { const k = w[0].t.indexOf('='); ctx.vars['$' + w[0].t.slice(0, k).toLowerCase()] = w[0].t.slice(k + 1); }
+}
+
+// « cd ~ », « Set-Location .. » : les chemins relatifs qui suivent sont résolus depuis le nouveau dossier ; cible non
+// littérale (« cd $x ») : dossier inconnu (null), toute cible relative compte alors comme hors du projet.
+const CD_HEADS = new Set(['cd', 'chdir', 'pushd', 'set-location', 'sl', 'push-location']);
+function trackCd(st, ctx) {
+  if (!st.h || !CD_HEADS.has(st.h.name) || st.inParen) return;
+  const target = nonFlags(st.h.args)[0];
+  if (!target) { if (ctx.reading) ctx.cwdEff = os.homedir(); return; }   // bash : « cd » seul va au dossier personnel
+  if (!isLit(target) && !HOME_PREFIX_RE.test(target.t)) { ctx.cwdEff = null; return; }
+  ctx.cwdEff = resolveTarget(target.t, ctx.cwdEff);
 }
 
 function kidsDownload(st) {
@@ -708,11 +793,15 @@ function analyzeStatement(st, ctx) {
       add(ctx, 'deny', `exécution de code téléchargé (${res.raw}${dl ? ' ← téléchargement dans un pipe' : ' avec téléchargement intégré'})`);
     }
   }
-  for (const w of st.words) { if (w.subs.length) for (const sub of w.subs) analyzeScript(sub, ctx); }
+  for (const w of st.words) { if (w.subs.length) for (const sub of w.subs) analyzeScript(sub, ctx, ctx.reading); }
+  dynamicHead(st, res, ctx);
   if (!name) { scanNetPatterns(st, ctx); return; }
 
   const lower = lowerOf(res.args);
-  if (lower.includes('-whatif')) return; // simulation PowerShell : rien n'est modifié
+  // simulation PowerShell : rien n'est modifié. Seulement pour une applet PowerShell (Verbe-Nom) lue en PowerShell, et pas
+  // après « -- » : pour rm de bash ou de macOS, « -whatif » n'est qu'un nom de fichier de plus.
+  const wi = lower.indexOf('-whatif');
+  if (wi >= 0 && !ctx.reading && ctx.shell !== 'bash' && /^[a-z]+-[a-z]+$/.test(name) && !lower.slice(0, wi).includes('--')) return;
 
   const c = {
     ctx, st, res, name, raw: res.raw, args: res.args, lower,
@@ -741,6 +830,33 @@ function analyzeStatement(st, ctx) {
   scanNetPatterns(st, ctx);
 }
 
+// ── nom de commande calculé ─────────────────────────────────────────────────
+// « $a -rf ~ », « & $a … », « & ('r'+'m') … », « $(echo rm) … » : le programme lancé n'est connu qu'à l'exécution.
+// Une expression PowerShell (« $a -eq 1 », « $_ -like '*.js' », « $x + 1 ») n'est pas une commande.
+const PS_OP_RE = /^-(?:[ci])?(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split|join|is|isnot|as|and|or|xor|not|band|bor|bxor|bnot|shl|shr|f)$/i;
+const AUTO_VARS = new Set(['$_', '$psitem', '$true', '$false', '$null', '$?', '$args', '$input', '$this', '$matches', '$lastexitcode']);
+function dynamicHead(st, res, ctx) {
+  const hw = st.words[res.idx];
+  if (!hw || hw.q === 'h' || hw.q === 's') return;
+  // variable affectée plus haut avec une valeur littérale (« $a = 'rm' ; & $a -rf ~ ») : on juge la commande réelle
+  const known = /^\$\{?[A-Za-z_]\w*\}?$/.test(hw.t) ? ctx.vars[hw.t.replace(/[{}]/g, '').toLowerCase()] : undefined;
+  if (known !== undefined && (st.callOp || res.args.length)) {
+    analyzeScript([known, ...res.args.map(w => /\s/.test(w.t) ? `'${w.t}'` : w.t)].join(' '), ctx, ctx.reading);
+    return;
+  }
+  const fromSub = hw.subs.length > 0 && !hw.paren && /^(\$\(|`)/.test(hw.t);
+  const varHead = /^\$\{?[A-Za-z_][\w:]*\}?$/.test(hw.t) && !AUTO_VARS.has(hw.t.toLowerCase());
+  const first = res.args[0];
+  const asCommand = !!first && !PS_OP_RE.test(first.t) && !/^[+*/%=.,[|-]/.test(first.t.replace(/^-(?=[a-z])/i, 'x'));
+  const dyn = (st.callOp && (hw.paren || hw.dyn || fromSub || varHead))
+    || fromSub
+    || (varHead && !st.inParen && !hw.paren && (asCommand || (ctx.reading && !!first)));
+  if (!dyn) return;
+  const dl = hw.subs.some(s => DL_TEXT_RE.test(s)) || (hw.paren && kidsDownload(st));
+  if (dl) add(ctx, 'deny', `exécution de code téléchargé (nom de commande calculé : ${hw.t.slice(0, 40)})`);
+  else add(ctx, 'ask', `exécution de code dynamique (nom de commande calculé : ${hw.t.slice(0, 40)})`, 'dynamic-code');
+}
+
 // ── registre ────────────────────────────────────────────────────────────────
 function registryCheck(c) {
   if (!REG_WRITE_HEADS.has(c.name)) return;
@@ -760,6 +876,8 @@ function aliasCanon(n) {
 }
 
 // ── mots sensibles (fichiers de secrets, chemins système en écriture) ───────
+const CONTENT_WRITERS = new Set(['set-content', 'sc', 'add-content', 'ac', 'out-file', 'tee', 'tee-object']);
+const NULL_DEV_RE = /^(?:\/dev\/(?:null|stdout|stderr|tty|fd\/\d+)|\$null|nul|nul:|con)$/i;
 function scanWords(c) {
   const { name, args, ctx } = c;
   const printing = PRINT_HEADS.has(name);
@@ -787,6 +905,13 @@ function scanWords(c) {
           // chemins système : pas de faux positif sur une simple lecture
           seen.add('system-path'); c.ask(`écriture / suppression dans un ${s.reason}`, 'sensitive:system-path');
         }
+      }
+      if ((writing || isRedirect === 'out') && !seen.has('startup') && STARTUP_RE.test(cand)) {
+        seen.add('startup'); c.ask(`écriture dans un fichier lu au démarrage du shell ou de la session (${cand})`, 'startup-file');
+      }
+      if ((isRedirect === 'out' || CONTENT_WRITERS.has(name)) && !seen.has('outside') && !NULL_DEV_RE.test(cand) && !/^-/.test(cand)
+        && insideWork(cand, ctx) === false) {
+        seen.add('outside'); c.ask(`écriture hors du dossier de travail (${cand})`, 'write-outside');
       }
       if ((isRedirect === 'out' || name === 'dd' || name === 'shred') && /^\/dev\/(sd|hd|nvme|vd|xvd|disk|mmcblk|rdisk)/i.test(cand)) c.deny(`écriture directe sur un disque (${cand})`);
       if (isRedirect === 'out' && /^\\\\\.\\(physicaldrive|[a-z]:)/i.test(cand)) c.deny(`écriture directe sur un disque (${cand})`);
@@ -820,6 +945,11 @@ function scanNetPatterns(st, ctx) {
   }
   if (/\.kill$/m.test(bare.split(' ').filter(x => /\.kill$/.test(x)).join('\n'))) add(ctx, 'ask', 'arrêt de processus (.Kill())', 'stop-process');
   if (bare.indexOf('win32shutdown') >= 0) add(ctx, 'deny', 'arrêt ou redémarrage de la machine (Win32Shutdown)');
+  // bloc de script construit depuis du texte : « [scriptblock]::Create(…) », « $ExecutionContext.InvokeCommand.InvokeScript(…) »
+  if (/\[(?:system\.management\.automation\.)?scriptblock\]::create|invokecommand\.(?:invokescript|newscriptblock)/.test(bare)) {
+    if (kidsDownload(st) || st.words.some(w => w.subs.some(s => DL_TEXT_RE.test(s)) || ((w.q === 'b' || w.q === 'm') && WEBCLIENT_RE.test(w.t)))) add(ctx, 'deny', 'exécution de code téléchargé (bloc de script construit depuis un téléchargement)');
+    else add(ctx, 'ask', 'exécution de code dynamique ([scriptblock]::Create)', 'dynamic-code');
+  }
   if (bare.indexOf('setenvironmentvariable') >= 0 && quotedUserMachine) add(ctx, 'ask', 'modification persistante de variable d\'environnement (SetEnvironmentVariable User/Machine)', 'setenvironmentvariable');
   if (/\[microsoft\.win32\.registry\]::setvalue|\[microsoft\.win32\.registry\]::deletesubkey/.test(bare)) {
     const machine = st.words.some(w => /hkey_local_machine|hkey_classes_root|hkey_users/i.test(w.t));
@@ -831,11 +961,20 @@ function scanNetPatterns(st, ctx) {
 // ── suppression ─────────────────────────────────────────────────────────────
 reg(['rm', 'ri', 'del', 'erase', 'rd', 'rmdir', 'remove-item', 'unlink', 'shred', 'rimraf', 'sdelete', 'sdelete64', 'srm', 'clear-recyclebin'], (c) => {
   const targets = [];
-  for (const w of nonFlags(c.args)) for (const part of w.t.split(',')) if (part) targets.push(part);
+  const cmdSwitch = t => /^(rd|rmdir|del|erase)$/.test(c.name) && /^\/[a-z?]$/i.test(t);   // « rd /s /q » : options de cmd
+  for (const w of nonFlags(c.args)) if (w.t !== '--' && !cmdSwitch(w.t)) for (const part of w.t.split(',')) if (part) targets.push(part);
+  // « Get-ChildItem ~ -Recurse | Remove-Item » : les cibles sont celles de la commande qui alimente le pipe
+  if (!targets.length && c.st.pipePrev?.h && /^(get-childitem|gci|ls|dir|get-item|gi|find)$/.test(c.st.pipePrev.h.name)) {
+    for (const w of nonFlags(c.st.pipePrev.h.args)) if (isLit(w) || HOME_PREFIX_RE.test(w.t)) targets.push(w.t);
+    if (!targets.length) targets.push('.');
+  }
   for (const t of targets) {
-    const cat = catastrophicReason(t, c.ctx.cwd);
+    const cat = catastrophicTarget(t, c.ctx);
     if (cat) { c.deny(`suppression de la racine ou d'un dossier système/personnel (${c.raw} ${t} → ${cat})`); return; }
   }
+  // hors du dossier de travail (ou après un « cd ») : une autre clé, qu'une règle « toujours autoriser remove-item » ne couvre pas
+  const outside = targets.find(t => insideWork(t, c.ctx) === false);
+  if (outside) { c.ask(`suppression hors du dossier de travail (${c.raw} ${outside})`, 'remove-item:outside'); return; }
   c.ask(`suppression de fichiers (${c.raw})`, 'remove-item');
 });
 
@@ -1027,17 +1166,30 @@ reg(['start-process', 'start', 'saps'], (c) => {
 });
 
 // ── git ─────────────────────────────────────────────────────────────────────
+// clés de configuration git dont la valeur est une commande exécutée (ou qui en désignent une)
+const GIT_EXEC_CFG_RE = /^(?:core\.(?:sshcommand|pager|editor|fsmonitor|hookspath|askpass|gitproxy)|sequence\.editor|gpg\.(?:[a-z]+\.)?program|credential\.[^=]*helper|(?:diff|merge|filter)\.[^=]+\.(?:textconv|command|driver|clean|smudge|process)|uploadpack\.packobjectshook|protocol\.[^=]*allow|alias\.[^=]+=\s*!|pager\.[^=]+)(?:=|$)/i;
+// valeurs sans danger : « git -c core.pager=cat log », « -c pager.log=false »
+const gitExecCfg = v => GIT_EXEC_CFG_RE.test(v) && !/=\s*["']?(?:cat|less|more|true|false|0|1)?["']?\s*$/i.test(v);
 reg(['git'], (c) => {
   const a = c.args;
   let i = 0;
   while (i < a.length && a[i].t[0] === '-') {
-    i += (a[i].t === '-C' || a[i].t === '-c' || a[i].t === '--git-dir' || a[i].t === '--work-tree' || a[i].t === '--namespace') ? 2 : 1;
+    const cfgVal = a[i].t === '-c' ? a[i + 1]?.t : a[i].t === '--config-env' ? a[i + 1]?.t : /^-c./.test(a[i].t) ? a[i].t.slice(2) : null;
+    if (cfgVal != null && gitExecCfg(cfgVal)) c.ask(`git -c ${cfgVal.split('=')[0]} (cette option lance une commande)`, 'git-config-exec');
+    i += (a[i].t === '-C' || a[i].t === '-c' || a[i].t === '--config-env' || a[i].t === '--git-dir' || a[i].t === '--work-tree' || a[i].t === '--namespace') ? 2 : 1;
   }
   const sub = (a[i] ? a[i].t : '').toLowerCase();
   const rest = a.slice(i + 1);
   const rl = lowerOf(rest);
   const dry = rl.includes('-n') || rl.includes('--dry-run');
   switch (sub) {
+    case 'config': {
+      // écriture d'une clé qui lance une commande (core.sshCommand, core.pager, core.hooksPath, alias « ! »…)
+      const vals = nonFlags(rest).map(w => w.t);
+      const reading = rl.some(x => /^--(get|get-all|get-regexp|list|show-origin|unset|unset-all)$/.test(x) || x === '-l');
+      if (!reading && vals.length >= 2 && gitExecCfg(`${vals[0]}=${vals[1]}`)) c.ask(`git config ${vals[0]} (cette option lance une commande)`, 'git-config-exec');
+      return;
+    }
     case 'push': {
       if (dry) return;
       const lease = rl.some(x => x === '--force-with-lease' || x.startsWith('--force-with-lease=') || x === '--force-if-includes');
@@ -1158,7 +1310,7 @@ reg(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'ash'], (c) => {
     if (/^-[a-z]*c$/i.test(t) && t !== '-') {
       const code = a[i + 1];
       if (!code) return;
-      if (isLit(code)) analyzeScript(code.t, c.ctx);
+      if (isLit(code)) analyzeScript(code.t, c.ctx, c.name !== 'fish');
       else {
         if (code.subs.some(s => DL_TEXT_RE.test(s))) c.deny(`exécution de code téléchargé (${c.raw} -c "$(…)")`);
         else dynamicCode(c, `${c.raw} -c <variable>`);
@@ -1197,7 +1349,7 @@ reg(['powershell', 'pwsh'], (c) => {
         for (const w of rest) for (const s of w.subs) analyzeScript(s, c.ctx);
         return;
       }
-      analyzeScript(rest.map(w => w.t).join(' '), c.ctx);
+      analyzeScript(rest.map(w => w.t).join(' '), c.ctx, false);
       return;
     }
     if (/^-(f|file)$/.test(t)) return;
@@ -1306,6 +1458,14 @@ reg(['perl', 'ruby', 'php', 'lua', 'rscript', 'deno', 'bun'], (c) => {
 
 reg(['uvx'], (c) => { c.ask('téléchargement et exécution de code distant (uvx)', 'uvx-run'); });
 reg(['uv'], (c) => { if (c.lower[0] === 'tool' && c.lower[1] === 'run') c.ask('téléchargement et exécution de code distant (uv tool run)', 'uvx-run'); });
+// « env », « set » (bash : toutes les variables ; cmd : l'environnement), « export -p », « declare -x » seuls
+reg(['env'], (c) => { if (!c.args.length) c.ask('affichage des variables d\'environnement (peuvent contenir des secrets)', 'env-dump'); });
+reg(['set', 'export', 'declare', 'typeset'], (c) => {
+  const l = c.lower;
+  if (!l.length || (c.name === 'export' && l.every(a => a === '-p')) || ((c.name === 'declare' || c.name === 'typeset') && l.length === 1 && /^-[px]+$/.test(l[0]))) {
+    c.ask('affichage des variables d\'environnement (peuvent contenir des secrets)', 'env-dump');
+  }
+});
 reg(['printenv'], (c) => { c.ask('affichage des variables d\'environnement (peuvent contenir des secrets)', 'env-dump'); });
 
 // ── téléchargeurs ───────────────────────────────────────────────────────────
@@ -1725,12 +1885,16 @@ function judgeCodeInto(ctx, code, lang) {
 //  API publique : jugement
 // ═══════════════════════════════════════════════════════════════════════════
 /** Classe un script shell (PowerShell / bash / cmd). -> { level, reason, key, keys } */
-export function judgeCommand(command, { cwd } = {}) {
+export function judgeCommand(command, { cwd, shell } = {}) {
   const text = command == null ? '' : String(command);
   if (!text.trim()) return { level: 'safe', reason: 'commande vide', key: null, keys: [] };
-  const ctx = newCtx(cwd);
-  analyzeScript(text, ctx);
-  if (/\$env:[A-Za-z_]*(token|secret|passw|api_?key|credential)/i.test(text) || /\b(get-childitem|gci|ls|dir|get-item|gi)\s+(-path\s+)?env:/i.test(text) || /\[environment\]::getenvironmentvariables/i.test(text)) {
+  // shell : 'bash' ou 'powershell' quand on sait où la commande s'exécute (run_command : PowerShell sous Windows, bash
+  // ailleurs) ; sinon la lecture est devinée, avec la pire des deux en cas de doute
+  const sh = /^(bash|sh|zsh)$/i.test(shell || '') ? 'bash' : /^(powershell|pwsh)$/i.test(shell || '') ? 'powershell' : null;
+  const ctx = newCtx(cwd, sh);
+  analyzeScript(text, ctx, sh === 'bash' ? true : sh === 'powershell' ? false : undefined);
+  if (/\$env:[A-Za-z_]*(token|secret|passw|api_?key|credential)/i.test(text) || /\b(get-childitem|gci|ls|dir|get-item|gi)\s+(-path\s+)?env:/i.test(text) || /\[environment\]::getenvironmentvariables/i.test(text)
+    || /\$\{?[A-Za-z0-9_]*(?:token|secret|passw|api_?key|credential)[A-Za-z0-9_]*\}?/i.test(text.replace(/\$env:\w+/gi, '')) || /\/proc\/(?:self|\d+|\*)\/environ\b/i.test(text)) {
     add(ctx, 'ask', 'lecture de variables d\'environnement (peuvent contenir des secrets)', 'env-dump');
   }
   return finalize(ctx.findings);

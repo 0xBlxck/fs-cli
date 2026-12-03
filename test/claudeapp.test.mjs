@@ -144,7 +144,7 @@ test('connecteurs locaux ajoutés à la configuration de l\'app (sauvegardée) ;
   assert.ok(ann.body.length <= 1000, 'limite de l\'app : 1000 caractères');
   assert.match(ann.body, /\/fs-conversations/);
   assert.deepEqual(JSON.parse(set.sessionStatusLine), { command: 'C:\\x\\statusline.cmd' });
-  assert.deepEqual(JSON.parse(set.managedMcpServers).map(c => [c.name, c.transport, c.oauth.mode]), [['Notion', 'http', 'dcr'], ['Trendtrack', 'http', 'dcr'], ['Meta Ads', 'http', 'dcr']]);
+  assert.deepEqual(JSON.parse(set.managedMcpServers).map(c => [c.name, c.transport, c.oauth.mode]), [['Notion', 'http', 'dcr']], 'par défaut Notion seul (pas les connecteurs personnels du développeur)');
   assert.ok(JSON.parse(set.inferenceModels).every(m => /^claude-/.test(m.name)), 'seulement des modèles Claude : l\'app retire les autres');
   // (vu sur Discord) sans ce réglage, l'app coupe tout le réseau du bac à sable et verrouille celui de Claude Code
   assert.deepEqual(JSON.parse(set.coworkEgressAllowedHosts), ['*'], 'réseau complet par défaut, comme l\'abonnement officiel');
@@ -160,4 +160,24 @@ test('app du Microsoft Store : données rangées dans le dossier du paquet (Loca
   assert.equal(A.appDirs({ env: { LOCALAPPDATA: local }, platform: 'win32' }).thirdParty, v);
   fs.mkdirSync(path.join(local, 'Claude-3p'));
   assert.equal(A.appDirs({ env: { LOCALAPPDATA: local }, platform: 'win32' }).thirdParty, path.join(local, 'Claude-3p'), 'le vrai dossier d\'abord');
+});
+
+test('app du Microsoft Store : le vrai dossier créé par un autre (sans verrou ni sessions) ne détourne plus l\'app de ses données', () => {
+  const local = fs.mkdtempSync(path.join(tmp, 'local-store-'));
+  const real = path.join(local, 'Claude-3p');
+  const v = path.join(local, 'Packages', 'Claude_pzs8sxrjxfjjc', 'LocalCache', 'Local', 'Claude-3p');
+  write(path.join(real, 'claude_desktop_config.json'), '{}');                 // créé par une ancienne installation de FS-CLI
+  write(path.join(v, 'local-agent-mode-sessions', 'x.json'), '{}');            // celui où l'app travaille vraiment
+  assert.equal(A.appDirs({ env: { LOCALAPPDATA: local }, platform: 'win32' }).thirdParty, v, 'le dossier qui a les sessions de l\'app');
+  write(path.join(real, 'lockfile'), '');
+  assert.equal(A.appDirs({ env: { LOCALAPPDATA: local }, platform: 'win32' }).thirdParty, real, 'le vrai dossier quand l\'app y pose son verrou');
+});
+
+test('connecteurs locaux : le dossier de l\'app n\'est jamais créé par FS-CLI (rien écrit, serveurs « en attente »)', () => {
+  const cfg = path.join(tmp, 'pas-encore', 'Claude-3p', 'claude_desktop_config.json');
+  const r = A.addDesktopMcp(cfg, { blender: { command: 'blender-mcp.exe' }, notion: { type: 'http', url: 'https://x' } });
+  assert.deepEqual(r.added, []);
+  assert.deepEqual(r.waiting, ['blender']);
+  assert.deepEqual(r.remote, ['notion']);
+  assert.equal(fs.existsSync(path.dirname(cfg)), false, 'dossier de l\'app pas créé');
 });

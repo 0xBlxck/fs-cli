@@ -2,7 +2,8 @@
 // s'arrête sans qu'on le lui ait demandé (plantage, processus tué, port qui ne répond plus). Chaque arrêt est noté dans
 // ~/.fs-cli/gateway/garde.log avec son code et les dernières lignes d'erreur : on sait pourquoi elle s'est arrêtée.
 //  - arrêt demandé (Ctrl+C, SIGTERM, code 0) : le gardien s'arrête aussi ;
-//  - échec dès le premier démarrage (mauvaise option, port déjà pris) : le gardien rend ce code, il n'insiste pas ;
+//  - port pris ou refusé au premier démarrage (EADDRINUSE, EACCES) : 4 nouveaux essais espacés (2, 5, 10, 20 s) ;
+//  - autre échec dès le premier démarrage (mauvaise option), ou port toujours indisponible : le gardien rend ce code ;
 //  - ensuite, tout arrêt anormal : relance après 1 s, puis de moins en moins vite si elle retombe aussitôt (60 s au plus).
 // macOS (launchd) et Linux (systemd) relancent déjà leur service : pas de gardien en double sous eux.
 import { spawn } from 'node:child_process';
@@ -14,6 +15,11 @@ export const CHILD_ENV = 'FS_CLI_GARDE';                          // posée sur 
 export const AGENT_LABEL = 'org.fs-cli.gateway';                  // service launchd de l'app (src/appinstall-posix.js)
 export const DELAYS = [1000, 3000, 10_000, 30_000, 60_000];       // attente avant relance, selon les chutes rapprochées
 export const STABLE_MS = 60_000;                                  // au-delà, la passerelle est considérée repartie pour de bon
+export const START_RETRIES = [2000, 5000, 10_000, 20_000];        // port indisponible au premier démarrage : 4 nouveaux essais
+/** erreur de démarrage due au port (pris ou refusé), lue dans les dernières lignes d'erreur de la passerelle */
+export const PORT_FAILURE = /EADDRINUSE|EACCES|est déjà utilisé|refuse le port/;
+/** fichiers de FS-CLI qui ne vont pas ensemble (même motif que MODULE_MISMATCH de src/update.js) */
+export const BROKEN_INSTALL = /does not provide an export named|ERR_MODULE_NOT_FOUND|Cannot find module/;
 
 /**
  * Faut-il un gardien pour cette commande « fs-cli gateway … » ? → { keep, argv } (argv sans les options du gardien).
@@ -42,7 +48,7 @@ export const delayFor = (quick, delays = DELAYS) => delays[Math.min(Math.max(0, 
 export function createKeeper(d) {
   const delays = d.delays || DELAYS;
   const stableMs = d.stableMs ?? STABLE_MS;
-  const st = { child: null, starts: 0, restarts: 0, quick: 0, everReady: false, ready: false, port: null, stopping: false, startedAt: 0, timer: null, probeId: null, misses: 0, probing: false, done: false };
+  const st = { child: null, starts: 0, restarts: 0, quick: 0, portRetries: 0, everReady: false, ready: false, port: null, stopping: false, startedAt: 0, timer: null, probeId: null, misses: 0, probing: false, done: false };
   const log = o => { try { d.log?.({ event: 'garde', ...o }); } catch {} };
 
   const finish = code => {
@@ -60,7 +66,22 @@ export function createKeeper(d) {
     const lived = d.now() - st.startedAt;
     const tail = String((error ? `${error.message || error}\n` : '') + (child.stderrTail?.() || '')).trim();
     if (st.stopping || code === 0) { log({ arrêt: 'demandé', vie_s: Math.round(lived / 1000) }); return finish(0); }
-    if (!st.everReady) {                                               // jamais démarrée : option fausse, port pris… on n'insiste pas
+    if (!st.everReady) {
+      // port pris ou refusé au démarrage (passerelle d'avant pas encore fermée, plage de ports réservée par Hyper-V / WSL2 /
+      // Docker qui change au démarrage de Windows) : quelques nouveaux essais espacés avant d'abandonner
+      const retries = d.startRetries || START_RETRIES;
+      if (PORT_FAILURE.test(tail) && st.portRetries < retries.length) {
+        const wait = retries[st.portRetries++];
+        log({ arrêt: 'port indisponible au démarrage', code, erreur: tail.slice(-800) || undefined, essai: st.portRetries, dans_s: wait / 1000 });
+        st.timer = d.setTimer(() => { st.timer = null; if (!st.stopping) launch(); }, wait);
+        return;
+      }
+      // fichiers de FS-CLI de deux versions (mise à jour coupée en route) : relancer n'y changera rien, on dit quoi faire
+      if (BROKEN_INSTALL.test(tail)) {
+        log({ arrêt: 'installation incomplète au démarrage', code, erreur: tail.slice(-800), réparer: 'fs-cli update (ou npm install -g …/fs-cli/archive/refs/heads/main.tar.gz)' });
+        return finish(typeof code === 'number' && code > 0 && code < 256 ? code : 1);
+      }
+      // jamais démarrée : option fausse, port toujours indisponible… on n'insiste pas
       log({ arrêt: 'échec au démarrage', code, signal: signal || undefined, erreur: tail.slice(-800) || undefined });
       return finish(typeof code === 'number' && code > 0 && code < 256 ? code : 1);
     }
@@ -131,13 +152,26 @@ export function createKeeper(d) {
 }
 
 /** la passerelle répond-elle sur son port ? (HEAD / : 200 sans jeton) */
-export function probePort(port, { timeoutMs = 8000, host = '127.0.0.1' } = {}) {
+export async function probePort(port, opts = {}) {
+  return (await probeInfo(port, opts)).answers;
+}
+
+/**
+ * Qui répond sur le port ? → { answers (HEAD / → 200), fsCli (signature d'une passerelle FS-CLI : en-tête x-fs-cli, 3.64+),
+ * pid (processus de la passerelle qui répond, ou null) }. Jamais d'exception.
+ */
+export function probeInfo(port, { timeoutMs = 8000, host = '127.0.0.1' } = {}) {
   return new Promise(resolve => {
     let done = false;
     const end = v => { if (!done) { done = true; resolve(v); } };
-    const req = http.request({ host, port, method: 'HEAD', path: '/', timeout: timeoutMs }, res => { res.resume(); end(res.statusCode === 200); });
-    req.on('timeout', () => { req.destroy(); end(false); });
-    req.on('error', () => end(false));
+    const none = { answers: false, fsCli: false, pid: null };
+    const req = http.request({ host, port, method: 'HEAD', path: '/', timeout: timeoutMs }, res => {
+      res.resume();
+      const pid = Number(res.headers['x-fs-cli-pid']);
+      end({ answers: res.statusCode === 200, fsCli: res.headers['x-fs-cli'] === 'passerelle', pid: Number.isInteger(pid) && pid > 0 ? pid : null });
+    });
+    req.on('timeout', () => { req.destroy(); end(none); });
+    req.on('error', () => end(none));
     req.end();
   });
 }

@@ -46,6 +46,6 @@ jobs:
           test "$(node -p process.arch)" = "arm64"
           test "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = "0"
       - name: Syntaxe de tous les fichiers
-        run: for f in cli.js mcp-cli.js src/*.js src/tui/*.js vscode/*.js vscode/media/*.js vscode/scripts/*.mjs; do node --check "$f" || exit 1; done
+        run: for f in cli.js main.js mcp-cli.js src/*.js src/tui/*.js vscode/*.js vscode/media/*.js vscode/scripts/*.mjs; do node --check "$f" || exit 1; done
       - name: Tests (aucun appel à la vraie API)
         run: npm test

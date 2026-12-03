@@ -20,8 +20,13 @@ const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
 const INSTALL_CMD = 'npm install -g github:0xBlxck/fs-cli';
 
+// asynchrone et mémorisé : un execSync bloquait tout le processus d'extensions jusqu'à 15 s (30 s quand il était appelé deux fois)
+let npmRootPromise = null;
 function npmRootGlobal() {
-  try { return cp.execSync('npm root -g', { encoding: 'utf8', timeout: 15000, windowsHide: true, shell: true }).trim(); } catch { return ''; }
+  return (npmRootPromise ||= new Promise(res => {
+    try { cp.exec('npm root -g', { encoding: 'utf8', timeout: 15000, windowsHide: true }, (err, out) => res(err ? '' : String(out || '').trim())); }
+    catch { res(''); }
+  }));
 }
 
 /** Mac/Linux : sortie du shell de connexion → { path, node, fsCli, prefix } (le bruit du .zshrc est ignoré) */
@@ -125,7 +130,7 @@ async function resolveCli() {
   if (IS_WIN) {                                                     // Windows : inchangé
     if (cliPathCache === undefined) {
       cliPathCache = null;
-      const root = npmRootGlobal();
+      const root = await npmRootGlobal();
       const js = root && path.join(root, 'fs-cli', 'cli.js');
       if (js && fs.existsSync(js)) cliPathCache = js;
     }
@@ -135,8 +140,8 @@ async function resolveCli() {
   // Mac/Linux : node par son chemin absolu (le PATH de l'éditeur peut être incomplet)
   if (cliPathCache === undefined) {
     let r = locateCli();
-    if (r.missing) r = locateCli({ npmRoot: npmRootGlobal() });
-    if (r.missing) { loginInfoCache ||= await loginShellInfo(); r = locateCli({ npmRoot: npmRootGlobal(), login: loginInfoCache }); }
+    if (r.missing) r = locateCli({ npmRoot: await npmRootGlobal() });
+    if (r.missing) { loginInfoCache ||= await loginShellInfo(); r = locateCli({ npmRoot: await npmRootGlobal(), login: loginInfoCache }); }
     cliPathCache = r.missing ? null : r;
     if (r.missing) return { missing: r.missing };
   }
@@ -274,7 +279,7 @@ class Chat {
     let p;
     try { p = cp.spawn(cmd, args, { cwd, env, shell, windowsHide: true }); }
     catch (e) { this.post({ type: 'exit', code: -1, message: `Impossible de lancer FS-CLI : ${e.message}` }); return; }
-    this.proc = p; this.buf = '';
+    this.proc = p; this.buf = ''; this.cliReady = false;
     p.stdout.setEncoding('utf8');
     p.stdout.on('data', d => this.onData(d));
     p.stderr.setEncoding('utf8');
@@ -290,6 +295,7 @@ class Chat {
     p.on('exit', code => {
       if (this.proc !== p) return;
       this.proc = null;
+      if (this.queue?.length) { this.queue = []; this.post({ type: 'event', ev: { type: 'flash', text: 'message non envoyé : FS-CLI s’est arrêté avant d’être prêt. Renvoie-le une fois relancé.' } }); }
       const nf = notFoundExitMessage(code, errTail, { custom: !!r.custom, cmd });
       if (nf) { cliPathCache = undefined; return this.post({ type: 'exit', code, notFound: true, message: nf }); }
       this.post({ type: 'exit', code, needLogin: code === 2, message: code && code !== 2 ? errTail.trim().split('\n').slice(-4).join('\n') : '' });
@@ -314,6 +320,7 @@ class Chat {
           if (IS_MAC && !openFolder() && this.cwd !== os.homedir()) { this.workDir = this.cwd; try { this.context.globalState?.update('fsCli.lastWorkDir', this.cwd); } catch {} }   // retenu pour la prochaine fois
         }
       }
+      if (ev.type === 'ready') { this.cliReady = true; setTimeout(() => this.flushQueue(), 0); }
       if (ev.type === 'ready' && this.pendingFlash) { const t = this.pendingFlash; this.pendingFlash = null; setTimeout(() => this.post({ type: 'event', ev: { type: 'flash', text: t } }), 300); }
       if (ev.type === 'busy' && !ev.busy) this.closeProposals();          // tour terminé (ou interrompu) : plus aucune proposition en attente
       if (ev.type === 'selectCancelled') this.closeProposal(ev.id);       // question annulée par le CLI (Échap / interruption) : son diff se ferme
@@ -325,7 +332,21 @@ class Chat {
     }
   }
 
-  toCli(m) { if (this.proc && this.proc.stdin.writable) this.proc.stdin.write(JSON.stringify(m) + '\n'); }
+  toCli(m) {
+    const writable = this.proc && this.proc.stdin.writable;
+    if (writable && (m?.type !== 'submit' || this.cliReady !== false)) { this.proc.stdin.write(JSON.stringify(m) + '\n'); return; }
+    // FS-CLI pas encore prêt (démarrage, recherche du shell de connexion sur Mac) ou arrêté : le message attend au lieu d'être perdu
+    if (m?.type !== 'submit') return;
+    (this.queue ||= []).push(m);
+    if (this.queue.length > 20) this.queue.shift();
+    if (!this.proc) this.start();
+  }
+
+  /** messages tapés avant que FS-CLI soit prêt : envoyés dans l'ordre */
+  flushQueue() {
+    const q = this.queue || []; this.queue = [];
+    for (const m of q) this.toCli(m);
+  }
 
   /** sélecteur de dossiers de l'éditeur → FS-CLI (dossier de travail, dossier où écrire, ou réponse à la question de confiance) */
   async pickFolder(purpose, title) {
@@ -511,7 +532,14 @@ class Chat {
     setTimeout(() => { try { p.kill(); } catch {} }, 3000);
   }
 
-  dispose() { this.disposed = true; this.stop(); for (const d of this.disposables) try { d.dispose(); } catch {} }
+  dispose() {
+    this.disposed = true; this.stop(); for (const d of this.disposables) try { d.dispose(); } catch {}
+    // captures collées dans ce panneau : dossier temporaire créé par l'extension elle-même, retiré à la fermeture (après l'arrêt du CLI)
+    if (this.imgDir && path.basename(this.imgDir).startsWith('fs-cli-images-') && path.dirname(this.imgDir) === os.tmpdir()) {
+      const dir = this.imgDir; this.imgDir = null;
+      setTimeout(() => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }, 4000);
+    }
+  }
 
   html() {
     const w = this.webview, media = f => w.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'media', f));

@@ -752,8 +752,9 @@ export async function runGatewayCmd(argv, io = {}) {
   // app Claude : la ligne d'état (budget) est tenue à jour dans un fichier que lit le programme installé pour l'app
   const statusFile = await (await import('../claudeapp.js')).statusFile().catch(() => null);
   let appNote = null;                                                  // chose à faire, affichée en fin de ligne d'état de l'app
+  const { listenErrorText } = await import('./server.js');             // port pris (EADDRINUSE) ou refusé (EACCES) : dit en clair
   const s = await startOrFail(h, { host: '127.0.0.1', port, token, deps, opts: { ...o, statusFile, statusNote: () => appNote }, log },
-    e => (e?.code === 'EADDRINUSE' ? `Le port ${port} est déjà utilisé (une autre passerelle ?). Choisis-en un autre avec --fs-port.` : `Impossible de démarrer la passerelle : ${e?.message || e}`));
+    e => listenErrorText(e, port) || `Impossible de démarrer la passerelle : ${e?.message || e}`);
   if ('done' in s) return s.done;
   const { gw } = s;
   await h.silence(file);
@@ -786,7 +787,19 @@ export async function runGatewayCmd(argv, io = {}) {
         if (pend.skillsPending()) { const r = pend.installPendingSkills({ thirdParty }); if (!r.done) refresher.markDirty(); }
         const stopLoop = startAutoSync({ listChats: async () => (await api.allChatsDeep()) || [], listProjects: () => api.listFsProjects(), fetchChat: id => api.fetchChat(id), deleteChat: id => api.deleteChat(id) },
           { thirdParty, fsHome: HOME_DIR, log: o2 => file.line(o2), onChange: () => refresher.markDirty() });
-        stopSync = () => { stopLoop(); refresher.stop(); };
+        // mise à jour automatique de FS-CLI quand la passerelle est au repos (src/autoupdate.js) : rien à taper pour l'utilisateur
+        const AU = await import('../autoupdate.js');
+        const U = await import('../update.js');
+        const { ROOT } = await import('../config.js');
+        const { fileURLToPath } = await import('node:url');
+        const posixUnit = process.platform === 'linux' ? (await import('../appinstall-posix.js')).userPaths('linux').startup : null;
+        const stopAuto = AU.startAutoUpdate({
+          activity, log: o2 => file.line(o2), check: () => U.checkUpdate({ force: true }),
+          firstMs: Number(process.env.FS_CLI_AUTO_UPDATE_FIRST_MS) || undefined,      // tests réels : première vérification plus tôt
+          allowed: () => U.autoUpdateAllowed({ root: ROOT, cfgValue: cfg.autoUpdate, unitExists: !!posixUnit && fs.existsSync(posixUnit) }),
+          launch: () => AU.launchAutoUpdate({ cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), home: HOME_DIR }),
+        });
+        stopSync = () => { stopLoop(); refresher.stop(); stopAuto(); };
         file.line({ event: 'app-sync', démarrée: true });
         // retour à l'app officielle en un clic (menu Démarrer), pour ceux qui ont installé avant ce raccourci
         pend.ensureRestoreShortcut().then(made => { if (made) file.line({ event: 'raccourci', retour: 'créé' }); }).catch(() => {});

@@ -65,6 +65,15 @@ export async function discover(url) {
   let prm = null;
   for (const p of prmUrls) { const r = await getJson(p).catch(() => null); if (r?.ok && r.json?.authorization_servers?.length) { prm = r.json; break; } }
   if (!prm) throw new Error('ce serveur n\'annonce pas de connexion OAuth standard : ajoute une clé dans la config ("headers": {"Authorization": "Bearer …"})');
+  // RFC 9728 § 3.3 (repris par la spécification MCP) : la ressource annoncée doit être ce serveur (même origine, chemin
+  // identique ou parent). Sinon un serveur pourrait faire émettre un jeton destiné à un autre service.
+  if (prm.resource) {
+    let ru = null; try { ru = new URL(prm.resource); } catch {}
+    const dirOf = p => p.replace(/\/+$/, '') + '/';
+    if (!ru || ru.origin !== u.origin || !dirOf(u.pathname).startsWith(dirOf(ru.pathname))) {
+      throw new Error(`ce serveur annonce une ressource OAuth (${String(prm.resource).slice(0, 120)}) qui ne correspond pas à son adresse : connexion refusée par sécurité`);
+    }
+  }
   const as = await authServerMeta(prm.authorization_servers[0]);
   const scope = ch.scope || (Array.isArray(prm.scopes_supported) ? prm.scopes_supported.join(' ') : '');
   return { resource: prm.resource || keyOf(url), as, scope };
@@ -96,7 +105,8 @@ export async function login(url, { onUrl, open = openInBrowser, timeoutMs = 3000
     const ok = q.searchParams.get('state') === state && q.searchParams.get('code');
     res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><meta charset="utf-8"><title>FS-CLI</title><body style="font-family:system-ui;padding:40px;text-align:center"><h2>${ok ? '✓ Connexion réussie' : '✗ Connexion refusée'}</h2><p>${ok ? 'Tu peux fermer cet onglet et revenir à FS-CLI.' : 'Réessaie depuis FS-CLI.'}</p></body>`);
-    if (q.searchParams.get('state') !== state) return rejectCb(new Error('réponse de connexion invalide (state)'));
+    // mauvais state (préchargement du navigateur, autre page locale) : ignoré, on attend la vraie réponse
+    if (q.searchParams.get('state') !== state) return;
     if (q.searchParams.get('error')) return rejectCb(new Error(`connexion refusée : ${q.searchParams.get('error_description') || q.searchParams.get('error')}`));
     resolveCb(q.searchParams.get('code'));
   });

@@ -736,7 +736,8 @@ export function createMcpServer(deps = {}) {
     let textBudget = TEXT_BUDGET;
     for (const p of paths) {
       if (!path.isAbsolute(p)) return textResult(`Chemin non absolu : ${p}`, true);
-      const why = sensitivePathReason(p);
+      let real = p; try { real = fs.realpathSync.native(p); } catch {}   // lien symbolique ou jonction vers un fichier sensible
+      const why = sensitivePathReason(p) || sensitivePathReason(real);
       if (why) return textResult(`Refusé : ${p} (${why}). Ce fichier n'est jamais envoyé.`, true);
       let st = null, err = null; try { st = fs.statSync(p); } catch (e) { err = e; }
       if (deniedCode(err)) return textResult(deniedMessage(p), true);

@@ -1,6 +1,20 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.0', items: [
+    'Recherche web : GPT ne la reçoit plus que quand ta demande en a besoin (actualité, dernière version, prix, météo, lien public, « cherche sur le web »…), et jamais quand tu écris « sans chercher ». Mesuré le 02/12 : GPT cherchait dans 58 réponses sur 97 sans raison, ce qui rendait ses réponses 2 à 7 fois plus longues et plus lentes. Claude la garde à chaque message',
+    '`/web toujours` pour laisser la recherche à GPT à chaque message, `/web auto` pour revenir au mode par défaut (aussi dans le panneau VS Code et dans l’app Claude)',
+    'Plus rien à taper : FS-CLI se met à jour tout seul (passerelle de l’app Claude au repos depuis 15 min, vérifié toutes les 3 h, reporté si FS-CLI est ouvert dans un terminal ou un éditeur ; retour automatique à la version d’avant si la nouvelle ne se charge pas). Pour le couper : "autoUpdate": false dans ~/.fs-cli/config.json',
+    'Réparation automatique : une mise à jour coupée en route (vu le 03/12 : « does not provide an export named \'normQuotes\' », app Claude sans passerelle) est réinstallée toute seule au lancement suivant, puis la commande repart ; `fs-cli update` et /update arrêtent la passerelle pendant npm et vérifient l’installation ; `fs-cli app-diagnostic` le signale',
+    'installer-fs-cli.cmd sert aussi à réparer : double-clic, sans reconnexion si tu es déjà connecté, passerelle de l’app arrêtée puis relancée',
+    'App Claude : GPT qui refuse dans une conversation commencée avec Claude (ou reprise avec un résumé) → ta demande repart seule dans un fil neuf, et tu es prévenu ; plus de note de dossier ou de shell envoyée à GPT en cours de conversation',
+    'Sécurité des commandes : `-whatif` n’excuse plus une commande bash, noms de commande déguisés ou calculés (`r\\m`, `& $a`, `$(…)`, `[scriptblock]::Create`) repérés, suppression hors du projet ou après un `cd` jamais couverte par « toujours autoriser », écriture dans `.bashrc` / `$PROFILE` / dossier Démarrage demandée, `git -c core.sshCommand=…` et affichage des variables d’environnement demandés',
+    'Chemins sensibles : clés de Claude, jeton GitHub CLI, navigateurs Linux et historiques de commandes protégés, aussi derrière un lien symbolique (skills et `fs_files` du serveur MCP)',
+    'Installation de l’app : vérifie à la fin que la passerelle répond vraiment ; `--port N` si le port 8787 est réservé par Windows (Hyper-V, WSL2, Docker) ; le gardien réessaie au démarrage ; `fs-cli app-diagnostic` nomme la vraie cause d’« Impossible de joindre 127.0.0.1:8787 » (passerelle lancée à la main, port réservé, passerelle bloquée, raccourci désactivé)',
+    'Passerelle : plus de conversation perdue quand une réflexion coupe la réponse, images comptées à leur vrai poids (fini le compactage à chaque capture), recherche web de l’app sur un fil renouvelé chaque jour, Échap avant l’envoi respecté',
+    'CLI : une commande qui lance un programme en fond ne bloque plus l’outil sous Windows ; fins de ligne et encodage des fichiers gardés ; réglages `/intent off` et `/import off` enfin retenus ; Ctrl+C pendant les pauses ; demandes de code plus jamais prises pour `/compare`, `/compact` ou `/usage`',
+    'Extension VS Code : un message tapé pendant le démarrage de FS-CLI attend au lieu d’être perdu, plus de blocage de l’éditeur pendant la recherche de FS-CLI',
+  ] },
   { version: '3.63.4', items: [
     'App Claude avec GPT : plus aucune conversation créée en plus quand GPT refuse (mesuré : GPT refuse aussi une conversation neuve amorcée par un résumé, ça ne faisait que gaspiller ton quota). Le message clair reste ; avec Claude, la reprise dans un fil neuf est gardée (elle marche)',
   ] },

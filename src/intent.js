@@ -37,7 +37,8 @@ const TEAM_PATTERNS = [
   /\bmulti[- ]?agents?\b/i,
   // « délègue ça à des agents », « délègue la relecture à 3 agents », « répartis le travail entre plusieurs agents »
   new RegExp(`\\b(?:d[ée]l[èeé]gu\\w*|r[ée]parti\\w*|confie[rz]?|distribu\\w*)\\b[^.?!\\n]{0,80}?\\s(?:[àa]|aux|entre)\\s+(?:plusieurs|des|quelques|\\d+|deux|trois|quatre|cinq|six|sept|huit)\\s+${AGENT_RE}\\b${NOT_WORKERS}`, 'i'),
-  /\b(en|une|avec (une|ton|ta)?)\s*équipe\b/i,
+  // « en équipe », « avec une équipe (d'agents) », « une équipe d'agents » ; pas « ajoute une équipe dans le modèle de données »
+  new RegExp(`\\ben\\s+équipe\\b|\\bavec\\s+(?:une|ton|ta|mon|ma)\\s+équipe(?:\\s+d['e]\\s*${AGENT_RE})?\\s*(?:[.!,;]|$)|\\b(?:une|ton|ta)\\s+équipe\\s+d['e]\\s*${AGENT_RE}\\b`, 'i'),
   /\bsous[- ]?agents?\b/i,
 ];
 const NO_TEAM = /\b(sans|pas d['e]|aucun)\s*(sous[- ]?)?agents?\b|\bseul\b/i;
@@ -61,6 +62,16 @@ function agentCount(text) {
 
 const MODELS = /\b(gpt[- ]?\S*|claude\S*|gemini\S*|mistral\S*|deepseek\S*|grok\S*|llama\S*|qwen\S*)\b/gi;
 
+// ── Garde-fous : une demande de développement ordinaire part au modèle, jamais détournée vers une commande ──
+// (« combien de requêtes SQL fait getUsers ? » n'est pas /usage, « résume la session de debug dans notes.md » n'est pas /compact)
+const FILE_NAME = /\b[\w-]+\.(?:m?js|cjs|jsx|tsx?|py|md|json|txt|html?|css|scss|less|java|go|rs|rb|php|c|cpp|h|hpp|cs|sh|ps1|bat|ya?ml|toml|ini|env|sql|vue|svelte|kt|swift|lua|xml|csv|lock|cfg|conf|log|ipynb|dart)\b/i;
+// identifiant de code : `code`, camelCase, PascalCase composé, snake_case, appel(), CONSTANTE suivie de « reste / vaut / = »
+const CODE_ID = /`[^`]+`|\b[a-z]+[A-Z][A-Za-z0-9]*\b|\b[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*\b|\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b|\b\w+\(\)|\b[A-Z][A-Z0-9]+\b(?=\s+(?:reste|vaut|est|=|doit))/;
+// un 2e verbe d'action (« … et relance le serveur ») : la phrase demande aussi un travail
+const SECOND_ACTION = /(?:\bet\b|\bpuis\b|\bensuite\b|\bapr[eè]s\b|[,;:])\s+(?:(?:tu|stp|svp|aussi|ensuite|puis)\s+)*(?:re)?(?:lance[rsz]?|d[ée]marre[rsz]?|fai[st]|faire|cr[ée]e[rsz]?|corrige[rsz]?|ajoute[rsz]?|modifie[rsz]?|mets?|mettre|installe[rsz]?|ex[ée]cute[rsz]?|teste[rsz]?|lis|lire|[ée]cri[st]|[ée]crire|supprime[rsz]?|efface[rsz]?|change[rsz]?|remplace[rsz]?|d[ée]ploie[rsz]?|compile[rsz]?|build|g[ée]n[èe]re[rsz]?|v[ée]rifie[rsz]?|ouvre[sz]?|ouvrir|applique[rsz]?|code[rsz]?|impl[ée]mente[rsz]?|commit\w*|pousse[rsz]?|push|nettoie[rsz]?|d[ée]place[rsz]?|renomme[rsz]?|copie[rsz]?|envoie[rsz]?|explique[rsz]?|montre[rsz]?|affiche[rsz]?|r[ée]pare[rsz]?|refactor\w*|optimise[rsz]?|update)\b/i;
+/** la phrase parle de code (nom de fichier, identifiant) : à laisser au modèle */
+function codey(head) { return FILE_NAME.test(head) || CODE_ID.test(head.replace(MODELS, ' ').replace(/chatgpt/gi, ' ')); }
+
 /**
  * Décide si la phrase de l'utilisateur doit déclencher une fonction du CLI.
  * @returns {null | { cmd: string, arg: string, label: string, then?: string, duelModel?: string }}
@@ -74,7 +85,7 @@ export function detectIntent(raw) {
 
   // ── mémoire : « retiens que… », « souviens-toi que… », « n'oublie pas que… »
   const mem = head.match(/^(?:s['’]il te pla[iî]t,?\s*)?(?:retiens|m[ée]morise|souviens[- ]toi|rappelle[- ]toi|n['’]oublie\s+pas|note\s+bien)\s*(?:bien\s*)?(?:que|qu['’]|:|de|d['’])?\s*([\s\S]+)/i);
-  if (mem && mem[1].trim().length >= 3 && !text.includes('\n')) {
+  if (mem && mem[1].trim().length >= 3 && !text.includes('\n') && head.length <= 200 && !SECOND_ACTION.test(mem[1])) {   // « retiens que … et relance le serveur » : un travail aussi → au modèle
     return { cmd: '/remember', arg: mem[1].trim().replace(/[.!]+$/, ''), label: 'je retiens cette information (mémoire du dossier)' };
   }
 
@@ -91,13 +102,15 @@ export function detectIntent(raw) {
 
   // ── quota / conversations restantes
   if (/\b(combien|reste[- ]?t[- ]?il|il\s+me\s+reste|mon\s+quota|ma\s+limite|mon\s+budget|ma\s+consommation)\b/i.test(head)
-      && /\b(conv\w*|chats?|messages?|requ[êe]tes?|quota|limite|budget|cr[ée]dits?|consomm\w*)\b/i.test(head) && head.length < 160) {
+      && /\b(conv\w*|chats?|messages?|requ[êe]tes?|quota|limite|budget|cr[ée]dits?|consomm\w*)\b/i.test(head) && head.length < 160
+      && !codey(head) && !SECOND_ACTION.test(head)
+      && !/\b(sql|http|api|bdd|base\s+de\s+donn[ée]es|serveur|fonction|m[ée]thode|endpoint|route|table|composant|classe|requ[êe]tes?\s+(?:faites|envoy[ée]es)\s+par)\b/i.test(head)) {
     return /\bconv\w*|chats?\b/i.test(head)
       ? { cmd: '/chats', arg: '', label: 'tes conversations du jour' }
       : { cmd: '/usage', arg: '', label: 'ta consommation' };
   }
   // ── contexte
-  if (/\b(contexte|m[ée]moire\s+de\s+la\s+conv\w*)\b/i.test(head) && /\b(plein|rempli|o[ùu]\s+en\s+est|combien|taille|niveau|reste)\b/i.test(head) && head.length < 160) {
+  if (/\b(contexte|m[ée]moire\s+de\s+la\s+conv\w*)\b/i.test(head) && /\b(plein|rempli|o[ùu]\s+en\s+est|combien|taille|niveau|reste)\b/i.test(head) && head.length < 160 && !codey(head) && !SECOND_ACTION.test(head)) {
     return { cmd: '/context', arg: '', label: 'état du contexte' };
   }
   // ── jeton de l'extension Playwright collé tel quel : enregistré localement, JAMAIS envoyé au modèle
@@ -112,14 +125,18 @@ export function detectIntent(raw) {
   if (head.length < 80 && /^(?:on\s+)?(?:ouvre\s+une\s+|commence\s+une\s+|d[ée]marre\s+une\s+)?nouvelle\s+(conv\w*|discussion|session)\s*[.!]?$|^(?:on\s+)?repar[st]\s+(?:de|à)\s+z[ée]ro\s*[.!]?$/i.test(head)) {
     return { cmd: '/new', arg: '', label: 'nouvelle conversation' };
   }
-  if (head.length < 120 && /\b(compacte|r[ée]sume)\b.*\b(conv\w*|discussion|session|contexte)\b/i.test(head) && !isQuestion) {
+  // la phrase entière est la demande (« compacte la conversation ») : « résume la session de debug dans notes.md » part au modèle
+  if (head.length < 120 && !isQuestion && /^(?:stp\s+|s['’]il te pla[iî]t,?\s+)?(?:compacte|r[ée]sume)\s+(?:la|cette|notre|ta|le)\s+(?:conv\w*|discussion|session|contexte)(?:\s+(?:actuelle|en\s+cours))?(?:\s+(?:stp|svp|s['’]il\s+te\s+pla[iî]t))?\s*[.!]*$/i.test(head)) {
     return { cmd: '/compact', arg: '', label: 'résumé de la conversation puis suite dans une nouvelle' };
   }
 
   // ── comparaison de modèles : « compare gpt et claude sur… », « demande à deux modèles… »
   const models = [...head.matchAll(MODELS)].map(m => m[1]);
+  // sans nom de modèle d'IA, « modèles » doit clairement désigner des IA (« demande à deux modèles », « deux modèles d'IA ») :
+  // « compare les deux modèles Django Article et Comment » est une question de code (et /compare ouvre 2 conversations)
   if (/\b(compare[rz]?|comparaison|deux\s+mod[eè]les|2\s+mod[eè]les|plusieurs\s+mod[eè]les|avis\s+de\s+deux)\b/i.test(head)
-      && (models.length >= 1 || /mod[eè]les/i.test(head))) {
+      && (models.length >= 1 || (/mod[eè]les/i.test(head) && /\b(?:ia|ai|llm|demande|pose|avis|r[ée]ponses?)\b|mod[eè]les\s+d['’]\s*(?:ia|intelligence)/i.test(head)))
+      && !text.includes('\n') && head.length <= 300 && !codey(head)) {
     const question = text
       .replace(/^(?:compare[rz]?|fais\s+une\s+comparaison)\s+(?:les\s+r[ée]ponses\s+)?(?:de\s+|d['’]\s*|entre\s+)?/i, '')
       .replace(MODELS, '').replace(/^\s*(?:et|vs\.?|contre|,)?\s*(?:et|vs\.?|contre|,)?\s*/i, '')

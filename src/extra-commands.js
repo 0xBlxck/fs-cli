@@ -13,6 +13,8 @@ import { newSid, tag, forSession, unregister, createdToday, lastReset, DAILY_LIM
 import { getMcp } from './mcp-runtime.js';
 import { mcpOverview, connectAll } from './mcp-status.js';
 import { approveServer } from './pseudo.js';
+import { isOpenAiModel } from './native.js';
+import { needsWeb, webFor } from './webneed.js';
 import { isImportApproved } from './approvals.js';
 import { TOOLS, resolveP, scanProject } from './tools.js';
 import { discoverSkills, searchSkills, importHome } from './discover.js';
@@ -124,7 +126,7 @@ async function duel(env, prompt) {
       let chatId = S.slots[slot] || null;
       const fresh = !chatId;
       const content = (fresh && cfg.tagChats !== false ? tag(S.sid, slot) : '') + msg;
-      return stream({ agentId: id, chatId, content, webSearch: cfg.webSearch, signal, register: { sid: S.sid, role: slot }, onChat: cid => { if (!chatId) { chatId = cid; S.slots[slot] = cid; } } })
+      return stream({ agentId: id, chatId, content, webSearch: webFor(cfg.webSearch, { auto: cfg.webAuto, openai: isOpenAiModel(S, id), need: needsWeb(prompt) }), signal, register: { sid: S.sid, role: slot }, onChat: cid => { if (!chatId) { chatId = cid; S.slots[slot] = cid; } } })
         .then(r => ({ ...r, secs: (Date.now() - t0) / 1000 }));
     };
     const [ra, rb] = await Promise.allSettled([run(a, 'duelA'), run(b, 'duelB')]);
@@ -492,7 +494,7 @@ export async function extraCommand(cmd, arg, env) {
         const stream = env.stream || streamChat;
         // conversation des /btw partagée par toutes les sessions : chaque question y repaie les précédentes → neuve au-delà de 20 % (ou ≈ 40k tokens)
         if (cfg.btwChat?.id && await tooFullToReuse(env, cfg.btwChat.id, S.agentId)) saveCfgKeys({ btwChat: null });
-        const send = chatId => stream({ agentId: S.agentId, chatId, content: chatId ? FRESH_QUESTION + content : (cfg.tagChats !== false ? tag(S.sid || newSid(), 'btw') : '') + content, webSearch: cfg.webSearch, signal, register: { sid: S.sid, role: 'btw' },
+        const send = chatId => stream({ agentId: S.agentId, chatId, content: chatId ? FRESH_QUESTION + content : (cfg.tagChats !== false ? tag(S.sid || newSid(), 'btw') : '') + content, webSearch: webFor(cfg.webSearch, { auto: cfg.webAuto, openai: isOpenAiModel(S), need: needsWeb(q) }), signal, register: { sid: S.sid, role: 'btw' },
           onChat: id => { if (cfg.btwChat?.id !== id) saveCfgKeys({ btwChat: { id } }); } });
         let r;
         try { r = await send(cfg.btwChat?.id || null); }

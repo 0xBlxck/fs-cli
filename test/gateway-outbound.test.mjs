@@ -126,6 +126,20 @@ test('chat « bare » (refus GPT au 1er tour) : étiquette + demande seule, ni p
   assert.equal(send.content, '[ab12·cc] crée README.md');
 });
 
+test('chat « bare » GPT, tours suivants : ni note de dossier, de shell ni de CLAUDE.md ; Claude les garde', () => {
+  const moved = { ...WIN, cwd: 'C:\\autre', extraDirs: ['C:\\Users\\bob\\Downloads'] };
+  const before = { ...WIN, extraDirs: [] };
+  const d = delta([userTurn('et maintenant ?', { claudeMd: MD('Règle : tests avant commit.') })]);
+  const over = { chatId: 'chat-1', env: before, shellTool: 'Bash', claudeMdHash: 'ancien' };
+  const gpt = buildSend(conv({ ...over, bare: true }), d, GPT, moved, { shellTool: 'PowerShell', forceClaudeMd: true });
+  strictOk(gpt);
+  assert.equal(gpt.content, 'et maintenant ?');
+  const claude = buildSend(conv(over), d, ANTH, moved, { shellTool: 'PowerShell' });
+  assert.match(claude.content, /C:\\autre/);
+  assert.match(claude.content, /Règle : tests avant commit\./);
+  assert.match(claude.content, /\n\net maintenant \?$/);
+});
+
 test('CLAUDE.md : envoyé aux modèles Claude, pas à GPT (sauf --fs-claude-md) ; changement noté une seule fois', () => {
   const md = MD('Toujours répondre en français.\nUtilise TodoWrite pour suivre.\nTests : npm test.');
   const d = { kind: 'new', userTurns: [userTurn('salut', { claudeMd: md })] };
@@ -175,6 +189,33 @@ test('retour en arrière par note : extrait de l\'ancre, appels en attente « an
   assert.deepEqual(send.toolResults, [{ callId: 'c1', output: 'Annulé (retour en arrière).', isError: true }]);
   assert.equal(send.content, '[Retour en arrière : l\'utilisateur a annulé tout ce qui suit ta réponse « Voici le plan en trois étapes pour corriger le calcul de la TVA… ». '
     + 'Les fichiers ont pu être restaurés : relis-les avant de les modifier. Ne tiens plus compte des échanges annulés.]\n\nfais plutôt l\'étape 2');
+});
+
+test('retour au tout premier message (anchorIndex -1) en mode note : « tout l\'échange précédent est annulé », jamais la dernière réponse citée', () => {
+  const c = conv({ chatId: 'chat-1', lastText: 'Réponse deux : la TVA est corrigée.', anchors: [['T:a1', 1, 'Réponse un', null], ['T:a2', 2, 'Réponse deux : la TVA est corrigée.', null]] });
+  const send = buildSend(c, { kind: 'rewind', anchorIndex: -1, userTurns: [userTurn('recommence autrement')] }, ANTH, WIN, { rewind: 'note' });
+  strictOk(send);
+  assert.equal(send.content, `${frenchNote('rewindAll')}\n\nrecommence autrement`);
+  assert.match(send.content, /annulé tout l'échange précédent/);
+  assert.doesNotMatch(send.content, /Réponse deux|Réponse un/, 'aucune réponse gardée n\'est citée');
+});
+
+test('chat emprunté pour une conversation EN COURS : récapitulatif + note « suite », jamais « nouvelle tâche » ; GPT en demande seule : rien de plus', () => {
+  const recap = 'Récapitulatif de notre conversation précédente :\nUtilisateur : corrige calc.js\nToi : c\'est fait.';
+  const send = buildSend(conv({ chatId: 'chat-9' }), { kind: 'unknown', userTurns: [userTurn('et les tests ?')] }, ANTH, WIN, { borrowed: true, recap, date: '2026-11-18' });
+  strictOk(send);
+  assert.equal(send.chatId, 'chat-9');
+  assert.ok(send.content.startsWith(frenchNote('borrowedRecap') + '\n[ab12·cc] Contexte : '));
+  assert.doesNotMatch(send.content, /Nouvelle tâche/);
+  assert.match(send.content, /\n\nRécapitulatif de notre conversation précédente :\nUtilisateur : corrige calc\.js\nToi : c'est fait\.\n\net les tests \?$/);
+  assert.match(send.lite, /^\[Nouvelle tâche, sans rapport avec ce qui précède\.\]\n\[ab12·cc\] Contexte : [\s\S]*et les tests \?$/, 'repli pare-feu : la demande seule');
+  // GPT en « demande seule » : exactement l'envoi d'avant (aucun contexte ajouté)
+  const bare = buildSend(conv({ chatId: 'chat-9', bare: true, provider: 'openai' }), { kind: 'unknown', userTurns: [userTurn('et les tests ?')] }, GPT, WIN, { borrowed: true, recap });
+  assert.equal(bare.content, '[Nouvelle tâche, sans rapport avec ce qui précède.]\n[ab12·cc] et les tests ?');
+  // conversation reprise (/fs:reprendre) : note « suite de cette conversation », pas de récapitulatif
+  const att = buildSend(conv({ chatId: 'chat-9' }), { kind: 'unknown', userTurns: [userTurn('suite')] }, ANTH, WIN, { borrowed: true, attached: true, recap });
+  assert.doesNotMatch(att.content, /Récapitulatif/);
+  assert.ok(att.content.startsWith(frenchNote('attached')));
 });
 
 test('réponse affichée hors passerelle : note avec 400 caractères au plus ; récapitulatif d\'un nouveau chat', () => {

@@ -6,7 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { streamChat, CLIENT_TOOLS, uploadFile, lastMessageImages, fetchApiFile, withDocumentContents, resumeStream, fetchChat, documentsOf, imagesOf, cancelStream, firewallProbe, FIREWALL_NETWORK, isUpstreamLimit, UPSTREAM_LIMIT } from './api.js';
 import { firewallContentMessage, withholdRisky } from './firewall.js';
-import { recoverSend } from './resilient.js';
+import { recoverSend, sleep } from './resilient.js';
+import { needsWeb, webFor } from './webneed.js';
 import { prettifyIfMinified, PRETTY_NOTE } from './prettify.js';
 import { HOME_DIR } from './config.js';
 import { takeQueuedImages } from './vision.js';
@@ -261,6 +262,14 @@ export async function runNative(S, userText, opts) {
   // termine l'étape en cours et fait un point d'étape ; le résumé est fait au message suivant (/continue), avant d'envoyer.
   const midCompact = opts.midCompact ?? (S.interactive === true && 'bare' in opts && !S.tagRole);
   let heavyAt = 0, noWeb = false;                                      // noWeb : recherche web coupée pour le reste de la demande après une erreur d'OpenAI
+  // recherche web : GPT cherchait même pour « node --version » (58 réponses sur 97 le 02/12) → proposée à GPT seulement quand ta
+  // demande en a besoin (actualité, versions, prix, liens…). Décidé sur ce que tu as tapé (webText), pas sur le contexte joint.
+  const webText = opts.webText ?? opts.bare ?? userText;
+  const webAllowed = webFor(cfg.webSearch, { auto: cfg.webAuto, openai: isOpenAiModel(S), need: needsWeb(webText) });
+  if (cfg.webSearch && !webAllowed && !S.webAutoNoted && !opts._recover) {
+    S.webAutoNoted = true;                                             // dit une fois par session, jamais caché
+    ui.println(c.dim('  ⌕ recherche web proposée à GPT seulement quand la demande en a besoin (actualité, versions, prix, liens…) · « /web toujours » pour la laisser à chaque demande'));
+  }
   for (; steps < maxSteps; steps++) {
     if (measures.length) await measures[measures.length - 1];          // mesure de la requête précédente faite AVANT d'envoyer la suivante (sinon elle compterait ses résultats)
     if (signal.aborted) throw Object.assign(new Error('annulé'), { name: 'AbortError' });
@@ -297,7 +306,8 @@ export async function runNative(S, userText, opts) {
         if (e?.code !== 'FIREWALL' || signal.aborted) throw e;
         ui.spinner.stop();
         ui.println(c.yellow('  ⚠ le pare-feu de France Student a bloqué l\'envoi : nouvel essai dans 3 s'));
-        await new Promise(r => setTimeout(r, opts.firewallDelayMs ?? 3000));
+        await sleep(opts.firewallDelayMs ?? 3000, signal);                  // Ctrl+C : interrompu tout de suite
+        if (signal.aborted) throw e;
         ui.spinner.start('réflexion…');
         try { return await send(web); }
         catch (e2) {
@@ -352,7 +362,7 @@ export async function runNative(S, userText, opts) {
           if (e.accepted || i >= waits.length) { e.message = UPSTREAM_LIMIT; throw e; }
           ui.spinner.stop();
           ui.println(c.yellow(`  ⚠ France Student est limité par le fournisseur du modèle en ce moment (ce n'est pas ton quota) : nouvel essai dans ${Math.round(waits[i] / 1000)} s`));
-          await new Promise(res2 => setTimeout(res2, waits[i]));
+          await sleep(waits[i], signal);                                  // 20 s / 40 s : Ctrl+C les interrompt tout de suite
           if (signal.aborted) throw e;
           ui.spinner.start('réflexion…');
         }
@@ -379,7 +389,7 @@ export async function runNative(S, userText, opts) {
       if (i < s.length) { pos = Infinity; handlers.onText(s.slice(i)); }
     }; };
     try {
-      const web = !!cfg.webSearch && !noWeb;
+      const web = webAllowed && !noWeb;
       try { res = await sendSafe(web); }
       catch (e) {
         // recherche web active et erreur d'OpenAI : la même demande repart une fois sans recherche web (affiché, rien de caché)
@@ -400,17 +410,26 @@ export async function runNative(S, userText, opts) {
       if (/prompt|input/i.test(k)) { tokensIn += v; reqIn += v; } else if (/candidate|compl|output/i.test(k)) { tokensOut += v; reqOut += v; }
     }
     // vrai chiffre d'entrée de cette requête (Claude : promptTokenCount ne compte que la partie hors cache) ; lu pendant que les outils tournent
-    if (ctxOf && S.chatId) measures.push(Promise.resolve(ctxOf(S.chatId)).then(m => {
-      // barre du bas en direct : le contexte mesuré par FS à chaque étape, plus seulement en fin de réponse
-      if (m && Number.isFinite(m.usagePercent)) { S.ctxPercent = Math.min(100, Math.max(0, m.usagePercent)); liveStatus(S); }
-      return m ? Math.max(0, m.usedTokens - reqOut) : null;
-    }).catch(() => null));
+    let measure = null;
+    if (ctxOf && S.chatId) {
+      const measuredChat = S.chatId;
+      measure = Promise.resolve(ctxOf(S.chatId)).then(m => {
+        // barre du bas en direct : le contexte mesuré par FS à chaque étape, plus seulement en fin de réponse
+        if (m && Number.isFinite(m.usagePercent)) { S.ctxPercent = Math.min(100, Math.max(0, m.usagePercent)); liveStatus(S); }
+        // taille du contexte relu à chaque message (résumé auto, cache « fichier inchangé ») : la mesure de FS, pour tous les modèles
+        if (m && S.chatId === measuredChat) S.lastPromptTokens = m.usedTokens;
+        return m ? Math.max(0, m.usedTokens - reqOut) : null;
+      }).catch(() => null);
+      measures.push(measure);
+    }
     // budget de chat en direct : relu après une étape, au plus toutes les 8 s (petite requête, sans attendre)
     if (budgetOf && Date.now() - (S.budgetReadAt || 0) > 8000) {
       S.budgetReadAt = Date.now();
       Promise.resolve(budgetOf()).then(b => { if (b) { S.budget = b; liveStatus(S); } }).catch(() => {});
     }
-    if (reqIn) S.lastPromptTokens = reqIn;                              // taille du contexte envoyé à cette requête (résumé auto au-delà du seuil)
+    // sans mesure de FS : le compte de la requête. Exact pour GPT ; avec Claude il ne compte que le hors-cache (≈ 4 tokens),
+    // ce n'est qu'un minimum : jamais utilisé pour faire BAISSER la taille connue (le cache « fichier inchangé » se viderait à tort)
+    if (reqIn && (isOpenAiModel(S) || reqIn > (S.lastPromptTokens || 0))) S.lastPromptTokens = reqIn;
     visible = cleanText(res.text)?.trim() || visible;
     if (res.sawImage && S.chatId) {                                     // image générée par France Student : enregistrée sur le PC et montrée
       const imgs = res.images?.length ? res.images : await lastMessageImages(S.chatId).catch(() => []);
@@ -485,10 +504,12 @@ export async function runNative(S, userText, opts) {
     sentReadKeys = results.map(r => r.cacheKey).filter(Boolean);        // à oublier si le pare-feu fait remplacer ces résultats
     results = results.map(({ cacheKey, ...r }) => r);                   // FS n'attend que callId, output, isError
     // conversation très chargée (≥ 1,5 × le seuil du résumé) : une seule fois, demande au modèle de finir l'étape en cours puis de s'arrêter
-    if (midCompact && !heavyAt && reqIn && results.length && cfg.autoCompact && S.chatId && (cfg.dailyLimitHitAt || 0) < lastReset()) {
+    // taille : la mesure de FS (lue pendant les outils ; Claude ne compte que le hors-cache dans reqIn), sinon le compte de la requête (minimum)
+    const sentIn = midCompact && !heavyAt && results.length ? Math.max(reqIn, (measure ? await measure : null) ?? 0) : 0;
+    if (midCompact && !heavyAt && sentIn && results.length && cfg.autoCompact && S.chatId && (cfg.dailyLimitHitAt || 0) < lastReset()) {
       const { compactLimit } = await import('./extra-commands.js');
-      if (reqIn >= 1.5 * compactLimit(S)) {
-        heavyAt = reqIn; S.needCompact = S.chatId;                       // lu par maybeAutoCompact au prochain message de CETTE conversation
+      if (sentIn >= 1.5 * compactLimit(S)) {
+        heavyAt = sentIn; S.needCompact = S.chatId;                      // lu par maybeAutoCompact au prochain message de CETTE conversation
         const last = results.length - 1, add = '\n\n' + HEAVY_NOTE;
         let out = results[last].output;
         const over = Math.max(total + add.length - MAX_TOTAL, out.length + add.length - MAX_RESULT, 0);

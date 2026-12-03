@@ -13,7 +13,7 @@ const inDir = (dir, ext) => {
   return fs.existsSync(abs) ? fs.readdirSync(abs).filter(f => f.endsWith(ext)).map(f => path.join(dir, f)) : [];
 };
 const FILES = [
-  'cli.js', 'mcp-cli.js',
+  'cli.js', 'main.js', 'mcp-cli.js',
   ...inDir('src', '.js'), ...inDir('src/tui', '.js'),
   ...inDir('vscode', '.js'), ...inDir('vscode/media', '.js'), ...inDir('vscode/scripts', '.mjs'),
 ];

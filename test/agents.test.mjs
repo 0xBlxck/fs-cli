@@ -147,7 +147,7 @@ test('panneau : chaque événement d\'équipe est traité, l\'extension annonce 
   const panel = fs.readFileSync(path.join(root, 'vscode/media/panel.js'), 'utf8');
   for (const t of AGENT_EV) assert.ok(panel.includes(`case '${t}'`), `le panneau ne traite pas « ${t} »`);
   assert.match(fs.readFileSync(path.join(root, 'vscode/extension.js'), 'utf8'), /FS_CLI_PANEL_FEATURES: 'agents'/);
-  assert.match(fs.readFileSync(path.join(root, 'cli.js'), 'utf8'), /PANEL_FEATURES\.has\('agents'\) \? \{ agentMap: true \}/);
+  assert.match(fs.readFileSync(path.join(root, 'main.js'), 'utf8'), /PANEL_FEATURES\.has\('agents'\) \? \{ agentMap: true \}/);
 });
 
 test('tokensOf : total, ou somme prompt + réponse, sinon null', () => {

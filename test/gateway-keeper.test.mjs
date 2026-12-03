@@ -123,16 +123,60 @@ test('gardien : code de sortie Windows d\'un processus tué (4294967295) noté -
   assert.equal(r.logs.at(-1)['arrêt'], 'code -1');
 });
 
-test('gardien : échec dès le premier démarrage (port pris, mauvaise option) → il rend le code, sans insister', () => {
+test('gardien : échec dès le premier démarrage (mauvaise option) → il rend le code, sans insister', () => {
   const r = rig();
   r.keeper.start();
-  r.last().tail = 'Le port 8787 est déjà utilisé (une autre passerelle ?).';
+  r.last().tail = 'Valeur invalide pour --fs-retour : « x » (auto, note, chat).';
+  r.last().emit('exit', 2, null);
+  assert.deepEqual(r.exits, [2]);
+  assert.equal(r.children.length, 1);
+  assert.equal(r.logs.at(-1)['arrêt'], 'échec au démarrage');
+  assert.match(r.logs.at(-1).erreur, /Valeur invalide/);
+  assert.equal(r.timers.filter(t => !t.off).length, 0, 'aucune relance prévue');
+});
+
+test('gardien : (vu le 03/12) fichiers de deux versions → « installation incomplète », pas de relance, la commande pour réparer', () => {
+  const r = rig();
+  r.keeper.start();
+  r.last().tail = "SyntaxError: The requested module '../native.js' does not provide an export named 'normQuotes'";
   r.last().emit('exit', 1, null);
   assert.deepEqual(r.exits, [1]);
   assert.equal(r.children.length, 1);
+  assert.equal(r.logs.at(-1)['arrêt'], 'installation incomplète au démarrage');
+  assert.match(r.logs.at(-1).réparer, /fs-cli update/);
+  assert.match(r.logs.at(-1).erreur, /normQuotes/);
+});
+
+test('gardien : port pris ou refusé au premier démarrage (EADDRINUSE, EACCES de Hyper-V/WSL2) → 4 nouveaux essais espacés, puis abandon', () => {
+  const r = rig();
+  r.keeper.start();
+  const waits = [];
+  for (let i = 0; i < 4; i++) {
+    r.last().tail = i % 2 ? 'Le port 8787 est déjà utilisé (une autre passerelle ?).' : 'Windows refuse le port 8787 (listen EACCES) : plage réservée';
+    r.last().emit('exit', 1, null);
+    assert.deepEqual(r.exits, [], 'pas d\'abandon tant qu\'il reste des essais');
+    assert.equal(r.logs.at(-1)['arrêt'], 'port indisponible au démarrage');
+    waits.push(r.logs.at(-1).dans_s);
+    r.advance(r.logs.at(-1).dans_s * 1000);
+    assert.equal(r.children.length, i + 2, 'relancée après l\'attente');
+  }
+  assert.deepEqual(waits, [2, 5, 10, 20]);
+  r.last().tail = 'listen EACCES: permission denied 127.0.0.1:8787';
+  r.last().emit('exit', 1, null);
+  assert.deepEqual(r.exits, [1], 'toujours indisponible : abandon, avec le code');
   assert.equal(r.logs.at(-1)['arrêt'], 'échec au démarrage');
-  assert.match(r.logs.at(-1).erreur, /déjà utilisé/);
-  assert.equal(r.timers.filter(t => !t.off).length, 0, 'aucune relance prévue');
+  assert.match(r.logs.at(-1).erreur, /EACCES/);
+  // le port se libère au 2e essai : la passerelle démarre, le gardien la garde comme d'habitude
+  const ok = rig();
+  ok.keeper.start();
+  ok.last().tail = 'listen EADDRINUSE';
+  ok.last().emit('exit', 1, null);
+  ok.advance(2000);
+  ok.last().emit('message', { event: 'prête', port: 8787 });
+  ok.advance(120_000);
+  ok.last().emit('exit', 1, null);
+  assert.deepEqual(ok.exits, []);
+  assert.equal(ok.logs.at(-1).dans_s, 1, 'ensuite : relance normale');
 });
 
 test('gardien : programme introuvable (erreur de lancement) → code 1, compté une seule fois', () => {

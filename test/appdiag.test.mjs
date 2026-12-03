@@ -49,6 +49,20 @@ test('diagnose : tout va bien → que des OK, rien à réparer', () => {
   assert.match(D.renderDiag(facts(), d), /Tout va bien\.$/);
 });
 
+test('diagnose : (vu le 03/12) fichiers de deux versions → installation en tête, réinstaller, pas de --reparer de la passerelle', () => {
+  const f = facts({ install: { ok: false, mismatch: true, error: "The requested module '../native.js' does not provide an export named 'normQuotes'" },
+    installCmd: 'npm.cmd install -g https://github.com/0xBlxck/fs-cli/archive/refs/heads/main.tar.gz', gateway: { answers: false, portOpen: false } });
+  const d = D.diagnose(f, { now: NOW });
+  assert.equal(d.lines[0].label, 'Installation de FS-CLI');
+  assert.equal(d.lines[0].level, 'bad');
+  assert.match(d.lines[0].detail, /deux versions.*normQuotes/);
+  assert.match(d.lines[0].fix, /ferme l'app Claude, puis npm\.cmd install -g/);
+  assert.match(d.lines.find(l => l.label === 'Passerelle').fix, /installation/);
+  assert.ok(!d.repairs.includes('gateway'), 'relancer la passerelle ne servirait à rien');
+  const ok = D.diagnose(facts({ install: { ok: true } }), { now: NOW });
+  assert.equal(levels(ok)['Installation de FS-CLI'], 'ok');
+});
+
 test('diagnose : app pas branchée → problème, avec la commande à lancer', () => {
   const d = D.diagnose(facts({ settings: null }), { now: NOW });
   const l = d.lines.find(x => x.label === 'Réglages de l\'app');
@@ -181,4 +195,115 @@ test('diagnose : France Student injoignable, pare-feu, panne du serveur → chac
 
 test('netReason : nom introuvable → message DNS, sans exception', async () => {
   assert.match(await D.netReason('nexiste-pas.invalid'), /adresse introuvable/);
+});
+
+// ── qui tient le port : passerelle de l'app, lancée à la main, bloquée, autre programme ──
+
+const NODE = 'C:\\Program Files\\nodejs\\node.exe', CLI = 'C:\\npm\\node_modules\\fs-cli\\cli.js';
+const appChain = [
+  { pid: 11, ppid: 10, name: 'node.exe', cmd: `"${NODE}" ${CLI} gateway --fs-port 8787` },
+  { pid: 10, ppid: 9, name: 'node.exe', cmd: `"${NODE}" ${CLI} gateway --fs-port 8787` },
+  { pid: 9, ppid: 4, name: 'conhost.exe', cmd: `conhost.exe --headless "${NODE}" ${CLI} gateway --fs-port 8787` },
+];
+const manualChain = [
+  { pid: 21, ppid: 20, name: 'node.exe', cmd: `"${NODE}" ${CLI} gateway` },
+  { pid: 20, ppid: 19, name: 'node.exe', cmd: `"${NODE}" ${CLI} gateway` },
+  { pid: 19, ppid: 18, name: 'cmd.exe', cmd: 'C:\\WINDOWS\\system32\\cmd.exe /d /s /c "fs-cli gateway"' },
+];
+
+test('parseExcludedRanges : plages réservées de netsh (avec ou sans « * ») ; le port dedans est trouvé', () => {
+  const text = '\r\nPlage d\'exclusion de ports du protocole tcp\r\n\r\nPort de début    Port de fin\r\n----------    --------\r\n      5357        5357\r\n      8750        8849\r\n     50000       50059     *\r\n\r\n* - Exclusions de ports administrés.\r\n';
+  const r = D.parseExcludedRanges(text);
+  assert.deepEqual(r, [{ start: 5357, end: 5357 }, { start: 8750, end: 8849 }, { start: 50000, end: 50059 }]);
+  assert.deepEqual(D.excludedRange(8787, r), { start: 8750, end: 8849 });
+  assert.equal(D.excludedRange(18787, r), null);
+  assert.equal(D.suggestPort(r), 18787);
+  assert.deepEqual(D.parseExcludedRanges(''), []);
+});
+
+test('ownerKind : passerelle de l\'app (conhost --headless), lancée à la main (terminal, ou sans --fs-port), autre programme', () => {
+  assert.equal(D.ownerKind(appChain, { port: 8787 }), 'app');
+  assert.equal(D.ownerKind(manualChain, { port: 8787 }), 'manuel', 'fs-cli gateway sans --fs-port, dans un terminal');
+  const byHand = [{ ...appChain[0] }, { ...appChain[1] }, { pid: 9, ppid: 1, name: 'powershell.exe', cmd: 'powershell.exe' }];
+  assert.equal(D.ownerKind(byHand, { port: 8787 }), 'manuel', '« fs-cli gateway --fs-port 8787 » tapé dans PowerShell');
+  assert.equal(D.ownerKind([{ pid: 5, name: 'docker-proxy', cmd: '/usr/bin/docker-proxy -host-port 8787' }], { port: 8787 }), 'autre');
+  assert.equal(D.ownerKind([{ pid: 5, name: 'node', cmd: 'node /srv/autre/serveur.js' }], { port: 8787 }), 'autre');
+  assert.equal(D.ownerKind([{ pid: 7, name: 'node', cmd: '/usr/bin/node /opt/fs-cli/cli.js gateway --fs-port 8787' }, { pid: 1, name: 'launchd', cmd: '/sbin/launchd' }], { port: 8787 }), 'app', 'service launchd');
+  assert.equal(D.ownerKind([{ pid: 7, name: 'node', cmd: 'node /opt/fs-cli/cli.js gateway --fs-port 87870' }], { port: 8787 }), 'manuel', '87870 n\'est pas 8787');
+  assert.equal(D.ownerKind([{ pid: 7, name: 'node.exe', cmd: '' }, { pid: 6, name: 'conhost.exe', cmd: 'conhost.exe --headless' }], { port: 8787, fsCli: true }), 'app', 'ligne de commande illisible, mais signature FS-CLI');
+  assert.equal(D.ownerKind([], { port: 8787 }), null);
+});
+
+test('diagnose : passerelle lancée à la main → dit en clair qu\'elle s\'arrêtera avec son terminal (plus « version d\'avant la 3.63 »)', () => {
+  const d = D.diagnose(facts({ gateway: { answers: true, fsCli: true, portOpen: true, kept: false, owner: { pid: 21, name: 'node.exe', cmd: manualChain[0].cmd, kind: 'manuel' } } }), { now: NOW });
+  const l = d.lines.find(x => x.label === 'Passerelle');
+  assert.equal(l.level, 'warn');
+  assert.match(l.detail, /lancée à la main/);
+  assert.match(l.detail, /PID 21/);
+  assert.doesNotMatch(l.detail, /3\.63/);
+  assert.match(l.fix, /ferme le terminal/);
+  assert.deepEqual(d.repairs, [], 'jamais arrêtée d\'office : c\'est l\'utilisateur qui l\'a lancée');
+});
+
+test('diagnose : passerelle bloquée (son processus tient le port sans répondre) → réparable ; autre programme → nommé, avec --port', () => {
+  const stuck = D.diagnose(facts({ gateway: { answers: false, portOpen: true, owner: { pid: 11, name: 'node.exe', cmd: appChain[0].cmd, kind: 'app' } } }), { now: NOW });
+  const l = stuck.lines.find(x => x.label === 'Passerelle');
+  assert.equal(l.level, 'bad');
+  assert.match(l.detail, /bloquée : son processus \(node\.exe, PID 11\) tient le port 8787 mais ne répond plus/);
+  assert.deepEqual(stuck.repairs, ['gateway']);
+  const other = D.diagnose(facts({ gateway: { answers: false, portOpen: true, owner: { pid: 5, name: 'docker-proxy', cmd: 'x', kind: 'autre' } } }), { now: NOW });
+  const o = other.lines.find(x => x.label === 'Passerelle');
+  assert.match(o.detail, /occupé par un autre programme \(docker-proxy, PID 5\)/);
+  assert.match(o.fix, /fs-cli app-install --port 18787/);
+  assert.deepEqual(other.repairs, []);
+  const answering = D.diagnose(facts({ gateway: { answers: true, fsCli: false, portOpen: true, owner: { pid: 5, name: 'python.exe', cmd: 'python -m http.server 8787', kind: 'autre' } } }), { now: NOW });
+  assert.equal(levels(answering).Passerelle, 'bad', 'un autre programme qui répond n\'est pas la passerelle');
+});
+
+test('diagnose : port dans une plage réservée par Windows → cause dite (EACCES), --port proposé hors des plages ; échec noté par le gardien cité', () => {
+  const d = D.diagnose(facts({ gateway: { answers: false, portOpen: false, excluded: { start: 8750, end: 8849 }, ranges: [{ start: 8750, end: 8849 }] } }), { now: NOW });
+  const l = d.lines.find(x => x.label === 'Passerelle');
+  assert.match(l.detail, /plage réservée par Windows \(8750-8849 : Hyper-V, WSL2 ou Docker\)/);
+  assert.match(l.fix, /--port 18787.*netsh int ipv4 show excludedportrange protocol=tcp/);
+  const f = facts({ gateway: { answers: false, portOpen: false }, stops: [{ t: '2026-12-01T19:00:00.000Z', event: 'garde', 'arrêt': 'échec au démarrage', erreur: 'Windows refuse le port 8787 (listen EACCES)' }] });
+  assert.match(D.diagnose(f, { now: NOW }).lines.find(x => x.label === 'Passerelle').detail, /au dernier démarrage : Windows refuse le port 8787/);
+});
+
+test('diagnose : raccourci désactivé dans Gestionnaire des tâches › Démarrage → problème, réactivé seulement par --reparer', () => {
+  const base = facts();
+  const d = D.diagnose(facts({ startup: { ...base.startup, disabled: true } }), { now: NOW });
+  const l = d.lines.find(x => x.label === 'Démarrage automatique');
+  assert.equal(l.level, 'bad');
+  assert.match(l.detail, /désactivé dans Gestionnaire des tâches › Démarrage/);
+  assert.deepEqual(d.repairs, ['startup-enable']);
+});
+
+test('gatewayFacts : relevé Windows (processus du port, parents, plages réservées) avec des commandes simulées, lecture seule', async () => {
+  const calls = [];
+  const run = async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    const script = Buffer.from(args.at(-1), 'base64').toString('utf16le');
+    assert.doesNotMatch(script, /Stop-Process|Set-ItemProperty|netsh int ipv4 add|Remove-Item/, 'aucune commande qui modifie le système');
+    return { ok: true, stdout: JSON.stringify({ procs: [{ pid: 11, ppid: 10 }, { pid: 10, ppid: 9 }], chain: manualChain, excluded: '  8750   8849\r\n' }) + '\r\n' };
+  };
+  const g = await D.gatewayFacts(8787, { platform: 'win32', run, probe: async () => ({ answers: true, fsCli: true, pid: 21 }), portOpen: async () => true });
+  assert.equal(calls.length, 1);
+  assert.equal(g.owner.kind, 'manuel');
+  assert.equal(g.owner.pid, 21);
+  assert.deepEqual(g.excluded, { start: 8750, end: 8849 });
+  assert.equal(D.gatewayStatus(g, { port: 8787, platform: 'win32' }).ok, false, 'la passerelle qui répond n\'est pas celle de l\'app');
+});
+
+test('gatewayFacts : relevé macOS / Linux (lsof, ps) simulé ; passerelle de l\'app sous launchd', async () => {
+  const run = async (cmd, args) => {
+    if (cmd === 'pgrep') return { ok: true, stdout: '701\n' };
+    if (cmd === 'lsof') return { ok: true, stdout: 'p701\n' };
+    if (cmd === 'ps' && args.at(-1) === '701') return { ok: true, stdout: '    1 /opt/homebrew/bin/node /opt/fs-cli/cli.js gateway --fs-port 8787\n' };
+    if (cmd === 'ps' && args.at(-1) === '1') return { ok: true, stdout: '    0 /sbin/launchd\n' };
+    return { ok: false, stdout: '' };
+  };
+  const g = await D.gatewayFacts(8787, { platform: 'darwin', run, probe: async () => ({ answers: true, fsCli: true, pid: 701 }), portOpen: async () => true });
+  assert.equal(g.owner.kind, 'app');
+  assert.equal(g.owner.name, 'node');
+  assert.equal(D.gatewayStatus({ ...g, supervised: true }, { port: 8787, platform: 'darwin' }).ok, true);
 });

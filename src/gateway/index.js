@@ -15,13 +15,14 @@ import { collectResults, planRetry, translateResult, mcpNamed, mcpBrief, SANDBOX
 import { Reply, wholeReply, sendError, sendJson, estimateTokens } from './anthropic.js';
 import { handleHttp, listen } from './server.js';
 import { createModels } from './models.js';
-import { answerLocally, compactFsInBackground, SUBAGENT_REFUSAL } from './background.js';
-import { recapOf, quotaState, limitMessage, MESSAGES, isRefusalLoose } from './recover.js';
+import { answerLocally, compactFsInBackground, SUBAGENT_REFUSAL, SUBAGENT_BUSY } from './background.js';
+import { recapOf, quotaState, limitMessage, MESSAGES, isRefusalLoose, errorKind } from './recover.js';
 import { runFsTurn, reconcile, applyReconcile, resultsText } from './fsturn.js';
 import { decodeId } from './ids.js';
 import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDetails, displayTitle } from './fschats.js';
 import { synthId } from './ids.js';
 import { textCleaner } from '../native.js';
+import { needsWeb, webFor } from '../webneed.js';
 import { hookVerdict } from '../goal.js';
 import { readImports } from '../fsexport.js';
 
@@ -48,7 +49,7 @@ const isoDay = t => new Date(t).toISOString().slice(0, 10);
  *   timing ({ pingMs, headerWaitMs, idleMs, reattachDelays } : tests), cwd (dossier de repli de extractEnv).
  */
 export function createGateway(deps, opts = {}) {
-  const o = { web: false, claudeMd: false, rewind: 'auto', subagents: 3, flows: 3, ...opts };
+  const o = { web: false, webAuto: cfg.webAuto !== false, claudeMd: false, rewind: 'auto', subagents: 3, flows: 3, ...opts };
   const timing = { ...TIMING, ...(o.timing || {}) };
   const log = o.log && typeof o.log.line === 'function' ? o.log : NOOP_LOG;
   const line = obj => { try { log.line(obj); } catch {} };
@@ -165,33 +166,66 @@ export function createGateway(deps, opts = {}) {
     if (status != null) line({ event: 'compact_fs', chatId: conv.chatId, status });
   }
 
-  /** --fs-web : recherche web dans un chat annexe réutilisé (side.json), texte seul, réponse en un bloc texte. */
   /**
-   * Recherche web par France Student, dans la conversation « web » du jour (une seule, réutilisée : 1 conversation du quota
-   * au plus par jour). → { text, sources:[{title,url}], usage } ; onText(delta) facultatif pour le flux. Lève en cas d'échec.
+   * --fs-web : recherche web par France Student, dans la conversation « web » du jour (side.json, une seule, réutilisée :
+   * 1 conversation du quota au plus par jour). → { text, sources:[{title,url}], usage } ; onText(delta) facultatif pour le
+   * flux, onWait() si un flux FS doit être attendu. Lève en cas d'échec.
+   * Une recherche à la fois (store.lock) : deux recherches simultanées ouvraient deux chats, ou se croisaient dans le même.
+   * Chat neuf chaque jour (champ day), sauf limite du jour atteinte (on garde celui de la veille). Chat supprimé, verrouillé ou
+   * à l'historique cassé : side.json oublié et un nouvel essai, une fois, dans un chat neuf (avant : erreur à chaque recherche).
    */
-  async function searchWeb(query, { onText = null, onAccepted = null } = {}) {
+  async function searchWeb(query, { onText = null, onAccepted = null, onWait = null } = {}) {
+    return store.lock('web|side', async () => {
+      const release = await store.acquireFlow(onWait);
+      try {
+        try { return await searchWebOnce(query, { onText, onAccepted }); }
+        catch (e) {
+          if (!e?.retrySide) throw e;
+          line({ event: 'recherche web', note: 'chat annexe perdu : nouveau chat', kind: e.retrySide });
+          return await searchWebOnce(query, { onText, onAccepted, fresh: true });
+        }
+      } finally { release(); }
+    });
+  }
+
+  async function searchWebOnce(query, { onText = null, onAccepted = null, fresh = false } = {}) {
     const sideFile = path.join(dir, 'side.json');
+    const today = isoDay(now());
     let side = null;
-    try { side = JSON.parse(fs.readFileSync(sideFile, 'utf8')); } catch {}
+    if (!fresh) { try { side = JSON.parse(fs.readFileSync(sideFile, 'utf8')); } catch {} }
+    if (side?.chatId && side.day !== today) {                          // chat d'un autre jour : neuf, si le quota le permet
+      const q = quota();
+      if (!q.limitHit && q.remaining > 0) side = null;
+    }
     const cleaner = textCleaner();
     const sources = [];
-    let text = '';
-    const r = await deps.stream({
-      agentId: SIDE_AGENT, chatId: side?.chatId || null, webSearch: true,
-      content: `Recherche sur le web, puis réponds en français avec un court résumé et les liens utiles en markdown : ${query}`,
-      ...(side?.chatId ? {} : { register: { sid: 'web0', role: 'cc' } }),
-      onAccepted: () => onAccepted?.(),
-      onChat: id => { if (id && id !== side?.chatId) { side = { chatId: id, day: isoDay(now()) }; try { atomicWrite(sideFile, JSON.stringify(side)); } catch {} } },
-      onEvent: (type, d) => {                                          // sources des recherches (événements du flux FS)
-        if (type !== 'response.output_item.done' || d?.item?.type !== 'web_search_call') return;
-        for (const s of Array.isArray(d.item.action?.sources) ? d.item.action.sources : []) {
-          const url = typeof s === 'string' ? s : s?.url;
-          if (typeof url === 'string' && /^https?:\/\//.test(url) && !sources.some(x => x.url === url)) sources.push({ title: String((typeof s === 'object' && (s.title || s.name)) || '').trim(), url });
-        }
-      },
-      onText: d => { const t = cleaner.push(d); text += t; onText?.(t); },
-    });
+    let text = '', accepted = false;
+    const reused = side?.chatId || null;
+    let r;
+    try {
+      r = await deps.stream({
+        agentId: SIDE_AGENT, chatId: reused, webSearch: true,
+        content: `Recherche sur le web, puis réponds en français avec un court résumé et les liens utiles en markdown : ${query}`,
+        ...(reused ? {} : { register: { sid: 'web0', role: 'cc' } }),
+        onAccepted: () => { accepted = true; onAccepted?.(); },
+        onChat: id => { if (id && id !== side?.chatId) { side = { chatId: id, day: today }; try { atomicWrite(sideFile, JSON.stringify(side)); } catch {} } },
+        onEvent: (type, d) => {                                        // sources des recherches (événements du flux FS)
+          if (type !== 'response.output_item.done' || d?.item?.type !== 'web_search_call') return;
+          for (const s of Array.isArray(d.item.action?.sources) ? d.item.action.sources : []) {
+            const url = typeof s === 'string' ? s : s?.url;
+            if (typeof url === 'string' && /^https?:\/\//.test(url) && !sources.some(x => x.url === url)) sources.push({ title: String((typeof s === 'object' && (s.title || s.name)) || '').trim(), url });
+          }
+        },
+        onText: d => { const t = cleaner.push(d); text += t; onText?.(t); },
+      });
+    } catch (e) {
+      const kind = errorKind(e);
+      if (reused && !fresh && !accepted && !text && ['gone', 'locked', 'broken'].includes(kind)) {
+        try { atomicWrite(sideFile, JSON.stringify({ chatId: null, day: today, lost: reused })); } catch {}   // oublié (le fichier reste)
+        e.retrySide = kind;
+      }
+      throw e;
+    }
     const tail = cleaner.flush();
     text += tail; onText?.(tail);
     // liens markdown de la réponse : sources aussi (quand FS n'envoie pas d'événement de sources)
@@ -204,13 +238,13 @@ export function createGateway(deps, opts = {}) {
     const reply = new Reply({ model: body.model, inputTokens: est, ...replyOpts });
     reply.subscribe(res, cls.stream);
     const query = lastUserText(body.messages).replace(/^Perform a web search for the query:\s*/i, '').trim();
-    const release = await store.acquireFlow(() => reply.headersIfWaiting());
     try {
-      const r = await searchWeb(query, { onAccepted: () => reply.headers(), onText: t => reply.text(t) });
+      // le flux FS est pris par searchWeb, sous son verrou (une recherche à la fois)
+      const r = await searchWeb(query, { onWait: () => reply.headersIfWaiting(), onAccepted: () => reply.headers(), onText: t => reply.text(t) });
       reply.finish('end_turn', r.usage);
     } catch (e) {
       reply.fail(reply.hasContent ? 'api_error' : 'overloaded_error', `Recherche web indisponible : ${String(e?.message || e).slice(0, 200)}`);
-    } finally { release(); }
+    }
   }
 
 
@@ -329,11 +363,32 @@ export function createGateway(deps, opts = {}) {
     return null;
   }
 
-  /** sous-agents de la session encore au travail (génération ou appel d'outil en cours, ou touchés il y a moins de 20 s) */
+  /**
+   * sous-agents de la session encore au travail : génération vivante dans ce processus, appel d'outil en cours depuis moins
+   * de 10 min, ou touchés il y a moins de 20 s. Un sous-agent interrompu (Échap) pendant un outil reste « pending » sur
+   * disque pour toujours : il ne compte plus au bout de 10 min (avant, tous les suivants étaient refusés).
+   */
+  const SUBAGENT_STALE_MS = 10 * 60_000;
   function activeSubagents(sessionId) {
     const t = now();
-    return store.list().filter(c => c.key.startsWith(`${sessionId}|`) && !c.key.endsWith('|main')
-      && ((c.fs?.state && c.fs.state !== 'idle') || t - (Number(c.updatedAt) || 0) < 20_000)).length;
+    return store.list().filter(c => {
+      if (!c.key.startsWith(`${sessionId}|`) || c.key.endsWith('|main') || c.key.endsWith('|memory')) return false;
+      const age = t - (Number(c.updatedAt) || 0);
+      const running = live.get('c:' + c.id)?.reply?.done === false;
+      return running || age < 20_000 || (c.fs?.state && c.fs.state !== 'idle' && age < SUBAGENT_STALE_MS);
+    }).length;
+  }
+
+  /**
+   * Chat FS du fil « mémoire » partagé (memory.json, ou tenu par une conversation …|memory) : jamais emprunté ni repris par
+   * une session, sinon les tâches de mémoire de toutes les sessions arriveraient dans sa conversation (et inversement).
+   */
+  const MEMORY_CHAT_TAKEN = 'Cette conversation France Student est le fil « mémoire » de la passerelle (notes gardées d\'une session à l\'autre) : elle ne peut pas être reprise ici. Choisis-en une autre.';
+  function isMemoryChat(chatId) {
+    if (!chatId) return false;
+    const id = String(chatId).toLowerCase();
+    if (String(readMemoryChat(dir) || '').toLowerCase() === id) return true;
+    return store.list().some(c => String(c.key || '').endsWith('|memory') && String(c.chatId || '').toLowerCase() === id);
   }
 
   /** Oublie le chat FS de la conversation : le prochain envoi ouvre un nouveau chat (préambule, récapitulatif). */
@@ -356,7 +411,7 @@ export function createGateway(deps, opts = {}) {
    * repartira dans un nouveau chat avec récapitulatif. Jamais deux conversations sur un même chat FS. → true si possible
    */
   function borrowInto(conv, prefix) {
-    const b = store.recentGatewayChat({ exclude: conv.id, sessions: conv.sessions || [], minIdleMs: BORROW_IDLE_MS, oldest: true });
+    const b = store.recentGatewayChat({ exclude: conv.id, sessions: conv.sessions || [], minIdleMs: BORROW_IDLE_MS, oldest: true, excludeChats: [readMemoryChat(dir)] });
     if (!b || !b.chatId) return false;
     const chatId = b.chatId;
     resetChat(b);
@@ -388,8 +443,8 @@ export function createGateway(deps, opts = {}) {
     if (text && conv._skillCommands) text = text.split('/fs:').join('/fs-');
     if (text) reply.text(text);
     conv.undelivered = null;
-    conv.lastText = reply.emittedText;
-    conv.lastFp = fpAssistant({ text: reply.emittedText, toolUses: uses });
+    conv.lastText = reply.canonicalText;                    // blocs texte joints par « \n », comme Claude Code les renverra
+    conv.lastFp = fpAssistant({ text: reply.canonicalText, toolUses: uses });
     pushAnchor(conv);
     store.save(conv);
     for (const u of uses) reply.toolUse(u.id, u.name, u.input);
@@ -451,6 +506,7 @@ export function createGateway(deps, opts = {}) {
   /** la session continue dans ce chat FS (le prochain message y part, avec la note « suite de cette conversation ») */
   function resumeChat(conv, reply, target) {
     if (target.id === conv.chatId) return localTurn(conv, reply, 'Tu es déjà dans cette conversation.');
+    if (isMemoryChat(target.id)) return localTurn(conv, reply, MEMORY_CHAT_TAKEN);
     const owner = store.list().find(c => c.id !== conv.id && c.chatId === target.id);
     if (owner) { resetChat(owner); owner.borrowedBy = conv.id; store.save(owner); }   // jamais deux conversations sur un même chat FS
     resetChat(conv);
@@ -576,9 +632,10 @@ export function createGateway(deps, opts = {}) {
     // sous-agents : plafond d'agents EN COURS par session et quota suffisant (chaque sous-agent coûte une conversation)
     if (cls.kind === 'subagent' && !found) {
       const n = activeSubagents(cls.sessionId);
-      if (n >= o.subagents || q.remaining <= 10 || q.limitHit) {
+      const quotaLow = q.remaining <= 10 || q.limitHit;
+      if (n >= o.subagents || quotaLow) {
         line({ event: 'sous-agent refusé', n, remaining: q.remaining });
-        reply.text(SUBAGENT_REFUSAL);
+        reply.text(quotaLow ? SUBAGENT_REFUSAL : SUBAGENT_BUSY);
         reply.finish('end_turn');
         return { outcome: 'sous-agent refusé', cache: false };
       }
@@ -598,12 +655,16 @@ export function createGateway(deps, opts = {}) {
     live.set('c:' + conv.id, entry);
     if (!seen.has(conv.id)) {                                 // 1re rencontre dans ce processus (redémarrage) : état à vérifier (I6)
       seen.add(conv.id);
-      if (conv.chatId && ['pending', 'inflight'].includes(conv.fs.state)) conv.fs.state = 'uncertain';
+      if (conv.chatId && ['pending', 'inflight'].includes(conv.fs.state)) { conv.fs.uncertainFrom = conv.fs.state; conv.fs.state = 'uncertain'; }
     }
+    // annulation créée dès le début du traitement : un abandon avant l'envoi (vérification du chat, images, attente d'un flux)
+    // empêche le POST (runFsTurn et post vérifient le signal avant chaque envoi)
+    const abort = new AbortController();
+    conv._abort = abort;
     entry.abandon = () => {                                   // plus personne n'écoute : génération arrêtée côté FS
-      if (reply.done || !conv._abort) return;
+      if (reply.done || abort.signal.aborted) return;
       if (conv.chatId) Promise.resolve().then(() => deps.cancelStream?.(conv.chatId)).catch(() => {});
-      conv._abort.abort();
+      abort.abort();
     };
     reply.onAbandon = () => { line({ event: 'abandon', chatId: conv.chatId }); entry.abandon(); };
 
@@ -615,7 +676,11 @@ export function createGateway(deps, opts = {}) {
     if (picked) { await answerPick(conv, picked, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }   // réponse au menu de /fs:conversations
     const cmd = cls.kind === 'main' && !u.results.length ? fsCommand(u.text) : null;
     if (cmd) { await runFsCommand(conv, cmd, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }
-    const extras = { web: !!o.web, date: isoDay(now()), shellTool, forceClaudeMd: !!o.claudeMd };
+    // recherche web : GPT cherchait même pour « node --version » (58 réponses sur 97 le 02/12) → proposée à GPT seulement quand le
+    // dernier message humain en a besoin (actualité, versions, prix, liens…) ; gardée pour les continuations (résultats d'outils)
+    if (u.text) conv.webNeed = needsWeb(u.text);
+    const extras = { web: webFor(o.web, { auto: o.webAuto, openai: agent.provider === 'openai', need: !!conv.webNeed }), date: isoDay(now()), shellTool, forceClaudeMd: !!o.claudeMd };
+    if (o.web && !extras.web && !conv.webNoted) { conv.webNoted = true; line({ event: 'web', note: 'GPT : recherche web non proposée (la demande n’en a pas besoin)' }); }
     // tâche de mémoire de Claude Code (extraction après quelques messages, consolidation) : confiée à France Student dans le
     // fil « mémoire » partagé, avec NOTRE consigne (jamais le prompt interne) et les derniers échanges ; au plus une extraction
     // par session toutes les 10 min, une consolidation par jour. Une continuation (résultats d'outils) suit le chemin normal.
@@ -664,7 +729,7 @@ export function createGateway(deps, opts = {}) {
     // 1er envoi après /fs:reprendre : note + préambule. Le drapeau ne tombe qu'une fois l'envoi ACCEPTÉ (finishTurn) : s'il est
     // refusé (pare-feu, erreur), le message suivant porte encore le dossier de travail et les consignes
     if (conv.attachNext) { extras.borrowed = true; extras.attached = true; }
-    const ctxBase = { deps, store, models, agent, key: delta.key, est: estimateTokens(body), prefix, userText: u.text, timing, quota,
+    const ctxBase = { deps, store, models, agent, key: delta.key, est: estimateTokens(body), prefix, userText: u.text, timing, quota, abort,
       log: line, debug, onDisabled: () => { disabled = true; },
       toolCtx: { env, tools, sessionId: cls.sessionId, fsExists: deps.fsExists, fsStat: deps.fsStat } };
 
@@ -682,7 +747,7 @@ export function createGateway(deps, opts = {}) {
       if (mode === 'note' && conv.chatId) extras.rewind = 'note';
       else { resetChat(conv); fresh = true; extras.recap = recapOf(turns.slice(0, ia + 1)); }
       line({ event: 'retour', mode: extras.rewind ? 'note' : 'chat' });
-    } else if (kind === 'unknown' && cls.kind === 'main' && !conv.chatId && importedChat(cls.sessionId)) {
+    } else if (kind === 'unknown' && cls.kind === 'main' && !conv.chatId && importedChat(cls.sessionId) && !isMemoryChat(importedChat(cls.sessionId).chatId)) {
       // session importée dans l'app Claude depuis un export de FS-CLI : elle continue dans SA conversation France Student,
       // qui a déjà tout l'historique (seul le nouveau message part, avec la note « suite de cette conversation »)
       const imp = importedChat(cls.sessionId);
@@ -738,6 +803,11 @@ export function createGateway(deps, opts = {}) {
       }
       if (conv.chatId) extras.borrowed = true;
     }
+    if (fresh && kind === 'new' && cls.kind === 'main' && attach && !attach.used && isMemoryChat(attach.id)) {
+      attach.used = true;                                     // --fs-conversation sur le fil « mémoire » : jamais (conversation neuve)
+      prefix.push(MEMORY_CHAT_TAKEN);
+      line({ event: 'reprise refusée', chatId: attach.id, raison: 'fil mémoire' });
+    }
     if (fresh && kind === 'new' && cls.kind === 'main' && attach && !attach.used) {
       attach.used = true;
       const owner = store.list().find(c => c.id !== conv.id && c.chatId === attach.id);
@@ -766,8 +836,8 @@ export function createGateway(deps, opts = {}) {
     if (!fresh && ['uncertain', 'orphan_user', 'inflight'].includes(conv.fs.state)) {
       const rec = await reconcile(conv, deps);
       line({ event: 'reconcile', chatId: conv.chatId, state: rec.state, calls: rec.callIds.length });
-      applyReconcile(conv, rec);
-      if (rec.state !== 'pending') {                          // FS n'attend plus rien : nos résultats partent en texte (I7)
+      applyReconcile(conv, rec);                              // « unknown » : rien de changé (appels en attente gardés)
+      if (conv.fs.state !== 'pending') {                      // FS n'attend plus rien : nos résultats partent en texte (I7)
         const stale = u.results.map(r => ({ r, d: decodeId(r.id) })).filter(x => x.d?.kind === 'f' || x.d?.kind === 'r')
           .map(x => {
             const use = turns.flatMap(t => t.toolUses || []).find(tu => tu.id === x.r.id);
@@ -862,12 +932,16 @@ export function createGateway(deps, opts = {}) {
       restart: k => {
         line({ event: 'chat perdu', kind: k, chatId: conv.chatId });
         const q2 = quota();
+        const wasBare = !!conv.bare;
         resetChat(conv);
+        const recap = k === 'locked' ? '' : recapOf(turns.slice(0, ia + 1));
         if (q2.limitHit || q2.remaining === 0) {
           if (!borrowInto(conv, prefix)) return null;
-          return buildSend(conv, delta, agent, env, { ...extras, toolResults: undefined, borrowed: true });
+          // chat emprunté : le récapitulatif suit aussi (note « suite de la conversation »), sauf GPT en demande seule
+          // (mesuré : tout contexte ajouté le fait refuser)
+          return buildSend(conv, delta, agent, env, { ...extras, toolResults: undefined, borrowed: true, attached: false, recap: wasBare ? '' : recap });
         }
-        return buildSend(conv, delta, agent, env, { ...extras, toolResults: undefined, recap: k === 'locked' ? '' : recapOf(turns.slice(0, ia + 1)) });
+        return buildSend(conv, delta, agent, env, { ...extras, toolResults: undefined, recap });
       },
     };
     const result = await runFsTurn(conv, send, reply, ctx);

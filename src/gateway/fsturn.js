@@ -61,8 +61,20 @@ export function resultsText(results) {
   return `(Résultats des actions précédentes :\n${parts.join('\n')})`;
 }
 
-/** Applique le résultat de reconcile à la conversation : appels en attente recoupés avec ceux que FS attend vraiment. */
+/**
+ * Applique le résultat de reconcile à la conversation : appels en attente recoupés avec ceux que FS attend vraiment.
+ * « unknown » (chat illisible : réseau, FS indisponible) : on ne sait rien, conv.fs n'est pas touché. Des appels en attente
+ * marqués « incertains » au redémarrage (conv.fs.uncertainFrom) le redeviennent : leurs résultats partent en toolResults, et
+ * si FS les refuse, beforeAccept relit le chat et recale l'envoi. (Avant : état mis à idle, résultats envoyés en texte,
+ * l'appel restait en attente chez FS puis repartait « non exécuté ».)
+ */
 export function applyReconcile(conv, rec) {
+  if (rec.state === 'unknown') {
+    if (conv.fs.state === 'uncertain' && conv.fs.uncertainFrom === 'pending' && conv.fs.pending?.length) conv.fs.state = 'pending';
+    delete conv.fs.uncertainFrom;
+    return conv;
+  }
+  delete conv.fs.uncertainFrom;
   if (rec.state === 'pending') {
     const known = new Map((conv.fs.pending || []).map(p => [p.callId, p]));
     conv.fs.pending = rec.callIds.map(id => known.get(id)
@@ -78,7 +90,8 @@ export function applyReconcile(conv, rec) {
 
 /** Envoi corrigé après reconcile : toolResults alignés sur ce que FS attend, le reste en texte (I3, I7). */
 function fixSend(conv, send, rec) {
-  applyReconcile(conv, rec);
+  // FS vient de refuser l'envoi et le chat reste illisible : les résultats partent en texte (repli d'avant)
+  applyReconcile(conv, rec.state === 'unknown' ? { state: 'idle' } : rec);
   if (rec.state !== 'pending') return contentOnly(send);
   const byId = new Map((send.toolResults || []).map(r => [r.callId, r]));
   const toolResults = rec.callIds.map(id => byId.get(id) || { callId: id, output: LOCAL.notRun, isError: true });
@@ -427,6 +440,7 @@ async function post(conv, send, reply, ctx) {
   if (send.toolResults?.length > MAX_FS_RESULTS) { applyReconcile(conv, { state: 'idle' }); send = overflowSend(send); }
   for (let attempt = 0; attempt < 6; attempt++) {
     const st = newStream(conv, ctx);
+    if (conv._abort?.signal?.aborted) return { aborted: true, st };       // abandon (Échap) avant ce POST : rien ne part
     const h = handlersFor(conv, reply, ctx, st);
     const leaks = assertClean(send, { pending: send.toolResults ? conv.fs.pending : null });
     if (leaks.length) ctx.log?.({ event: 'fuite', leaks });
@@ -452,7 +466,7 @@ async function post(conv, send, reply, ctx) {
       ctx.lastError = e;
       const next = await beforeAccept(conv, e, send, reply, ctx);
       if (next === LOST) return { r: lostResult(), st };
-      if (!next) return e?.name === 'AbortError' ? { aborted: true, st } : null;
+      if (!next) return e?.name === 'AbortError' || conv._abort?.signal?.aborted ? { aborted: true, st } : null;
       send = next;
     }
   }
@@ -478,6 +492,12 @@ async function resumeOnly(conv, reply, ctx) {
 async function refusalSend(step, conv, send, ctx) {
   const base = { webSearch: !!send.webSearch, ...(send.clientTools ? { clientTools: send.clientTools } : {}) };
   if (step === 'bare' && ctx.userText) {
+    // fil déjà entamé (ouvert par un modèle Claude ou avec un résumé) : l'historique ne suit pas, l'utilisateur est prévenu
+    if ((Number(conv.turn) || 0) > 0) {
+      if (!ctx.prefix.includes(MESSAGES.bareRestart)) ctx.prefix.push(MESSAGES.bareRestart);
+      conv.readSet = { sessionId: conv.readSet?.sessionId ?? null, paths: {} };   // le fil neuf n'a rien lu
+      conv.lastReplies = [];
+    }
     conv.refusal.stage = 1;
     conv.bare = true;
     conv.chatId = null;
@@ -512,8 +532,19 @@ async function refusalSend(step, conv, send, ctx) {
  */
 export async function runFsTurn(conv, send, reply, ctx) {
   ctx.prefix ||= [];
-  const release = await ctx.store.acquireFlow(() => reply.headersIfWaiting());
-  conv._abort = new AbortController();
+  // ctx.abort : créé par l'appelant dès le début du traitement de la requête. Un abandon (Échap) pendant la vérification du
+  // chat, le téléversement des images ou l'attente d'un flux empêche l'envoi (avant : le POST partait quand même).
+  const abort = ctx.abort || new AbortController();
+  conv._abort = abort;
+  let release;
+  try {
+    if (abort.signal.aborted) throw Object.assign(new Error('annulé'), { name: 'AbortError' });
+    release = await ctx.store.acquireFlow(() => reply.headersIfWaiting(), { signal: abort.signal });
+  } catch (e) {
+    if (e?.name !== 'AbortError') throw e;
+    ctx.log?.({ event: 'abandon', avant: 'envoi' });
+    return abandoned(conv, null, reply, ctx);
+  }
   conv.fs.inflightKey = ctx.key ?? null;
   try {
     return await turn(conv, send, reply, ctx);
@@ -577,10 +608,12 @@ async function turn(conv, send, reply, ctx) {
   conv.turn = (conv.turn || 0) + 1;
   // plus personne n'écoute (Échap, client parti) : Claude Code n'aura jamais cette réponse, son prochain historique
   // s'arrêtera à la précédente, ce qui ne doit pas passer pour un retour en arrière
-  if (reply.listeners === 0) markUndelivered(conv, conv.lastFp, ctx, reply.emittedText);
+  if (reply.listeners === 0) markUndelivered(conv, conv.lastFp, ctx, reply.canonicalText);
   else conv.undelivered = null;
-  conv.lastText = reply.emittedText;
-  conv.lastFp = fpAssistant({ text: reply.emittedText, toolUses: uses });
+  // texte canonique (blocs texte joints par « \n », comme Claude Code les renverra) : une réflexion au milieu du texte
+  // ouvre un 2e bloc, et l'empreinte du texte collé ne correspondait plus (delta « unknown », chat perdu)
+  conv.lastText = reply.canonicalText;
+  conv.lastFp = fpAssistant({ text: reply.canonicalText, toolUses: uses });
   pushAnchor(conv);
   ctx.store.save(conv);                                                    // I4 : état sur disque avant les octets des tool_use
   for (const u of uses) reply.toolUse(u.id, u.name, u.input);

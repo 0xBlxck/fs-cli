@@ -198,7 +198,9 @@ test('serveurs locaux : reconnus, lancés en arrière-plan ; Start-Process d\'un
     assert.equal(hideConsoleLaunch('Start-Process powershell -ArgumentList "npx serve"'), 'Start-Process -WindowStyle Hidden powershell -ArgumentList "npx serve"');
     assert.equal(hideConsoleLaunch('Start-Process http://localhost:3000'), 'Start-Process http://localhost:3000');   // navigateur : inchangé
     assert.equal(hideConsoleLaunch('Start-Process index.html'), 'Start-Process index.html');
-    assert.equal(hideConsoleLaunch('Start-Process node a.js -NoNewWindow'), 'Start-Process node a.js -NoNewWindow');
+    // -NoNewWindow : le processus garderait les tubes de la commande ouverts (outil bloqué) → fenêtre cachée ; avec -Wait : inchangé
+    assert.equal(hideConsoleLaunch('Start-Process node a.js -NoNewWindow'), 'Start-Process node a.js -WindowStyle Hidden');
+    assert.equal(hideConsoleLaunch('Start-Process node a.js -NoNewWindow -Wait'), 'Start-Process node a.js -NoNewWindow -Wait');
   }
 });
 
@@ -329,7 +331,7 @@ test('conversation bloquée par France Student (élément de l\'historique refus
   assert.equal(isBrokenHistory(new Error('Erreur du serveur: 429 Too Many Requests')), false);
   assert.equal(isBrokenHistory(new Error('Chat not found with id x')), false);
   assert.equal(isBrokenHistory(null), false);
-  const cli = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cli.js'), 'utf8');
+  const cli = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'main.js'), 'utf8');
   assert.match(cli, /\(isBrokenHistory\(e\) \|\| isForeignHistory\(e\)\) && S\.chatId && !S\.recovering/, 'une seule reprise automatique (pas de boucle)');
 });
 
@@ -354,7 +356,7 @@ test('contexte de l\'éditeur retiré du message (repère « Revenir ici », mes
 
 test('horloge : la croix « ✕ » supprime une conversation seulement après confirmation (« Annuler » par défaut)', () => {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const cli = fs.readFileSync(path.join(root, 'cli.js'), 'utf8'), panel = fs.readFileSync(path.join(root, 'vscode', 'media', 'panel.js'), 'utf8');
+  const cli = fs.readFileSync(path.join(root, 'main.js'), 'utf8'), panel = fs.readFileSync(path.join(root, 'vscode', 'media', 'panel.js'), 'utf8');
   const h = cli.slice(cli.indexOf("input.on('deleteChat'"), cli.indexOf("input.on('folderPicked'"));
   assert.match(h, /options: \['Supprimer définitivement', 'Annuler'\], defaultIndex: 1/);
   assert.ok(h.indexOf('input.select(') < h.indexOf('deleteChat(chatId)'), 'confirmation avant la suppression');
@@ -364,7 +366,7 @@ test('horloge : la croix « ✕ » supprime une conversation seulement après co
 
 test('onglet « Projets » : « Nouvelle conversation dans ce projet » ne vaut que pour cette conversation (le défaut ne change pas)', () => {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const cli = fs.readFileSync(path.join(root, 'cli.js'), 'utf8'), api = fs.readFileSync(path.join(root, 'src', 'api.js'), 'utf8');
+  const cli = fs.readFileSync(path.join(root, 'main.js'), 'utf8'), api = fs.readFileSync(path.join(root, 'src', 'api.js'), 'utf8');
   const h = cli.slice(cli.indexOf("input.on('projectUse'"), cli.indexOf("input.on('resumeChat'"));
   assert.doesNotMatch(h, /cfg\.fsProject\s*=/, 'le projet par défaut n\'est pas modifié');
   assert.match(h, /setProjectOnce\(/);

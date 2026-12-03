@@ -77,7 +77,7 @@ export function bugReport(info = {}, { now = new Date() } = {}) {
     ['Node', process.version],
     ['Terminal', [info.ui, info.shell].filter(Boolean).join(' · ') || '?'],
     ['Modèle', info.model || '?'],
-    ['Mode', [info.mode, info.engine, info.web ? 'recherche web' : ''].filter(Boolean).join(' · ') || '?'],
+    ['Mode', [info.mode, info.engine, info.web ? (typeof info.web === 'string' ? info.web : 'recherche web') : ''].filter(Boolean).join(' · ') || '?'],
     ...(info.extra || []),
   ];
   return [

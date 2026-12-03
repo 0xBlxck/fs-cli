@@ -1,0 +1,150 @@
+// Installation entière (src/update.js verifyInstall) : vu le 03/12, une mise à jour coupée en route avait laissé
+// recover.js de la 3.63.3 avec un native.js plus ancien → la passerelle de l'app ne démarrait plus.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const U = await import('../src/update.js');
+const S = await import('../src/selfheal.js');
+const A = await import('../src/autoupdate.js');
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('verifyInstall : ce dépôt se charge entier', () => {
+  const v = U.verifyInstall(ROOT);
+  assert.equal(v.ok, true, v.error);
+});
+
+test('verifyInstall : native.js d\'avant la 3.63.3 avec le reste à jour → mismatch, export manquant nommé', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fs-cli-install-'));
+  try {
+    fs.cpSync(path.join(ROOT, 'src'), path.join(dir, 'src'), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'package.json'), path.join(dir, 'package.json'));
+    const nat = path.join(dir, 'src', 'native.js');
+    fs.writeFileSync(nat, fs.readFileSync(nat, 'utf8').replace('export const normQuotes', 'const normQuotes'));
+    const v = U.verifyInstall(dir);
+    assert.equal(v.ok, false);
+    assert.equal(v.mismatch, true);
+    assert.match(v.error, /normQuotes/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('updateAll : fichiers de deux versions après npm → un second npm, puis échec clair sans relancer le panneau', async () => {
+  const calls = [], out = [];
+  let checks = 0;
+  const code = await U.updateAll({
+    root: '/x/fs-cli', platform: 'linux', exists: () => false, writable: () => true, log: t => out.push(t),
+    check: async () => ({ current: '3.63.2', latest: '3.64.0', newer: true }),
+    run: (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0 }; },
+    verify: () => { checks++; return { ok: false, mismatch: true, error: "does not provide an export named 'normQuotes'" }; },
+    app: null,
+  });
+  assert.equal(code, 1);
+  assert.equal(checks, 3);
+  assert.equal(calls.filter(c => /^npm install -g .*main\.tar\.gz/.test(c)).length, 2, 'un second passage de npm');
+  assert.ok(calls.some(c => /refs\/tags\/v3\.63\.2\.tar\.gz/.test(c)), 'puis retour à la version d\'avant');
+  assert.ok(!calls.some(c => /--vscode/.test(c)), 'pas d\'étape 2 sur une installation cassée');
+  assert.ok(out.some(l => /deux versions différentes/.test(l)));
+});
+
+test('updateAll : la nouvelle version ne se charge pas → retour à la version d\'avant, passerelle relancée dessus', async () => {
+  const seq = [];
+  let n = 0;
+  const code = await U.updateAll({
+    root: 'C:\\x\\fs-cli', platform: 'win32', exists: () => false, log: t => seq.push(t),
+    check: async () => ({ current: '3.63.4', latest: '3.64.0', newer: true }),
+    run: (cmd, args) => { seq.push(`run ${args.join(' ')}`); return { status: 0 }; },
+    verify: () => (++n <= 2 ? { ok: false, mismatch: true, error: 'x' } : { ok: true }),
+    app: { stop: async () => true, restart: async () => { seq.push('restart'); return true; } },
+  });
+  assert.equal(code, 1);
+  assert.ok(seq.some(l => /run install -g .*v3\.63\.4\.tar\.gz/.test(l)));
+  assert.ok(seq.includes('restart'));
+  assert.ok(seq.some(l => /resté en v3\.63\.4/.test(l)));
+});
+
+test('updateAll : --auto et déjà à jour → rien n\'est réinstallé', async () => {
+  const calls = [];
+  const code = await U.updateAll({ root: '/x', platform: 'linux', exists: () => false, log: () => {}, onlyIfNewer: true,
+    check: async () => ({ current: '3.64.0', latest: '3.64.0', newer: false }), run: (c, a) => { calls.push(a); return { status: 0 }; } });
+  assert.equal(code, 0);
+  assert.deepEqual(calls, []);
+});
+
+test('autoUpdateRun : reportée si FS-CLI sert ailleurs (terminal, panneau), une seule à la fois', async () => {
+  const logs = [];
+  let ran = 0;
+  assert.equal(await U.autoUpdateRun({ log: t => logs.push(t), others: () => true, update: async () => { ran++; return 0; } }), 0);
+  assert.equal(ran, 0);
+  assert.match(logs.at(-1), /reportée/);
+  assert.equal(await U.autoUpdateRun({ log: t => logs.push(t), others: () => false, update: async o => { ran++; assert.equal(o.onlyIfNewer, true); return 0; } }), 0);
+  assert.equal(ran, 1);
+});
+
+test('autoUpdateAllowed : installation npm seulement, désactivable, pas sous systemd', () => {
+  const root = path.join(os.tmpdir(), 'pas-de-git', 'node_modules', 'fs-cli');
+  assert.equal(U.autoUpdateAllowed({ root, platform: 'win32', env: {} }), true);
+  assert.equal(U.autoUpdateAllowed({ root, platform: 'win32', env: { FS_CLI_AUTO_UPDATE: '0' } }), false);
+  assert.equal(U.autoUpdateAllowed({ root, platform: 'win32', env: {}, cfgValue: false }), false);
+  assert.equal(U.autoUpdateAllowed({ root, platform: 'linux', env: {}, unitExists: true }), false);
+  assert.equal(U.autoUpdateAllowed({ root, platform: 'darwin', env: {}, writable: () => true }), true);
+  assert.equal(U.autoUpdateAllowed({ root, platform: 'darwin', env: {}, writable: () => false }), false, 'Node du .pkg : dossier npm à root');
+  assert.equal(U.autoUpdateAllowed({ root: ROOT, platform: 'win32', env: {} }), false, 'clone git : jamais');
+});
+
+test('otherFsCliRunning : panneau VS Code ou terminal → oui ; passerelle, mise à jour, soi-même → non', () => {
+  const out = ['10\tnode C:\\npm\\node_modules\\fs-cli\\cli.js gateway --fs-port 8787', '11\tnode "C:\\npm\\node_modules\\fs-cli\\cli.js" update --auto', '12\tnode C:\\x\\autre.js'].join('\r\n');
+  const run = extra => () => ({ stdout: out + extra });
+  assert.equal(U.otherFsCliRunning({ platform: 'win32', run: run(''), selfPid: 11 }), false);
+  assert.equal(U.otherFsCliRunning({ platform: 'win32', run: run('\r\n13\tnode C:\\npm\\node_modules\\fs-cli\\cli.js --stdio'), selfPid: 11 }), true);
+  assert.equal(U.otherFsCliRunning({ platform: 'linux', run: () => ({ stdout: '  99 node /usr/lib/node_modules/fs-cli/cli.js --mcp\n' }), selfPid: 1 }), true);
+  // Mac/Linux : fs-cli lancé dans un terminal = le lien …/bin/fs-cli
+  assert.equal(U.otherFsCliRunning({ platform: 'darwin', run: () => ({ stdout: '  42 node /Users/a/.local/bin/fs-cli\n  43 node /Users/a/.local/bin/fs-cli gateway --fs-port 8787\n' }), selfPid: 1 }), true);
+  assert.equal(U.otherFsCliRunning({ platform: 'darwin', run: () => ({ stdout: '  43 node /Users/a/.local/bin/fs-cli gateway --fs-port 8787\n' }), selfPid: 1 }), false);
+});
+
+test('repairInstall : réinstalle, vérifie ; pas deux fois en 10 min après un échec ; jamais un clone git', () => {
+  const H = (o = {}) => ({ root: '/x/node_modules/fs-cli', say: () => {}, writeStamp: () => {}, stamp: null, ...o });
+  const specs = [];
+  let r = S.repairInstall(H({ npm: s => { specs.push(s); return true; }, verify: () => ({ ok: true }) }));
+  assert.equal(r.ok, true);
+  assert.deepEqual(specs, [S.TARBALL]);
+  r = S.repairInstall(H({ npm: () => true, verify: () => ({ ok: false }), stamp: { at: Date.now() - 60_000, ok: false } }));
+  assert.equal(r.tried, false, 'échec il y a 1 min : on ne réessaie pas en boucle');
+  specs.length = 0;
+  r = S.repairInstall(H({ npm: s => { specs.push(s); return true; }, verify: () => ({ ok: false }), previous: '3.63.4' }));
+  assert.equal(r.ok, false);
+  assert.deepEqual(specs, [S.TARBALL, S.TARBALL, S.tagTarball('3.63.4')]);
+  assert.equal(S.repairInstall({ root: ROOT, say: () => {} }).tried, false, 'clone git');
+});
+
+test('startAutoUpdate : nouvelle version + passerelle au repos → lancée une fois ; occupée → plus tard', async () => {
+  const timers = [];
+  const mk = (busy, newer) => {
+    const launched = [];
+    A.startAutoUpdate({ allowed: () => true, activity: { busy: () => busy }, check: async () => ({ newer, latest: '9.9.9', current: '1.0.0' }),
+      launch: () => launched.push(1), log: () => {}, setTimer: fn => (timers.push(fn), 0), every: fn => (timers.push(fn), 0), clear: () => {}, clearEvery: () => {} });
+    return launched;
+  };
+  let l = mk(true, true); await timers.at(-2)(); assert.equal(l.length, 0, 'occupée');
+  l = mk(false, false); await timers.at(-2)(); assert.equal(l.length, 0, 'déjà à jour');
+  l = mk(false, true); await timers.at(-2)(); await timers.at(-1)(); assert.equal(l.length, 1, 'une seule fois');
+  let none = 0;
+  A.startAutoUpdate({ allowed: () => false, setTimer: () => none++, every: () => none++ });
+  assert.equal(none, 0);
+});
+
+test('updateAll : Windows, app installée → passerelle arrêtée avant npm, relancée après', async () => {
+  const seq = [];
+  const app = { stop: async () => { seq.push('stop'); return true; }, restart: async () => { seq.push('restart'); return true; } };
+  const code = await U.updateAll({
+    root: 'C:\\x\\fs-cli', platform: 'win32', exists: () => false, log: () => {},
+    check: async () => ({ current: '3.63.2', latest: '3.64.0', newer: true }),
+    run: (cmd, args) => { seq.push(/npm/.test(cmd) ? 'npm' : 'panneau'); return { status: 0 }; },
+    verify: () => ({ ok: true }), app, missingModels: async () => [], egressMissing: async () => false,
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(seq, ['stop', 'npm', 'panneau', 'restart']);
+});

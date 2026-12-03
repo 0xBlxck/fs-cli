@@ -31,7 +31,7 @@
     '/usage': 'consommation du compte', '/context': 'taille du contexte', '/compact': 'résumer pour libérer du contexte', '/messages': 'réafficher les messages',
     '/team': 'plusieurs agents sur une tâche', '/compare': 'deux modèles, même question', '/navigateur': 'piloter le navigateur', '/mcp': 'serveurs MCP',
     '/skills': 'skills installés', '/remember': 'retenir une info', '/memory': 'mémoire', '/init': 'créer FSCLI.md', '/doctor': 'vérifier l\'installation',
-    '/help': 'toutes les commandes', '/status': 'état de la session', '/web': 'recherche web on/off', '/copy': 'copier la dernière réponse', '/image': 'joindre une image',
+    '/help': 'toutes les commandes', '/status': 'état de la session', '/web': 'recherche web on/off · auto (GPT seulement si utile) · toujours', '/copy': 'copier la dernière réponse', '/image': 'joindre une image',
     '/search': 'recherche web', '/fetch': 'lire une page web', '/history': 'conversations récentes', '/permissions': 'règles de sécurité', '/think': 'afficher le raisonnement',
   };
 
@@ -1263,6 +1263,7 @@
       { label: 'Changer de modèle…', desc: st?.model || S.status.model || '', act: () => modelMenu() },
       { label: 'Effort de réflexion (GPT)', kind: 'effort' },
       { label: 'Recherche web', kind: 'toggle', key: 'webSearch' },
+      { label: 'GPT : web seulement si utile', kind: 'toggle', key: 'webAuto' },
       { label: 'Autre modèle si le modèle refuse', kind: 'toggle', key: 'refusalRecover' },
       { label: 'Compte & consommation…', act: () => cmd('/usage') },
       { sec: 'Travail' },

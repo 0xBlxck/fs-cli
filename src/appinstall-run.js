@@ -21,8 +21,39 @@ const PLAT = process.platform;
 const isWin = PLAT === 'win32';
 const SUPPORTED = ['win32', 'darwin', 'linux'];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-/** vrai chemin de Node : pas le lien temporaire d'un gestionnaire de versions (fnm…), qui disparaît et casse le démarrage automatique */
-export const realNode = (p = process.execPath) => { try { return fs.realpathSync.native(p); } catch { return p; } };
+// realNode existe pour fnm : son node est un lien dans un dossier TEMPORAIRE (fnm_multishells\<n>\), effacé à la fermeture du
+// terminal, ce qui cassait le démarrage automatique. Mais résoudre tous les liens figeait Node dans un dossier VERSIONNÉ
+// (nvm-windows, Scoop « current », Homebrew Cellar), effacé à la mise à jour de Node : même panne, plus tard.
+const EPHEMERAL = /[\\/]fnm_multishells[\\/]|[\\/]\.?volta[\\/]/i;
+const VERSIONED = /[\\/]Cellar[\\/][^\\/]+[\\/][^\\/]+[\\/]|[\\/]scoop[\\/]apps[\\/][^\\/]+[\\/](?!current[\\/])[^\\/]+[\\/]|[\\/]nvm[\\/]v?\d+\.\d+\.\d+[\\/]/i;
+/**
+ * Chemin de Node pour le démarrage automatique : stable d'une mise à jour de Node à l'autre.
+ *  - fnm (lien temporaire) et volta : chemin réel ;
+ *  - chemin versionné (Homebrew Cellar, Scoop apps\nodejs\<version>, nvm-windows) : un lien stable vers le MÊME binaire s'il y en
+ *    a un (PATH, Homebrew opt/ et bin/, Scoop current) ;
+ *  - sinon le chemin tel quel (un lien stable comme C:\Program Files\nodejs de nvm-windows reste un lien).
+ * deps (tests) : { realpath, exists, env, platform }
+ */
+export function realNode(p = process.execPath, { realpath = x => fs.realpathSync.native(x), exists = x => fs.existsSync(x), env = process.env, platform = process.platform } = {}) {
+  const real = x => { try { return realpath(x); } catch { return null; } };
+  if (EPHEMERAL.test(p)) return real(p) || p;
+  if (!VERSIONED.test(p)) return p;
+  const target = real(p) || p;
+  const P = platform === 'win32' ? path.win32 : path.posix;
+  const exe = platform === 'win32' ? 'node.exe' : 'node';
+  const cands = [];
+  const brew = /^(.*)[\\/]Cellar[\\/]([^\\/]+)[\\/][^\\/]+[\\/]bin[\\/]node$/.exec(p);
+  if (brew) cands.push(P.join(brew[1], 'opt', brew[2], 'bin', 'node'), P.join(brew[1], 'bin', 'node'));
+  const scoop = /^(.*[\\/]scoop[\\/]apps[\\/][^\\/]+)[\\/][^\\/]+[\\/](.+)$/i.exec(p);
+  if (scoop) cands.push(P.join(scoop[1], 'current', scoop[2]));
+  if (env.NVM_SYMLINK) cands.push(P.join(env.NVM_SYMLINK, exe));
+  for (const d of String(env.PATH || env.Path || '').split(platform === 'win32' ? ';' : ':')) if (d) cands.push(P.join(d, exe));
+  for (const c of cands) {
+    if (c === p || EPHEMERAL.test(c) || VERSIONED.test(c) || !exists(c)) continue;
+    if (real(c) === target) return c;
+  }
+  return p;
+}
 const thisCli = () => fileURLToPath(new URL('../cli.js', import.meta.url));
 
 function powershell(script, { file = null, timeout = 10 * 60_000 } = {}) {
@@ -75,10 +106,19 @@ const portOpen = port => new Promise(resolve => {
   s.on('error', () => resolve(false));
   s.setTimeout(1500, () => { s.destroy(); resolve(false); });
 });
+/** la passerelle RÉPOND-elle (HEAD / → 200) ? un port seulement ouvert ne suffit pas (passerelle bloquée, autre programme) */
+const answers = async port => (await (await import('./gateway/keeper.js')).probeInfo(port, { timeoutMs: 3000 })).answers;
 async function waitPort(port, tries = 30) {
-  let up = await portOpen(port);
-  for (let i = 0; i < tries && !up; i++) { await sleep(500); up = await portOpen(port); }
+  let up = await answers(port);
+  for (let i = 0; i < tries && !up; i++) { await sleep(500); up = await answers(port); }
   return up;
+}
+/** filtre PowerShell des passerelles de l'app (« gateway --fs-port <port> », pas 87870 pour 8787) */
+const gatewayFilter = port => `$_.CommandLine -match 'gateway.*--fs-port[ =]"?${Number(port)}(\\D|$)'`;
+/** passerelle de l'app arrêtée (port changé, désinstallation) : seulement celles lancées pour l'app sur ce port */
+async function stopAppGateway(port) {
+  if (isWin) await powershell(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { ${gatewayFilter(port)} } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`);
+  else await run('pkill', ['-f', `gateway --fs-port ${Number(port)}( |$)`]);
 }
 const readResult = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^﻿/, '').trim() : 'pas de résultat');
 
@@ -127,11 +167,11 @@ export async function egressMissing() {
   } catch { return false; }
 }
 
-/** listes actuelles à garder (modèles ajoutés par l'utilisateur, bibliothèques de plugins déclarées) */
+/** listes actuelles à garder (modèles ajoutés par l'utilisateur, bibliothèques de plugins déclarées, connecteurs déjà posés) */
 async function currentLists() {
-  if (isWin) return { models: await currentPolicyList('inferenceModels'), markets: await currentPolicyList('allowedPluginMarketplaces') };
+  if (isWin) return { models: await currentPolicyList('inferenceModels'), markets: await currentPolicyList('allowedPluginMarketplaces'), connectors: await currentPolicyList('managedMcpServers') };
   const p = await readPolicyPosix();
-  return { models: listOf(p.inferenceModels), markets: listOf(p.allowedPluginMarketplaces) };
+  return { models: listOf(p.inferenceModels), markets: listOf(p.allowedPluginMarketplaces), connectors: listOf(p.managedMcpServers) };
 }
 const aliasesFile = () => path.join(HOME_DIR, 'claude-app', 'model-aliases.json');
 /** fichier d'alias local (claude-app/model-aliases.json : { nom dans l'app: id du modèle France Student }), {} s'il n'y en a pas */
@@ -171,35 +211,58 @@ async function appPresentWin() {
 
 const uid = () => (typeof process.getuid === 'function' ? process.getuid() : 501);
 
-/** passerelle lancée à l'ouverture de session (et tout de suite) → { how } */
-async function installStartupPosix(plan, { node, cliJs }) {
+/**
+ * macOS : service launchd rechargé avec son nouveau fichier. « bootout » rend la main avant que le service soit retiré :
+ * « bootstrap » lancé aussitôt échouait (« Bootstrap failed: 5: Input/output error »). On attend que « launchctl print » ne le
+ * trouve plus (quelques essais) ; s'il reste chargé, « kickstart -k » le relance tel quel. Résultat vérifié.
+ * deps : { run(cmd, args) → { ok, stdout, stderr }, sleep(ms) } → { ok, error? }
+ */
+export async function launchdReload({ run: exec, sleep: wait = sleep, domain, label, plist, tries = 10, waitMs = 300 }) {
+  const target = `${domain}/${label}`;
+  await exec('launchctl', ['bootout', target]);                                  // ancienne version : ignorée si absente
+  let gone = false;
+  for (let i = 0; i < tries; i++) {
+    if (!(await exec('launchctl', ['print', target])).ok) { gone = true; break; }
+    await wait(waitMs);
+  }
+  let r;
+  if (gone) {
+    r = await exec('launchctl', ['bootstrap', domain, plist]);
+    if (!r.ok) r = await exec('launchctl', ['load', '-w', plist]);              // anciens macOS
+  } else r = await exec('launchctl', ['kickstart', '-k', target]);           // toujours chargé : relancé (ancien fichier jusqu'à la prochaine session)
+  const loaded = (await exec('launchctl', ['print', target])).ok;
+  if (r.ok && loaded) return { ok: true };
+  const why = String(r.stderr || r.stdout || '').trim().split('\n')[0];
+  return { ok: false, error: why || (loaded ? 'erreur inconnue' : 'service non chargé') };
+}
+
+/** passerelle lancée à l'ouverture de session (et tout de suite) → { how, ok, error? } */
+async function installStartupPosix(plan, { node, cliJs, port = A.appPort() }) {
   const up = X.userPaths(PLAT);
   fs.mkdirSync(path.dirname(up.startup), { recursive: true });
   fs.mkdirSync(path.dirname(up.logFile), { recursive: true });
   if (PLAT === 'darwin') {
-    fs.writeFileSync(up.startup, X.launchAgentPlist({ node, cliJs, port: A.APP_PORT, workDir: os.homedir(), logFile: up.logFile }));
-    await run('launchctl', ['bootout', `gui/${uid()}/${X.AGENT_LABEL}`]);                  // ancienne version : ignorée si absente
-    const r = await run('launchctl', ['bootstrap', `gui/${uid()}`, up.startup]);
-    if (!r.ok) await run('launchctl', ['load', '-w', up.startup]);                        // anciens macOS
-    return { how: `LaunchAgent ${up.startup}` };
+    fs.writeFileSync(up.startup, X.launchAgentPlist({ node, cliJs, port, workDir: os.homedir(), logFile: up.logFile }));
+    const r = await launchdReload({ run, domain: `gui/${uid()}`, label: X.AGENT_LABEL, plist: up.startup });
+    return { how: `LaunchAgent ${up.startup}`, ok: r.ok, error: r.error };
   }
   if ((await run('systemctl', ['--user', 'show-environment'])).ok) {
-    fs.writeFileSync(up.startup, X.systemdUnit({ node, cliJs, port: A.APP_PORT, workDir: os.homedir() }));
+    fs.writeFileSync(up.startup, X.systemdUnit({ node, cliJs, port, workDir: os.homedir() }));
     await run('systemctl', ['--user', 'daemon-reload']);
     await run('systemctl', ['--user', 'enable', '--now', `${X.UNIT_NAME}.service`]);
-    await run('systemctl', ['--user', 'restart', `${X.UNIT_NAME}.service`]);
-    return { how: `service utilisateur systemd ${X.UNIT_NAME}` };
+    const r = await run('systemctl', ['--user', 'restart', `${X.UNIT_NAME}.service`]);
+    return { how: `service utilisateur systemd ${X.UNIT_NAME}`, ok: r.ok, error: r.ok ? undefined : r.stderr.trim().split('\n')[0] };
   }
   fs.mkdirSync(path.dirname(up.autostart), { recursive: true });
-  fs.writeFileSync(up.autostart, X.autostartDesktop({ node, cliJs, port: A.APP_PORT }));
-  if (!(await portOpen(A.APP_PORT))) {
-    const c = spawn(node, [cliJs, 'gateway', '--fs-port', String(A.APP_PORT)], { detached: true, stdio: 'ignore', cwd: os.homedir() });
+  fs.writeFileSync(up.autostart, X.autostartDesktop({ node, cliJs, port }));
+  if (!(await portOpen(port))) {
+    const c = spawn(node, [cliJs, 'gateway', '--fs-port', String(port)], { detached: true, stdio: 'ignore', cwd: os.homedir() });
     c.unref();
   }
-  return { how: `démarrage automatique ${up.autostart}` };
+  return { how: `démarrage automatique ${up.autostart}`, ok: true };
 }
 
-async function removeStartupPosix() {
+async function removeStartupPosix(port = A.appPort()) {
   const up = X.userPaths(PLAT);
   if (PLAT === 'darwin') {
     await run('launchctl', ['bootout', `gui/${uid()}/${X.AGENT_LABEL}`]);
@@ -210,7 +273,7 @@ async function removeStartupPosix() {
     try { fs.rmSync(up.autostart, { force: true }); } catch {}
     await run('systemctl', ['--user', 'daemon-reload']);
   }
-  await run('pkill', ['-f', `gateway --fs-port ${A.APP_PORT}`]);                           // passerelle lancée hors service
+  await stopAppGateway(port);                                                               // passerelle lancée hors service
 }
 
 /** « Revenir à Claude officiel » : fichier .command (macOS) ou lanceur .desktop (Linux) ; → chemin */
@@ -224,8 +287,40 @@ function writeRestorePosix(restore) {
 
 // ── Commandes ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export async function runAppInstall({ webSearch = null, network = null } = {}) {
+/**
+ * Vérification finale de l'installation : la passerelle qui répond est-elle bien CELLE DE L'APP ? (un port ouvert ne suffit pas :
+ * passerelle lancée à la main dans un terminal, autre programme, passerelle bloquée). Attend jusqu'à ~15 s qu'elle démarre.
+ * deps (tests) : { facts(port) → faits (appdiag.gatewayFacts), ready(port) → bool (port ouvert, test rapide), wait(ms),
+ * lastFailure() → texte | null, tries } → { ok, level, detail, fix? }
+ */
+export async function verifyGateway(port, { facts = null, ready = null, wait = sleep, lastFailure = () => null, tries = 30, platform = PLAT } = {}) {
+  const D = await import('./appdiag.js');
+  const get = facts || (p => D.gatewayFacts(p, { platform }));
+  // port encore libre (elle démarre, ou le gardien réessaie après un port refusé) : on lui laisse le temps (test rapide),
+  // puis le relevé complet une fois (processus du port, plages réservées : quelques secondes sous Windows)
+  const open = ready || (async p => (await answers(p)) || portOpen(p));
+  for (let i = 0; i < tries && !(await open(port)); i++) await wait(500);
+  return D.gatewayStatus(await get(port), { port, platform, lastFailure: lastFailure() });
+}
+
+/** arrêts au démarrage notés par le gardien depuis `since` (garde.log) : leur erreur, la plus récente */
+function startFailureSince(since) {
+  return () => {
+    try {
+      const lines = fs.readFileSync(path.join(HOME_DIR, 'gateway', 'garde.log'), 'utf8').split('\n').slice(-200);
+      let last = null;
+      for (const l of lines) { try { const o = JSON.parse(l); if (o.event === 'garde' && /au démarrage/.test(String(o['arrêt'] || '')) && o.erreur && Date.parse(o.t) >= since) last = o.erreur; } catch {} }
+      return last;
+    } catch { return null; }
+  };
+}
+
+export async function runAppInstall({ webSearch = null, network = null, port: portArg = A.parsePortOption(process.argv.slice(3)) } = {}) {
   if (!SUPPORTED.includes(PLAT)) { err('L\'installation dans l\'app Claude est pour Windows, macOS et Linux.'); return 1; }
+  if (Number.isNaN(portArg)) { err('Usage : fs-cli app-install --port N   (N de 1024 à 65535 ; défaut 8787)'); return 1; }
+  const oldPort = A.appPort();
+  const port = portArg ?? oldPort;
+  const t0 = Date.now();
   const web = webSearch !== null ? webSearchChoice({ set: webSearch }) : webSearchChoice();
   const net = network !== null ? networkChoice({ set: network }) : networkChoice();
   const api = await import('./api.js');
@@ -248,9 +343,9 @@ export async function runAppInstall({ webSearch = null, network = null } = {}) {
     fs.mkdirSync(path.dirname(aliasesFile()), { recursive: true });
     fs.writeFileSync(aliasesFile(), JSON.stringify(other.aliases, null, 2) + '\n');
   }
-  const plan = A.planInstall({ fsHome: HOME_DIR, node: realNode(), cliJs, token, version, platform: PLAT, webSearch: web, network: net,
+  const plan = A.planInstall({ fsHome: HOME_DIR, node: realNode(), cliJs, token, version, platform: PLAT, webSearch: web, network: net, port,
     claudeModels: A.keepUserModels([...A.claudeModelsFrom(list), ...other.entries], current.models, Object.keys(other.aliases)),
-    marketplaces: current.markets });
+    marketplaces: current.markets, connectors: current.connectors });
   fs.mkdirSync(path.dirname(plan.backupFile), { recursive: true });
 
   // 1. réglages de l'app + programme de ligne d'état (un accord administrateur)
@@ -265,26 +360,39 @@ export async function runAppInstall({ webSearch = null, network = null } = {}) {
   }
   const res = readResult(resultFile);
   if (res !== 'ok') { err(`Réglages non écrits (${res}). Rien d'autre n'a été changé.`); return 1; }
+  if (port !== oldPort) {                                                     // --port N : gardé pour le diagnostic, la mise à jour, la désinstallation
+    A.appPort({ set: port });
+    await stopAppGateway(oldPort);                                            // l'ancienne passerelle de l'app libère son port
+  } else if (portArg != null) A.appPort({ set: port });
 
   // 2. passerelle au démarrage de la session + raccourcis, puis passerelle lancée tout de suite
-  let gatewayUp, startupHow = '', restorePath = '';
+  let startupHow = '', restorePath = '', startupNote = '';
+  const D = await import('./appdiag.js');
   if (isWin) {
     out('2/5 Passerelle au démarrage de Windows et raccourci Ctrl+Alt+R…');
     const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: plan.gateway, refresh: plan.refresh, restore: plan.restore, workDir: os.homedir() }));
     if (!/ok/.test(sc.stdout)) err(`  raccourcis non créés : ${sc.stderr.trim().split('\n')[0] || 'erreur inconnue'}`);
-    // lancée comme le raccourci (Start-Process) : lancée directement par Node, elle s'arrêtait avec l'installation (vu en vrai)
-    gatewayUp = await portOpen(A.APP_PORT);
-    if (!gatewayUp) {
+    // désactivé dans Gestionnaire des tâches › Démarrage ? signalé seulement (réactivé par fs-cli app-diagnostic --reparer)
+    if (A.startupDisabled([Number((await powershell(A.startupApprovedReadScript(), { timeout: 30_000 })).stdout.trim())])) {
+      startupNote = 'désactivé dans Gestionnaire des tâches › Démarrage : la passerelle ne se lancera pas à l\'ouverture de session (fs-cli app-diagnostic --reparer le réactive)';
+    }
+    // qui tient déjà le port ? une passerelle lancée à la main ou un autre programme n'est PAS la passerelle de l'app
+    const g = await D.gatewayFacts(port, { platform: PLAT });
+    const kind = g.owner?.kind ?? (g.fsCli ? 'app' : null);
+    if (!g.portOpen && !g.excluded) {
+      // lancée comme le raccourci (Start-Process) : lancée directement par Node, elle s'arrêtait avec l'installation (vu en vrai)
       const q = s => `'${String(s).replace(/'/g, "''")}'`;
       const args = plan.gateway.args.map(a => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ');
       await powershell(`Start-Process -FilePath ${q(plan.gateway.target)} -ArgumentList ${q(args)} -WorkingDirectory ${q(os.homedir())} -WindowStyle Hidden`);
-      gatewayUp = await waitPort(A.APP_PORT);
-    }
+      await waitPort(port);
+    } else if (kind === 'app' && !g.answers) await restartGateway(port);       // passerelle de l'app bloquée : relancée
   } else {
     out('2/5 Passerelle au démarrage de la session et raccourci de retour…');
-    startupHow = (await installStartupPosix(plan, { node: realNode(), cliJs })).how;
+    const st = await installStartupPosix(plan, { node: realNode(), cliJs, port });
+    startupHow = st.how;
+    if (!st.ok) startupNote = `service non (re)chargé : ${st.error || 'erreur inconnue'}`;
     restorePath = writeRestorePosix(plan.restore);
-    gatewayUp = await waitPort(A.APP_PORT);
+    await waitPort(port);
   }
 
   // 3. connecteurs locaux (ceux de Claude Code) dans l'app
@@ -307,12 +415,14 @@ export async function runAppInstall({ webSearch = null, network = null } = {}) {
     if (!(await ctl.start())) err('  l\'app n\'a pas pu être relancée : ouvre-la toi-même');
   }
 
-  out('5/5 Terminé.');
+  // 5. vérification : la passerelle de l'app répond-elle vraiment ? (sinon la cause, en clair, et un code de sortie non nul)
+  out('5/5 Vérification de la passerelle…');
+  const gs = await verifyGateway(port, { lastFailure: startFailureSince(t0) });
   out('');
-  out(`  App Claude → passerelle France Student ${plan.url} ${gatewayUp ? '(en marche)' : `(PAS démarrée : ${isWin ? 'redémarre Windows ou lance le raccourci « FS-CLI passerelle » du dossier Démarrage' : 'ouvre une nouvelle session ou lance « fs-cli gateway --fs-port 8787 »'})`}`);
-  if (startupHow) out(`  Démarrage automatique : ${startupHow}`);
+  out(`  App Claude → passerelle France Student ${plan.url} ${gs.ok ? '(en marche)' : '(NE RÉPOND PAS, voir ci-dessous)'}`);
+  if (startupHow || startupNote) out(`  Démarrage automatique : ${[startupHow, startupNote].filter(Boolean).join(' — ')}`);
   out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')}`);
-  out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
+  out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : mcp.waiting?.length ? `${mcp.waiting.join(', ')} au prochain « fs-cli app-install » (l'app n'a pas encore créé son dossier)` : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
   out(`  Recherche web : ${(await import('./gateway/websearch.js')).webSearchSummary(web)}`);
   out(`  Réseau du bac à sable (Cowork, Code) : ${networkSummary(net)}`);
   out(`  Skills : ${sk.done ? `${sk.added} ajoutés, ${sk.updated} mis à jour` : `installés dès que possible (${sk.why})`}`);
@@ -321,6 +431,13 @@ export async function runAppInstall({ webSearch = null, network = null } = {}) {
   else out('  « fs-cli app-refresh » : synchronise et relance l\'app tout de suite.');
   out(`  Retour à l'app officielle : fs-cli app-uninstall${restorePath ? ` (ou ${restorePath})` : ''}`);
   if (PLAT === 'darwin') out('  Si l\'app ne voit pas les réglages : Aide › Dépannage › rapport de diagnostic (managed-config.txt), et dis-le-moi.');
+  if (!gs.ok) {
+    err('');
+    err(`PROBLÈME : la passerelle de l'app ne répond pas sur ${plan.url} : ${gs.detail}.`);
+    if (gs.fix) err(`  → ${gs.fix}`);
+    err('  L\'app affichera « Impossible de joindre 127.0.0.1 » tant que ce n\'est pas réglé. État complet : fs-cli app-diagnostic');
+    return 1;
+  }
   return 0;
 }
 
@@ -329,17 +446,26 @@ export async function runAppInstall({ webSearch = null, network = null } = {}) {
  * pour un raccourci ou un service qui pointe vers un Node déplacé ou supprimé. → true si c'est fait
  */
 export async function repairStartup() {
-  const node = realNode(), cliJs = thisCli();
+  const node = realNode(), cliJs = thisCli(), port = A.appPort();
   try {
     if (isWin) {
-      const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: A.gatewayCommand({ node, cliJs, platform: PLAT }),
+      const sc = await powershell(A.shortcutsScript({ ...A.shortcutDirs(), gateway: A.gatewayCommand({ node, cliJs, port, platform: PLAT }),
         refresh: { target: 'conhost.exe', args: ['--headless', node, cliJs, 'app-refresh'] },
         restore: { target: node, args: [cliJs, 'app-uninstall', '--pause'] }, workDir: os.homedir() }), { timeout: 60_000 });
       return /ok/.test(sc.stdout);
     }
-    await installStartupPosix(null, { node, cliJs });
-    return true;
+    return (await installStartupPosix(null, { node, cliJs, port })).ok;
   } catch { return false; }
+}
+
+/**
+ * Windows : raccourci de la passerelle réactivé dans Gestionnaire des tâches › Démarrage (Windows l'y avait désactivé, ou
+ * l'utilisateur). Seulement depuis « fs-cli app-diagnostic --reparer », demandé par l'utilisateur. → true si c'est fait
+ */
+export async function enableStartup() {
+  if (!isWin) return false;
+  const r = await powershell(A.startupEnableScript(), { timeout: 30_000 });
+  return /ok/.test(r.stdout);
 }
 
 /** démarrage automatique dont un fichier (Node, cli.js) n'existe plus ? (Windows : lu dans le raccourci) */
@@ -364,18 +490,21 @@ export async function startupBroken() {
 }
 
 /** passerelle de l'app arrêtée puis relancée comme au démarrage de la session (démarrage réparé d'abord s'il est cassé) → true si elle répond */
-export async function restartGateway() {
+export async function restartGateway(port = A.appPort()) {
   if (await startupBroken()) await repairStartup();
   const app = await (await import('./update.js')).realApp(PLAT).catch(() => null);
   if (!app) return false;
   await app.restart().catch(() => false);
-  return waitPort(A.APP_PORT, 30);
+  return waitPort(port, 30);
 }
 
-/** passerelle de l'app arrêtée (« Impossible de joindre 127.0.0.1:8787 » dans l'app) : relancée comme au démarrage de la session → true si elle répond */
-export async function startGatewayIfDown() {
-  if (await portOpen(A.APP_PORT)) return true;
-  return restartGateway();
+/**
+ * passerelle de l'app arrêtée ou bloquée (« Impossible de joindre 127.0.0.1:8787 » dans l'app) : relancée comme au démarrage de
+ * la session → true si elle répond. Un port seulement ouvert ne compte pas : une passerelle bloquée le tient sans répondre.
+ */
+export async function startGatewayIfDown(port = A.appPort()) {
+  if (await answers(port)) return true;
+  return restartGateway(port);
 }
 
 /**
@@ -454,7 +583,7 @@ export async function runAppUninstall() {
     const { startupDir, programsDir } = A.shortcutDirs();
     for (const f of [path.join(startupDir, A.STARTUP_NAME), path.join(programsDir, A.REFRESH_NAME), path.join(programsDir, A.RESTORE_NAME)]) { try { fs.rmSync(f, { force: true }); } catch {} }
     // passerelle de l'app arrêtée (celle lancée par l'installation, sur son port)
-    await powershell(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*gateway*--fs-port ${A.APP_PORT}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`);
+    await stopAppGateway(A.appPort());
     const lockfile = path.join(thirdParty, 'lockfile');
     await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
     await runRefreshScript('start', { args: '' });

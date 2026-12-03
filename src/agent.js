@@ -7,7 +7,8 @@ import { streamChat, fetchChat } from './api.js';
 import { contextPercent } from './account.js';
 import { getMcp } from './mcp-runtime.js';
 import { newSid, tag } from './chats.js';
-import { runNative } from './native.js';
+import { runNative, isOpenAiModel } from './native.js';
+import { needsWeb, webFor } from './webneed.js';
 import { judgeCommand, judgeCode, decide, addRulesForJudgement, sensitivePathReason, scanSecrets } from './permissions.js';
 import { extractBlocks, panelBlocks, pickAutoBlocks } from './blocks.js';
 import { TOOLS, normalizeArgs, riskInfo, resolveP, makeTmp, dropTmp, proposedChange, unreadOverwrite } from './tools.js';
@@ -29,7 +30,7 @@ async function oneStream(S, content, signal) {
   ui.spinner.start('réflexion…');
   try {
     const res = await streamChat({
-      agentId: S.agentId, chatId: S.chatId, content, files: S.pendingFileIds, webSearch: cfg.webSearch, signal, register: { sid: S.sid, role: 'main' },
+      agentId: S.agentId, chatId: S.chatId, content, files: S.pendingFileIds, webSearch: webFor(cfg.webSearch, { auto: cfg.webAuto, openai: isOpenAiModel(S), need: needsWeb(S.webText ?? content) }), signal, register: { sid: S.sid, role: 'main' },
       onChat: id => { if (!S.chatId) S.chatId = id; },
       onReasoning: d => {
         ui.rememberThinking(d);
@@ -203,8 +204,11 @@ export async function execCall(S, call, { signal, ask, root = null }) {
   if (['write_file', 'edit_file', 'read_file'].includes(call.name) && args.path) {
     const p0 = resolveP(args.path, ctx.cwd);
     // index des skills (~/.fs-cli/skills-index) et dossiers de skills : LECTURE libre, sinon Claude demande une confirmation à chaque ouverture de l'index
-    const skillIdx = call.name === 'read_file' && isSkillPath(p0, S.cwd);
-    const sp = skillIdx ? null : (sensitivePathReason(p0) || sensitivePathReason(realish(p0)));   // aussi via un lien symbolique
+    // le chemin RÉEL doit aussi être un dossier de skills : un lien « .claude/skills/h → ~ » posé dans un dépôt ne donne pas
+    // accès libre à ~/.ssh (revue du 03/12)
+    const real = realish(p0);
+    const skillIdx = call.name === 'read_file' && isSkillPath(p0, S.cwd) && isSkillPath(real, S.cwd);
+    const sp = skillIdx ? null : (sensitivePathReason(p0) || sensitivePathReason(real));   // aussi via un lien symbolique
     if (sp) risk.protectedPath = risk.protectedPath || sp;
   }
   if (root && args.path && ['write_file', 'edit_file', 'read_file', 'list_dir', 'grep', 'glob'].includes(call.name)) {   // chemins limités au workspace : le reste demande confirmation
@@ -213,7 +217,7 @@ export async function execCall(S, call, { signal, ask, root = null }) {
     if (rel.startsWith('..') || path.isAbsolute(rel) || rel0.startsWith('..') || path.isAbsolute(rel0)) {
       // dossier du fichier (ou le dossier lui-même pour list_dir / grep / glob)
       let dir = rp; try { if (!fs.statSync(rp).isDirectory()) dir = path.dirname(rp); } catch { dir = ['list_dir', 'grep', 'glob'].includes(call.name) ? rp : path.dirname(rp); }
-      const skillRead = ['read_file', 'list_dir', 'grep', 'glob'].includes(call.name) && isSkillPath(rp, S.cwd);   // skills du PC : lecture libre
+      const skillRead = ['read_file', 'list_dir', 'grep', 'glob'].includes(call.name) && isSkillPath(rp, S.cwd) && isSkillPath(realish(rp), S.cwd);   // skills du PC : lecture libre (chemin réel compris)
       if (!skillRead && !isFolderTrusted(dir) && !risk.protectedPath) { risk.protectedPath = `hors du dossier de travail : ${rp}`; risk.outsideDir = dir; }
     }
   }
@@ -271,7 +275,7 @@ export async function execCall(S, call, { signal, ask, root = null }) {
 
 // ── Tour complet : message utilisateur → (outils)* → réponse finale ───────────
 const judgeFor = (name, args, cwd) =>
-  name === 'shell' ? judgeCommand(args.command || '', { cwd }) : name === 'python' ? judgeCode(args.code || '', 'python') : null;
+  name === 'shell' ? judgeCommand(args.command || '', { cwd, shell: process.platform === 'win32' ? 'powershell' : 'bash' }) : name === 'python' ? judgeCode(args.code || '', 'python') : null;
 
 /** Appel d'un outil MCP demandé par un bloc ```mcp serveur.outil {json} */
 async function runMcpBlock(S, b, io) {
@@ -329,9 +333,10 @@ export async function runBlock(S, b, io) {
  * Tour complet. Moteur natif (outils client officiels de FS) par défaut ; mode « chat » en secours :
  * le modèle écrit du code dans sa réponse et le CLI l'exécute (avec les mêmes garde-fous).
  */
-export async function runAgent(S, userText, { signal, ask, bare, choose = null }) {
+export async function runAgent(S, userText, { signal, ask, bare, choose = null, webText }) {
+  S.webText = webText ?? bare ?? userText;                            // ce que tu as tapé : décide si GPT reçoit la recherche web (src/webneed.js)
   if (cfg.engine === 'native' && !S.nativeOff) {                    // vrais appels d'outils (mode officiel « outils client » de FS)
-    try { return await runNative(S, userText, { signal, ask, bare, choose }); }
+    try { return await runNative(S, userText, { signal, ask, bare, choose, webText }); }
     catch (e) {
       if (e.code !== 'NATIVE_UNSUPPORTED') throw e;
       S.nativeOff = true;

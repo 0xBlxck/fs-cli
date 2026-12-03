@@ -9,11 +9,38 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { managedSettings, writeStatusProgram, statusProgramDir } from './claudeapp.js';
+import { spawnSync } from 'node:child_process';
+import { managedSettings, writeStatusProgram, statusProgramDir, REMOTE_CONNECTORS } from './claudeapp.js';
 import { webSearchServer } from './gateway/websearch.js';
+import { HOME_DIR } from './config.js';
 
 export const POLICY_KEY = 'HKLM:\\SOFTWARE\\Policies\\Claude';
+/** port par défaut de la passerelle de l'app ; un autre se choisit avec « fs-cli app-install --port N » (gardé, voir appPort) */
 export const APP_PORT = 8787;
+const portFile = fsHome => path.join(fsHome, 'claude-app', 'port.json');
+const validPort = n => Number.isInteger(n) && n >= 1024 && n <= 65535;
+/**
+ * Port de la passerelle de l'app : celui choisi à l'installation (--port N, gardé dans ~/.fs-cli/claude-app/port.json), sinon
+ * 8787. Relu par le diagnostic, la mise à jour, la désinstallation et le rafraîchissement. set : le mémorise (APP_PORT : retour au défaut).
+ */
+export function appPort({ fsHome = HOME_DIR, set = null } = {}) {
+  const file = portFile(fsHome);
+  if (set !== null) {
+    if (!validPort(set)) throw new Error(`port invalide : ${set}`);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(set) + '\n');
+    return set;
+  }
+  try { const n = JSON.parse(fs.readFileSync(file, 'utf8')); return validPort(n) ? n : APP_PORT; } catch { return APP_PORT; }
+}
+/** « --port N » d'une ligne de commande → nombre, null (option absente) ou NaN (valeur illisible : 1024 à 65535) */
+export function parsePortOption(argv = []) {
+  const i = argv.findIndex(a => a === '--port' || String(a).startsWith('--port='));
+  if (i < 0) return null;
+  const raw = argv[i].includes('=') ? argv[i].slice(argv[i].indexOf('=') + 1) : argv[i + 1];
+  const n = Number(raw);
+  return validPort(n) ? n : NaN;
+}
 export const STARTUP_NAME = 'FS-CLI passerelle (app Claude).lnk';
 export const REFRESH_NAME = 'Rafraîchir Claude (FS-CLI).lnk';
 export const REFRESH_HOTKEY = 'CTRL+ALT+R';
@@ -116,14 +143,31 @@ export function keepMarketplaces(current) {
   return [...PLUGIN_MARKETPLACES, ...kept];
 }
 
+/**
+ * Connecteurs distants de l'app : ceux par défaut (Notion) + ceux déjà déclarés dans la configuration gérée de l'utilisateur
+ * (rien n'est retiré à qui les a déjà, ex. Trendtrack ou Meta Ads posés par une version d'avant), sans doublon ; le serveur de
+ * recherche web (server « websearch ») n'est pas un connecteur : il est reposé à part, d'après le choix --recherche-web.
+ */
+export function keepConnectors(current, defaults = REMOTE_CONNECTORS) {
+  const key = c => String(c?.url || c?.name || '').trim().toLowerCase().replace(/\/+$/, '');
+  const have = new Set(defaults.map(key));
+  const kept = [];
+  for (const c of Array.isArray(current) ? current : []) {
+    if (!c || typeof c !== 'object' || c.server === 'websearch' || !key(c) || have.has(key(c))) continue;
+    have.add(key(c));
+    kept.push(c);
+  }
+  return [...defaults, ...kept];
+}
+
 /** valeurs des réglages gérés (texte ; JSON pour les objets). webSearch : 'fs' (défaut : France Student cherche, aucune entrée), 'off' ou { provider, key } */
-export function policyValues({ url, token, version, statusCommand, claudeModels, marketplaces = PLUGIN_MARKETPLACES, webSearch = 'fs', network = 'tout' }) {
+export function policyValues({ url, token, version, statusCommand, claudeModels, marketplaces = PLUGIN_MARKETPLACES, webSearch = 'fs', network = 'tout', connectors = [] }) {
   return {
     inferenceProvider: 'gateway',
     inferenceGatewayBaseUrl: url,
     inferenceGatewayApiKey: token,
     inferenceGatewayAuthScheme: 'bearer',
-    ...managedSettings({ version, statusLauncher: statusCommand, claudeModels, webSearch: webSearchServer(webSearch), network }),
+    ...managedSettings({ version, statusLauncher: statusCommand, claudeModels, webSearch: webSearchServer(webSearch), network, connectors: keepConnectors(connectors) }),
     claudeAiImport: JSON.stringify({ enabled: true }),
     allowedPluginMarketplaces: JSON.stringify(marketplaces),
   };
@@ -232,24 +276,72 @@ $s.Save()
 `;
 }
 
-/** dossiers Windows de l'utilisateur pour les raccourcis */
-export function shortcutDirs(env = process.env) {
+let knownFolders;
+/**
+ * Vrais dossiers Démarrage et Programmes de l'utilisateur, d'après Windows ([Environment]::GetFolderPath) : ils peuvent être
+ * redirigés ailleurs que sous %APPDATA% (OneDrive, stratégie d'entreprise). Lu une fois ; null si illisible.
+ */
+export function windowsFolders(query = null) {
+  if (!query && knownFolders !== undefined) return knownFolders;
+  let r = null;
+  try {
+    const script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; [Environment]::GetFolderPath('Startup'); [Environment]::GetFolderPath('Programs')";
+    const text = query ? query(script) : String(spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true, timeout: 20_000 }).stdout || '');
+    const [startup, programs] = text.replace(/^﻿/, '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (startup && programs && path.win32.isAbsolute(startup) && path.win32.isAbsolute(programs)) r = { startup, programs };
+  } catch {}
+  if (!query) knownFolders = r;
+  return r;
+}
+
+/**
+ * dossiers Windows de l'utilisateur pour les raccourcis : les vrais (windowsFolders) ; à défaut, déduits de %APPDATA%.
+ * folders : dossiers déjà connus (tests) ; un env donné à la main (tests) n'interroge pas Windows.
+ */
+export function shortcutDirs(env = process.env, { folders = undefined } = {}) {
+  const f = folders !== undefined ? folders : (env === process.env && process.platform === 'win32' ? windowsFolders() : null);
+  if (f?.startup && f?.programs) return { startupDir: f.startup, programsDir: f.programs };
   const appData = env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   const programs = path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs');
   return { startupDir: path.join(programs, 'Startup'), programsDir: programs };
 }
 
+/** clé où Windows note les éléments de démarrage désactivés (Gestionnaire des tâches › Démarrage) : une valeur par raccourci */
+export const STARTUP_APPROVED_KEY = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder';
+/** octets de StartupApproved → true si l'élément est désactivé (1er octet impair : 03 ; 02 = activé) ; absent → false */
+export const startupDisabled = bytes => Array.isArray(bytes) && bytes.length > 0 && (Number(bytes[0]) & 1) === 1;
+
+/** script PowerShell (lecture seule) : 1er octet de StartupApproved pour le raccourci de la passerelle, ou rien */
+export function startupApprovedReadScript(name = STARTUP_NAME) {
+  return `try { $n = ${ps(name)}; $v = (Get-ItemProperty -LiteralPath ${ps(STARTUP_APPROVED_KEY)} -Name $n -ErrorAction Stop).$n; if ($v) { [int]$v[0] } } catch { }`;
+}
+
+/**
+ * script PowerShell : raccourci de la passerelle réactivé dans Gestionnaire des tâches › Démarrage (1er octet mis à 02, le reste
+ * gardé). Seulement s'il est désactivé ; lancé par « fs-cli app-diagnostic --reparer », jamais en silence. Écrit « ok » ou « rien ».
+ */
+export function startupEnableScript(name = STARTUP_NAME) {
+  return `
+$ErrorActionPreference = 'Stop'
+$key = ${ps(STARTUP_APPROVED_KEY)}
+$name = ${ps(name)}
+$v = $null
+try { $v = (Get-ItemProperty -LiteralPath $key -Name $name).$name } catch { }
+if ($v -and ($v[0] -band 1)) { $v[0] = 2; Set-ItemProperty -LiteralPath $key -Name $name -Value ([byte[]]$v) -Type Binary; 'ok' } else { 'rien' }
+`;
+}
+
 /**
  * Plan d'installation (rien n'est fait ici). → { values, files, programDir, statusCommand, gateway, refresh, backupFile, url }
  */
-export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, marketplaces, port = APP_PORT, env = process.env, platform = 'win32', webSearch = 'fs', network = 'tout' }) {
+export function planInstall({ fsHome, node, cliJs, token, version, claudeModels, marketplaces, port = APP_PORT, env = process.env, platform = 'win32', webSearch = 'fs', network = 'tout', connectors = [] }) {
   const win = platform === 'win32';
   const P = win ? path.win32 : path.posix;
   const programDir = statusProgramDir({ env, platform });
   const stage = path.join(fsHome, 'claude-app', 'programme');
   const prog = writeStatusProgram({ dir: stage, target: programDir, node, platform });
   const url = `http://127.0.0.1:${port}`;
-  const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels, marketplaces: keepMarketplaces(marketplaces), webSearch, network });
+  const values = policyValues({ url, token, version, statusCommand: prog.command, claudeModels, marketplaces: keepMarketplaces(marketplaces), webSearch, network, connectors });
   return {
     url, values, programDir, statusCommand: prog.command, platform,
     files: prog.files.map(f => ({ from: f, to: P.join(programDir, path.basename(f)) })),

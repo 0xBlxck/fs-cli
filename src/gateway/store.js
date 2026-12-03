@@ -337,13 +337,16 @@ export function openStore(dir, { now = Date.now, log = () => {}, flows = 3, maxC
    * (conv.gone) ni verrouillé (conv.locked), sans génération en cours, sans appel en attente (Claude Code peut encore
    * les exécuter) ni verrou tenu. opts : exclude (id de l'emprunteur), sessions (celles de l'emprunteur : préférées),
    * minIdleMs (inactive depuis au moins ce délai, le terminal d'en face peut s'en servir), oldest (la plus ancienne
-   * d'abord ; sinon la plus récente).
+   * d'abord ; sinon la plus récente), excludeChats (chats jamais prêtés). Le fil « mémoire » partagé (clé …|memory) n'est
+   * jamais prêté : toutes les sessions y écrivent, l'emprunteur y aurait reçu leurs tâches de mémoire.
    */
-  function recentGatewayChat({ exclude = null, sessions = [], minIdleMs = 0, oldest = false } = {}) {
+  function recentGatewayChat({ exclude = null, sessions = [], minIdleMs = 0, oldest = false, excludeChats = [] } = {}) {
     const t = now();
     const own = c => (c.sessions || []).some(s => sessions.includes(s)) ? 0 : 1;
+    const banned = new Set((excludeChats || []).filter(Boolean).map(String));
     return list()
-      .filter(c => c.id !== exclude && c.chatId && !c.gone && !c.locked && !['inflight', 'pending'].includes(c.fs?.state)
+      .filter(c => c.id !== exclude && c.chatId && !banned.has(String(c.chatId)) && !String(c.key || '').endsWith('|memory')
+        && !c.gone && !c.locked && !['inflight', 'pending'].includes(c.fs?.state)
         && !locks.has(c.key) && t - (c.updatedAt || 0) >= minIdleMs)
       .sort((a, b) => own(a) - own(b) || (oldest ? 1 : -1) * ((a.updatedAt || 0) - (b.updatedAt || 0)))[0] || null;
   }

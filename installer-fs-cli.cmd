@@ -2,6 +2,7 @@
 setlocal
 rem Installation de FS-CLI en un double-clic (Windows) : Node.js si besoin, FS-CLI, connexion au compte France Student,
 rem panneau dans les editeurs (VS Code, Cursor, Antigravity...), app Claude de bureau si elle est installee, raccourci de mise a jour.
+rem Sert aussi a REPARER : relance-le si FS-CLI ou l'app Claude ne marchent plus (rien n'est perdu, pas de reconnexion).
 rem "installer-fs-cli.cmd --essai" affiche les commandes sans rien installer.
 title Installation de FS-CLI
 set "RUN="
@@ -32,8 +33,9 @@ if not defined RUN (
   )
 )
 
-rem 2. FS-CLI
+rem 2. FS-CLI (passerelle de l'app Claude arretee pendant l'installation : sinon des fichiers peuvent rester d'avant)
 echo 2/5  FS-CLI...
+%RUN% powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -match 'fs-cli.+gateway' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }" >nul 2>nul
 %RUN% call npm.cmd install -g %PKG%
 if errorlevel 1 (
   echo.
@@ -44,8 +46,12 @@ if errorlevel 1 (
 set "PATH=%PATH%;%APPDATA%\npm"
 
 rem 3. Compte France Student
-echo 3/5  Connexion a ton compte France Student...
-%RUN% call fs-cli --login
+if exist "%USERPROFILE%\.fs-cli\.env" (
+  echo 3/5  Compte France Student : deja connecte.
+) else (
+  echo 3/5  Connexion a ton compte France Student...
+  %RUN% call fs-cli --login
+)
 
 rem 4. Panneau dans les editeurs
 echo 4/5  Panneau FS-CLI dans tes editeurs (VS Code, Cursor, Antigravity...)...
@@ -64,6 +70,9 @@ if errorlevel 1 (
   )
 )
 
+rem App Claude deja branchee : sa passerelle repart tout de suite sur la nouvelle version
+%RUN% powershell -NoProfile -Command "$l = Join-Path ([Environment]::GetFolderPath('Startup')) 'FS-CLI passerelle (app Claude).lnk'; if (Test-Path $l) { Start-Process $l }" >nul 2>nul
+
 rem Raccourci "Mettre a jour FS-CLI" dans le menu Demarrer (FS-CLI, fs-cli claude, panneau et app Claude en une fois)
 %RUN% powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([IO.Path]::Combine($env:APPDATA, 'Microsoft\Windows\Start Menu\Programs', 'Mettre a jour FS-CLI.lnk')); $s.TargetPath = $env:ComSpec; $s.Arguments = '/k fs-cli update'; $s.Description = 'Met a jour FS-CLI, fs-cli claude, le panneau et l''app Claude'; $s.Save()"
 
@@ -71,6 +80,7 @@ echo.
 echo  Termine !
 echo  - Dans un terminal, dans le dossier de ton projet : fs-cli
 echo  - Dans VS Code, Cursor ou Antigravity : le panneau FS-CLI (recharge la fenetre si besoin)
-echo  - Mise a jour : menu Demarrer, "Mettre a jour FS-CLI"
+echo  - Mises a jour : automatiques (passerelle de l'app au repos) ; sinon menu Demarrer, "Mettre a jour FS-CLI"
+echo  - Un souci ? Relance ce fichier : il repare tout.
 echo.
 if not defined RUN pause

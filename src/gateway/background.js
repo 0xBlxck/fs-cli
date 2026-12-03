@@ -6,6 +6,8 @@ import { cleanUserContent, splitReminders, CONTINUE_FR } from './context.js';
 
 const WEB_FETCH_MAX = 8000;
 export const SUBAGENT_REFUSAL = 'Sous-agent indisponible avec France Student (limite de conversations) : je continue sans lui.';
+// plafond de sous-agents EN COURS par session (--fs-sous-agents) atteint : le quota n'y est pour rien
+export const SUBAGENT_BUSY = 'Trop de sous-agents en cours avec France Student : je continue sans celui-ci.';
 export const WEB_SEARCH_OFF = 'Recherche web désactivée : relance avec fs-cli claude --fs-web.';
 // /btw : la conversation France Student est unique et ne peut pas répondre « à côté » sans que la question y reste.
 export const SIDE_QUESTION_OFF = 'Question annexe indisponible avec France Student : pose-la dans la conversation principale.';

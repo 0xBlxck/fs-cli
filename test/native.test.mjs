@@ -305,7 +305,7 @@ test('documents du site : « OFFGRID — index.html » → index.html ; page HTM
 });
 
 test('erreur d\'OpenAI après la recherche web : la même demande repart une fois sans recherche web, puis plus de web pour la demande', async () => {
-  const before = cfg.webSearch; cfg.webSearch = true;
+  const before = cfg.webSearch, beforeAuto = cfg.webAuto; cfg.webSearch = true; cfg.webAuto = false;   // « /web toujours » : GPT a le web à chaque demande
   try {
     const { dir, S } = mk({ agentId: -1004 });
     const reqs = []; let n = 0;
@@ -322,7 +322,29 @@ test('erreur d\'OpenAI après la recherche web : la même demande repart une foi
     assert.equal(reqs[1].content, reqs[0].content);                      // même demande
     assert.equal(reqs[1].chatId, 'chat-w');                              // dans la conversation déjà ouverte (pas une neuve)
     assert.equal(fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), '<h1>ok</h1>');
-  } finally { cfg.webSearch = before; }
+  } finally { cfg.webSearch = before; cfg.webAuto = beforeAuto; }
+});
+
+test('recherche web en mode auto : GPT ne l\'a que si la demande en a besoin ; Claude l\'a toujours ; « sans chercher » la coupe', async () => {
+  const before = cfg.webSearch, beforeAuto = cfg.webAuto; cfg.webSearch = true; cfg.webAuto = true;
+  try {
+    const sent = async (agentId, text) => {
+      const { S } = mk({ agentId });
+      let web;
+      const stream = async (o) => { web = o.webSearch; return { text: 'ok', usage: null, toolCalls: [], documents: [] }; };
+      await runNative(S, text, { ...io(), stream });
+      return web;
+    };
+    assert.equal(await sent(-1004, 'Lance node --version et donne-moi le résultat'), false);
+    assert.equal(await sent(-1004, 'quelle est la dernière version de node ?'), true);
+    assert.equal(await sent(-1004, 'lis https://nodejs.org/en/blog et résume'), true);
+    assert.equal(await sent(-1004, 'quelle est la dernière version de node ? sans chercher sur le web'), false);
+    assert.equal(await sent(-2003, 'Lance node --version et donne-moi le résultat'), true, 'Claude garde la recherche web');
+    cfg.webAuto = false;
+    assert.equal(await sent(-1004, 'Lance node --version et donne-moi le résultat'), true, '« /web toujours »');
+    cfg.webSearch = false;
+    assert.equal(await sent(-1004, 'quelle est la dernière version de node ?'), false, 'web off → jamais');
+  } finally { cfg.webSearch = before; cfg.webAuto = beforeAuto; }
 });
 
 test('erreur d\'OpenAI : sans recherche web, ou erreur qui n\'est pas du serveur → pas de nouvel essai', async () => {
@@ -514,6 +536,57 @@ test('(vu sur Discord) « 429 … claude upstream rate limit reached » : pas le
   stream = async () => { n++; throw daily; };
   await assert.rejects(runNative(S, 'bonjour', { ...io(), stream, upstreamDelaysMs: [0, 0] }), daily);
   assert.equal(n, 1);
+});
+
+test('pauses de 20 s / 40 s (fournisseur limité) et de 3 s (pare-feu) : Ctrl+C les interrompt tout de suite', async () => {
+  const limit = () => Object.assign(new Error('429 claude upstream rate limit reached'), { code: 'STREAM_FAILED', status: 429, rejected: true, serverError: true });
+  const fw = () => Object.assign(new Error('403 pare-feu'), { code: 'FIREWALL', status: 403 });
+  for (const [err, extra] of [[limit, { upstreamDelaysMs: [20_000, 40_000] }], [fw, { firewallDelayMs: 20_000 }]]) {
+    const { S } = mk();
+    const ac = new AbortController();
+    const stream = async o => { if (!o.chatId) o.onChat?.('chat-wait'); throw err(); };
+    const t0 = Date.now();
+    setTimeout(() => ac.abort(), 100);
+    await assert.rejects(runNative(S, 'bonjour', { ...io(), signal: ac.signal, stream, probe: null, ...extra }));
+    assert.ok(Date.now() - t0 < 5000, `interrompu sans attendre la fin de la pause (${Date.now() - t0} ms)`);
+  }
+});
+
+test('Claude : promptTokenCount ne compte que le hors-cache → taille du contexte = mesure de FS (résumé auto, note « très chargée », cache des lectures)', async () => {
+  const usage = { promptTokenCount: 4, candidatesTokenCount: 50 };
+  const scenario = () => { let i = 0; return async o => {
+    if (!o.chatId) o.onChat?.('chat-ctx');
+    return i++ === 0 ? { text: '', usage, toolCalls: [{ callId: 'r1', name: 'list_directory', arguments: { path: '.' } }], documents: [] } : { text: 'fini', usage, toolCalls: [], documents: [] };
+  }; };
+  // mesure disponible : 150 000 tokens relus, pas « 4 »
+  let { S } = mk();
+  await runNative(S, 'liste', { ...io(), stream: scenario(), budget: null, ctxOf: async () => ({ usedTokens: 150000, usagePercent: 15 }) });
+  assert.equal(S.lastPromptTokens, 150000);
+  // pas de mesure : le petit compte de Claude ne fait jamais BAISSER la taille connue (le cache des lectures ne se vide pas à tort)
+  ({ S } = mk({ lastPromptTokens: 90000 }));
+  await runNative(S, 'liste', { ...io(), stream: scenario(), budget: null, ctxOf: async () => null });
+  assert.equal(S.lastPromptTokens, 90000);
+  // GPT : son compte est exact, il est gardé
+  ({ S } = mk({ agentId: -1001, lastPromptTokens: 90000 }));
+  await runNative(S, 'liste', { ...io(), stream: scenario(), budget: null, ctxOf: async () => null });
+  assert.equal(S.lastPromptTokens, 4);
+});
+
+test('longue demande avec Claude : la note « conversation très chargée » se fonde sur la mesure de FS, pas sur les 4 tokens hors cache', async () => {
+  const { HEAVY_NOTE } = await import('../src/native.js');
+  const prev = cfg.autoCompact; cfg.autoCompact = true;
+  try {
+    const { S } = mk({ chatId: 'chat-h', interactive: true });
+    const seen = []; let n = 0;
+    const stream = async o => {
+      seen.push(o); n++;
+      return n === 1 ? { text: '', usage: { promptTokenCount: 4 }, toolCalls: [{ callId: 'h1', name: 'list_directory', arguments: { path: '.' } }], documents: [] }
+        : { text: 'point d\'étape', usage: { promptTokenCount: 4 }, toolCalls: [], documents: [] };
+    };
+    await runNative(S, 'grosse tâche', { ...io(), stream, budget: null, bare: 'grosse tâche', ctxOf: async () => ({ usedTokens: 900000, usagePercent: 90 }) });
+    assert.ok(seen.some(o => o.toolResults?.some(r => r.output.includes(HEAVY_NOTE))), 'note envoyée');
+    assert.equal(S.needCompact, 'chat-h');
+  } finally { cfg.autoCompact = prev; }
 });
 
 test('(testé en vrai le 02/12/2026, GPT-6.2 Sol : « [Info de FS-CLI : … ] » → refus 3/3, « [Info : … ] » → outils 3/3) les notes jointes à la demande ne nomment jamais FS-CLI', async () => {

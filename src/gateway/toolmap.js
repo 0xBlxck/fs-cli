@@ -11,6 +11,7 @@ import { fsId, synthId, retryId, decodeId } from './ids.js';
 import { documentFileName, htmlDocumentName, fallbackDocumentName, cleanText } from '../native.js';
 import { clipMiddle, commandOutput, condenseTestOutput, shares } from '../output.js';
 import { prettifyIfMinified, PRETTY_NOTE } from '../prettify.js';
+import { sensitivePathReason } from '../permissions.js';
 
 export { condenseTestOutput };
 
@@ -152,7 +153,7 @@ export function fsMcpUse(cmd, tools, { readFile = null } = {}) {
     const w = rest[i];
     if (w === '--json' || w === '--json-file') {
       let text = rest[++i] ?? '';
-      if (w === '--json-file') { try { text = readFile ? readFile(text) : ''; } catch (e) { return { local: { output: `Fichier illisible : ${rest[i]} (${e.message})`, isError: true } }; } }
+      if (w === '--json-file') { try { text = readFile ? readFile(text) : ''; } catch (e) { return { local: { output: `${e.refused ? 'Fichier refusé' : 'Fichier illisible'} : ${rest[i]} (${e.message})`, isError: true } }; } }
       try { Object.assign(input, lenientJson(text)); }
       catch (e) { return { local: { output: `JSON invalide pour ${toolName} (${e.message}). Format : fs-mcp call ${server} ${toolName} --json '{"param": "valeur"}'`, isError: true } }; }
       continue;
@@ -161,7 +162,7 @@ export function fsMcpUse(cmd, tools, { readFile = null } = {}) {
     if (eq <= 0) return { local: { output: `Argument incompris : « ${w} ». Format : cle=valeur (ou --json '{…}').`, isError: true } };
     const k = w.slice(0, eq);
     let v = w.slice(eq + 1);
-    if (v.startsWith('@') && readFile) { try { v = readFile(v.slice(1)); } catch (e) { return { local: { output: `Fichier illisible pour ${k} : ${v.slice(1)} (${e.message})`, isError: true } }; } }
+    if (v.startsWith('@') && readFile) { try { v = readFile(v.slice(1)); } catch (e) { return { local: { output: `${e.refused ? 'Fichier refusé' : 'Fichier illisible'} pour ${k} : ${v.slice(1)} (${e.message})`, isError: true } }; } }
     input[k] = typed(v, props[k]);
   }
   const miss = (t.input_schema?.required || []).filter(k => !Object.hasOwn(input, k));
@@ -271,6 +272,47 @@ export function hostPath(p, env) {
   if (!hit) return null;
   const rest = s.slice(hit.guest.length);
   return hit.host + (P(env) === path.win32 ? rest.split('/').join('\\') : rest);
+}
+
+/**
+ * Cowork : chemin du Linux isolé monté nulle part sur le PC (« /sessions/x/mnt/uploads/a.pdf ») → message clair, sinon null.
+ * Sans ça, il devenait un chemin parasite du PC (« C:\…\outputs\sessions\x\mnt\uploads\a.pdf »).
+ */
+export function unmountedGuestPath(p, env) {
+  const s = String(p ?? '').trim();
+  if (!/^\/sessions\/[^/]+\/mnt(\/|$)/.test(s) || hostPath(s, env)) return null;
+  const list = (env?.sandbox?.mounts || []).slice(0, 6).map(m => `${m.guest} = ${m.host}`).join(' ; ');
+  return `${s} n'existe que dans le Linux isolé de Cowork : ce dossier n'est pas monté sur le PC, les outils de fichiers ne le voient pas.`
+    + `${list ? ` Dossiers montés : ${list}.` : ''} Pour ce fichier (un fichier joint dans uploads, par exemple), lis-le avec run_command (cat, python…) ou copie-le d'abord dans le dossier des livrables.`;
+}
+
+export const MCP_FILE_MAX = 1024 * 1024;
+const refused = msg => Object.assign(new Error(msg), { refused: true });
+/**
+ * Lecteur de « cle=@fichier » et « --json-file » de fs-mcp : c'est la passerelle elle-même qui lit le fichier (pas Claude Code
+ * et ses permissions) et l'envoie dans l'entrée d'un outil MCP. Donc seulement un fichier des dossiers de travail de la session
+ * (dossier principal, dossiers ajoutés, dossiers montés de Cowork), jamais un chemin sensible (clés SSH, identifiants, système),
+ * 1 Mo au plus (un gros fichier bloquait la passerelle). → (chemin) → texte ; lève une erreur claire sinon (refused: true).
+ */
+export function mcpFileReader(env, { fsImpl = fs } = {}) {
+  const M = P(env);
+  const roots = [env?.cwd, ...(env?.extraDirs || []), ...(env?.sandbox?.mounts || []).map(m => m.host)].filter(Boolean).map(r => M.resolve(r));
+  const inside = (a, root) => { const r = M.relative(root, a); return r === '' || (!!r && !r.startsWith('..') && !M.isAbsolute(r)); };
+  const realOf = x => { try { return fsImpl.realpathSync.native ? fsImpl.realpathSync.native(x) : fsImpl.realpathSync(x); } catch { return x; } };
+  return p => {
+    const guest = unmountedGuestPath(p, env);
+    if (guest) throw refused(guest);
+    const abs = absPath(p, env);
+    const real = realOf(abs);
+    const why = sensitivePathReason(abs) || (real !== abs ? sensitivePathReason(real) : null);
+    if (why) throw refused(`${why} : la passerelle ne l'envoie pas à un outil MCP`);
+    const ok = x => roots.some(r => inside(x, r) || inside(x, realOf(r)));
+    if (!ok(abs) || !ok(real)) throw refused(`hors des dossiers de travail de la session (${roots.join(', ') || 'aucun'}) : mets le fichier dans le dossier de travail, ou passe la valeur directement`);
+    const st = fsImpl.statSync(real);
+    if (!st.isFile()) throw refused('ce n\'est pas un fichier');
+    if (st.size > MCP_FILE_MAX) throw refused(`fichier de ${Math.round(st.size / 1024)} Ko : 1 Mo au plus pour une valeur d'outil MCP`);
+    return fsImpl.readFileSync(real, 'utf8');
+  };
 }
 
 export function absPath(p, env) {
@@ -454,7 +496,9 @@ function mapUse(name, a, ctx, avail, shell) {
       const command = asText(a.command);
       const cwdAbs = typeof a.cwd === 'string' && a.cwd.trim() ? absPath(a.cwd, env) : null;
       if (shell === SANDBOX_SHELL) {                                       // Cowork : Linux isolé, chaque appel repart de zéro → on se place dans le dossier monté
-        const guest = guestPath(cwdAbs || env.cwd, env);
+        // dossier du Linux isolé non monté sur le PC (uploads…) : la commande y va telle quelle, il existe dans le Linux
+        const rawCwd = typeof a.cwd === 'string' ? a.cwd.trim().replace(/\/+$/, '') : '';
+        const guest = unmountedGuestPath(rawCwd, env) ? rawCwd : guestPath(cwdAbs || env.cwd, env);
         const ms = timeoutMs(a.timeout_seconds);
         return { name: shell, input: { command: guest ? `cd ${shq(guest)} && ${command}` : command, ...(ms ? { timeout_ms: ms } : {}) }, path: cwdAbs, command };
       }
@@ -501,7 +545,7 @@ export function planToolUses(calls, ctx) {
     const fm = call.name === 'run_command' ? parseFsMcp(asText(args.command)) : null;
     const ct = !fm && call.name === 'run_command' ? parseClaudeTool(asText(args.command)) : null;
     if (fm || ct) {                                              // fs-mcp / claude-tool : vrai appel d'un outil de Claude Code (MCP, Agent, WebFetch…)
-      const readFile = p => fs.readFileSync(absPath(p, ctx.env), 'utf8');
+      const readFile = mcpFileReader(ctx.env, { fsImpl: ctx.fsImpl || fs });   // dossiers de la session, pas de chemin sensible, 1 Mo au plus
       const r = fm ? fsMcpUse(fm, ctx.tools, { readFile }) : claudeToolUse(ct, ctx.tools);
       if (r.local) { p.local = r.local; continue; }
       p.ccId = fsId(ctx.chatId, callId);
@@ -510,6 +554,9 @@ export function planToolUses(calls, ctx) {
       emitted++;
       continue;
     }
+    // Cowork : chemin du Linux isolé non monté sur le PC → erreur claire (plus de chemin parasite du PC)
+    const guest = call.name !== 'run_command' && typeof args.path === 'string' ? unmountedGuestPath(args.path, ctx.env) : null;
+    if (guest) { p.local = { output: guest, isError: true }; continue; }
     const m = mapUse(call.name, args, ctx, avail, shell);
     const input = m && fitSchema(m.name, m.input, ctx);
     if (!input) { p.local = { output: LOCAL.unavailable, isError: true }; continue; }

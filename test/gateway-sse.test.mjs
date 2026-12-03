@@ -164,6 +164,36 @@ test('estimateTokens = ceil(len(JSON {system, messages}) / 3.5) — outils exclu
   assert.equal(p.message.model, body.model);
 });
 
+test('estimateTokens : une image base64 compte IMAGE_TOKENS, jamais la taille de ses données (capture d\'1 Mo ≠ 400 000 jetons)', async () => {
+  const { IMAGE_TOKENS } = await import('../src/gateway/anthropic.js');
+  const img = n => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'A'.repeat(n) } });
+  const body = n => ({ system: 'x', messages: [{ role: 'user', content: [{ type: 'text', text: 'regarde' }, img(n)] }] });
+  const small = estimateTokens(body(10)), big = estimateTokens(body(1_000_000));
+  assert.equal(small, big, 'la taille des données ne compte pas');
+  assert.ok(big < 3000, `capture d'1 Mo : ${big} jetons`);
+  assert.equal(big, Math.ceil(JSON.stringify(body(0)).length / 3.5) + IMAGE_TOKENS, 'squelette du bloc + IMAGE_TOKENS par image');
+  // images dans un tool_result (capture d'un outil) : comptées de la même façon
+  const inResult = { messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: [img(500_000), img(500_000)] }] }] };
+  assert.ok(estimateTokens(inResult) < 2 * IMAGE_TOKENS + 100);
+  assert.ok(estimateTokens(inResult) >= 2 * IMAGE_TOKENS);
+  // une image par URL n'a pas de données : comptée comme du texte
+  assert.ok(estimateTokens({ messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'url', url: 'https://x/y.png' } }] }] }) < 100);
+});
+
+test('canonicalText : blocs texte coupés par une réflexion joints par « \\n » (comme Claude Code les renvoie) ; emittedText collé', () => {
+  const r = newReply();
+  r.subscribe(new FakeRes());
+  r.text('Je regarde.');
+  r.thinking('je réfléchis');
+  r.text('Voilà.');
+  r.finish('end_turn');
+  assert.equal(r.emittedText, 'Je regarde.Voilà.');
+  assert.equal(r.canonicalText, 'Je regarde.\nVoilà.');
+  const back = Reply.fromSnapshot(r.snapshot('k'));
+  assert.equal(back.canonicalText, 'Je regarde.\nVoilà.');
+  assert.deepEqual(back.toolUseIds, [], 'un bloc de réflexion n\'est pas un tool_use');
+});
+
 // ── en-têtes retardés et pings ──
 
 test('en-têtes retardés : rien n\'est écrit avant headers() ; une erreur avant devient un vrai statut HTTP', () => {

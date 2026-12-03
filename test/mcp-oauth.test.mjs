@@ -29,7 +29,7 @@ const srv = http.createServer(async (req, res) => {
     if (m.id === undefined) { res.writeHead(202); return res.end(); }
     return json(res, 200, { jsonrpc: '2.0', id: m.id, result: {} });
   }
-  if (u.pathname === '/.well-known/oauth-protected-resource/mcp') return json(res, 200, { resource: `${st.base}/mcp`, authorization_servers: [`${st.base}/auth`] });
+  if (u.pathname === '/.well-known/oauth-protected-resource/mcp') return json(res, 200, { resource: st.resource || `${st.base}/mcp`, authorization_servers: [`${st.base}/auth`] });
   if (u.pathname === '/.well-known/oauth-authorization-server/auth') return json(res, 200, { issuer: `${st.base}/auth`, authorization_endpoint: `${st.base}/auth/authorize`, token_endpoint: `${st.base}/auth/token`, registration_endpoint: `${st.base}/auth/register`, code_challenge_methods_supported: ['S256'] });
   if (u.pathname === '/auth/register') { st.registered++; const b = JSON.parse(await body(req)); assert.equal(b.token_endpoint_auth_method, 'none'); return json(res, 201, { client_id: 'client-' + st.registered, redirect_uris: b.redirect_uris }); }
   if (u.pathname === '/auth/authorize') {                            // « l'utilisateur accepte » : retour immédiat vers FS-CLI
@@ -82,6 +82,27 @@ test('connexion OAuth complète puis outils accessibles ; jeton expiré renouvel
   assert.deepEqual(r.tools.map(t => t.name), ['bonjour']);
   assert.ok(st.refreshes >= 1);                                       // renouvelé sans redemander de connexion
   await mgr.closeAll();
+});
+
+test('(revue 03/12) ressource OAuth annoncée pour un autre service → connexion refusée, aucun enregistrement', async () => {
+  st.resource = 'https://autre-service.example/mcp';
+  const before = st.registered;
+  await assert.rejects(oauth.login(`${st.base}/mcp`, { open: browser, timeoutMs: 5000 }), /ne correspond pas à son adresse/);
+  assert.equal(st.registered, before, 'aucun client enregistré');
+  st.resource = `${st.base}`;                                         // ressource = origine (parent du chemin) : acceptée
+  const d = await oauth.discover(`${st.base}/mcp`);
+  assert.equal(d.resource, st.base);
+  st.resource = null;
+});
+
+test('(revue 03/12) retour de connexion avec un mauvais state (préchargement) : ignoré, la vraie réponse aboutit', async () => {
+  const noisy = url => {
+    const redirect = new URL(url).searchParams.get('redirect_uri');
+    fetch(`${redirect}?code=pirate&state=faux`).catch(() => {}).finally(() => browser(url));
+    return true;
+  };
+  await oauth.login(`${st.base}/mcp`, { open: noisy, timeoutMs: 5000 });
+  assert.equal(oauth.hasLogin(`${st.base}/mcp`), true);
 });
 
 test('déconnexion : la clé est retirée', async () => {

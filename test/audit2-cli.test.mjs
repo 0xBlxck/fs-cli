@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-audit2-'));
 process.env.FS_CLI_HOME = path.join(tmp, 'home');
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const cli = fs.readFileSync(path.join(root, 'cli.js'), 'utf8');
+const cli = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 const fnBody = name => { const i = cli.indexOf(name); assert.ok(i >= 0, name + ' introuvable'); return cli.slice(i, cli.indexOf('\n}\n', i)); };
 
 test('équipe d\'agents : « des agents immobiliers », « 3 agents de sécurité » ne lancent rien ; les vraies demandes oui', async () => {

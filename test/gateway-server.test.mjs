@@ -253,6 +253,30 @@ test('listen : port déjà pris → message en français (EADDRINUSE)', async ()
   } finally { await a.close(); }
 });
 
+test('listenErrorText : port refusé (EACCES) → plage réservée par Hyper-V/WSL2/Docker sous Windows, avec la commande netsh et --port', async () => {
+  const { listenErrorText } = await import('../src/gateway/server.js');
+  const win = listenErrorText({ code: 'EACCES' }, 8787, 'win32');
+  assert.match(win, /Windows refuse le port 8787 \(listen EACCES\)/);
+  assert.match(win, /Hyper-V, WSL2 ou Docker/);
+  assert.match(win, /netsh int ipv4 show excludedportrange protocol=tcp/);
+  assert.match(win, /fs-cli app-install --port N/);
+  assert.match(listenErrorText({ code: 'EACCES' }, 80, 'linux'), /sous 1024 sont réservés/);
+  assert.match(listenErrorText({ code: 'EADDRINUSE' }, 8787), /déjà utilisé/);
+  assert.equal(listenErrorText({ code: 'ENOENT' }, 8787), null);
+});
+
+test('HEAD / : signature de la passerelle (x-fs-cli, PID) lue par probeInfo ; un autre programme qui répond 200 n\'est pas pris pour elle', async () => {
+  const { probeInfo, probePort } = await import('../src/gateway/keeper.js');
+  const g = await listen((req, res) => handleHttp(req, res, { token: TOKEN }));
+  const other = await listen(async (req, res) => { res.writeHead(200); res.end(); });
+  try {
+    assert.deepEqual(await probeInfo(g.port), { answers: true, fsCli: true, pid: process.pid });
+    assert.deepEqual(await probeInfo(other.port), { answers: true, fsCli: false, pid: null });
+    assert.equal(await probePort(g.port), true);
+  } finally { await g.close(); await other.close(); }
+  assert.deepEqual(await probeInfo(g.port, { timeoutMs: 1000 }), { answers: false, fsCli: false, pid: null }, 'port fermé');
+});
+
 // ── log.js ──
 
 const fakeSecrets = () => ({

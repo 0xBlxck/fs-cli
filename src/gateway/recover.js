@@ -23,7 +23,8 @@ export const MESSAGES = Object.freeze({
   nativeOff: '(Ce modèle ne peut pas agir sur tes fichiers avec France Student : réponse en texte seul. Choisis un modèle Claude ou GPT avec /model.)',
   chatGone: '(La conversation France Student n\'est plus disponible : reprise dans une nouvelle conversation.)',
   freshForGpt: '(Conversation reprise dans un fil France Student neuf, avec le résumé : les notes de connecteurs ou de guides faites pour Claude empêchaient GPT d\'utiliser les outils.)',
-  busyRestart: '(France Student n\'arrivait plus à répondre dans cette conversation : reprise dans une nouvelle, avec le résumé de celle-ci.)',
+  bareRestart: '(GPT refusait les outils dans ce fil France Student, ouvert avec un autre modèle ou avec un résumé : ta demande est repartie seule dans un fil neuf, sans l\'historique. Redonne-lui le contexte utile si besoin.)',
+  busyRestart:'(France Student n\'arrivait plus à répondre dans cette conversation : reprise dans une nouvelle, avec le résumé de celle-ci.)',
   contentPolicy: '(France Student a bloqué cette demande : filtre de contenu.)',
   firewallStripped: '(Le pare-feu de France Student a refusé ta demande avec le contexte que FS-CLI y joint (extrait du CLAUDE.md, rappels) : elle est renvoyée seule, sans ce contexte.)',
   firewallTrimmed: '(Le pare-feu de France Student a refusé une partie du contenu renvoyé au modèle : les lignes qu\'il prend pour une attaque (commandes système, balises script…) ne lui sont pas transmises, tout le reste oui.)',
@@ -62,7 +63,8 @@ export const isRefusalLoose = text => { const t = normQuotes(text); return TOOL_
 
 /**
  * Étape suivante après un refus (comme native.js) :
- * - 0 : 'bare' (1er tour, quota suffisant : la demande seule dans un chat neuf) sinon 'clarify' (précision CLARIFY dans le même chat) ;
+ * - 0 : 'bare' (fil qui porte le contexte de la passerelle, quota suffisant : la demande seule dans un chat neuf) sinon
+ *   'clarify' (précision CLARIFY dans le même chat) ;
  * - GPT Astra (-1004, -1006) : pas de 'clarify' (la précision ne le fait jamais changer d'avis, vu en vrai) ;
  * - ensuite, ou modèle non GPT, ou récupération désactivée (/config refusalRecover) : 'give_up'. JAMAIS de changement
  *   de modèle à la place de l'utilisateur : le message (MESSAGES.giveUp) lui dit de choisir avec /model.
@@ -75,7 +77,12 @@ export function nextRefusalStep(conv, agent, quota, { enabled = cfg.refusalRecov
     const roomy = !quota?.limitHit && (Number(quota?.remaining) || 0) > 5;
     // conversation reprise exprès (importée, /fs:reprendre, --fs-conversation) : jamais déplacée dans un chat neuf
     const resumed = !!conv?.resumedChat && conv.resumedChat === conv.chatId;
-    if ((Number(conv?.turn) || 0) === 0 && !conv?.bare && roomy && !resumed) return 'bare';
+    // Au-delà du 1er tour : fil ouvert avec le contexte de la passerelle (par un modèle Claude, avec un résumé, ou avant 3.63.3).
+    // C'est ce contexte qui fait refuser GPT (mesuré les 02 et 03/12 : demande seule 2/2, tout contexte ajouté 0 à 1 sur 2) et
+    // la précision n'y change rien : la demande repart seule dans un chat neuf, l'utilisateur est prévenu (MESSAGES.bareRestart).
+    // Le garde-fou ne tourne que tant que GPT n'a utilisé aucun outil dans la conversation : un fil où il travaille ne bouge pas.
+    const later = (Number(conv?.turn) || 0) > 0;
+    if (!conv?.bare && roomy && !resumed && (!later || Number(quota?.remaining) > 10)) return 'bare';
     return NO_CLARIFY_MODELS.has(String(agent?.agentId)) ? 'give_up' : 'clarify';
   }
   return 'give_up';
