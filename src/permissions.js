@@ -191,8 +191,11 @@ function resolveTarget(raw, cwd) {
   if (!t) return null;
   const P = winish(cwd || '') ? path.win32 : path.posix;
   const m = HOME_PREFIX_RE.exec(t);
-  if (m) t = os.homedir() + t.slice(m[0].length);
-  else if (/^[$%]/.test(t)) return null;                        // autre variable : inconnue
+  if (m) {                                                       // vrai dossier personnel : chemin du système local, pas celui du cwd
+    t = (os.homedir() + t.slice(m[0].length)).replace(/[*?[].*$/, '');
+    try { return path.resolve(t || os.homedir()); } catch { return null; }
+  }
+  if (/^[$%]/.test(t)) return null;                              // autre variable : inconnue
   t = t.replace(/[*?[].*$/, '') || '.';
   if (!P.isAbsolute(t) && !/^[a-z]:/i.test(t)) { if (!cwd) return null; }
   try { return P.resolve(cwd || P.sep, t); } catch { return null; }
