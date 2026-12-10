@@ -40,6 +40,15 @@ export const excludedRange = (port, ranges) => (ranges || []).find(r => port >= 
 /** port à proposer pour « fs-cli app-install --port N » : hors des plages réservées */
 export const suggestPort = (ranges, port = 8787) => [18787, 28787, 9787, 7787].find(p => p !== port && !excludedRange(p, ranges)) || 18787;
 
+// ── l'app a-t-elle lu les réglages ? ──────────────────────────────────────────────────────
+
+/** l'app tourne depuis avant l'écriture des réglages : elle les ignore (elle ne les lit qu'à son démarrage) */
+export function staleApp(f) {
+  const t = f?.settings?.t ? Date.parse(f.settings.t) : NaN;
+  const s = f?.app?.started ? Date.parse(f.app.started) : NaN;
+  return Number.isFinite(t) && Number.isFinite(s) && s < t;
+}
+
 const isGatewayCmd = cmd => /\bgateway\b/.test(String(cmd || '')) && /cli\.js|fs-cli/i.test(String(cmd || ''));
 const base = p => String(p?.name || String(p?.cmd || '').split(/[\\/]/).pop() || '').toLowerCase().replace(/\s.*$/, '');
 const SHELLS = /^(powershell|pwsh|cmd|bash|zsh|sh|fish|dash|ksh|tcsh|nu|tmux|screen|windowsterminal|wt|openconsole|code|cursor|antigravity|sshd|login|.*term.*|alacritty|kitty|wezterm.*)(\.exe)?$/i;
@@ -129,6 +138,12 @@ export function diagnose(f, { now = Date.now() } = {}) {
   if (!f.settings) add('bad', 'Réglages de l\'app', 'absents : l\'app Claude n\'est pas branchée sur France Student', 'fs-cli app-install');
   else if (f.settings.url !== url) add('warn', 'Réglages de l\'app', `l'app parle à ${f.settings.url || '?'} au lieu de ${url}`, 'fs-cli app-install');
   else add('ok', 'Réglages de l\'app', `branchée sur ${url}${f.settings.version ? ` (posés par FS-CLI ${f.settings.version})` : ''}`);
+
+  // 1 bis. l'app les a-t-elle lus ? (elle ne les lit qu'à son démarrage ; vu sur Discord : tout vert, zéro demande)
+  if (f.settings && staleApp(f)) {
+    add('bad', 'Réglages chargés par l\'app', 'l\'app tourne depuis avant l\'écriture des réglages : elle garde les anciens, aucune demande n\'arrive à la passerelle', 'fs-cli app-diagnostic --reparer (ferme l\'app complètement et la rouvre)');
+    repairs.push('app');
+  }
 
   // 2. modèles du sélecteur
   if (f.settings) {
@@ -326,6 +341,13 @@ try { $o.app = @{ installed = ((Get-StartApps | Where-Object { $_.AppID -eq ${q(
 $o | ConvertTo-Json -Depth 5 -Compress`;
 }
 
+/** Windows : heure de démarrage de l'app (la plus ancienne), en ISO UTC ; vide si elle est fermée (lecture seule) */
+export function windowsAppStartScript() {
+  return `[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$p = @(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*' })
+if ($p.Count -eq 0) { '' } else { try { ($p | Sort-Object StartTime | Select-Object -First 1).StartTime.ToUniversalTime().ToString('o') } catch { '' } }`;
+}
+
 export async function collectFacts({ platform = process.platform } = {}) {
   const A = await import('./appinstall.js');
   const X = await import('./appinstall-posix.js');
@@ -337,13 +359,18 @@ export async function collectFacts({ platform = process.platform } = {}) {
   if (platform === 'win32') {
     const { APP_ID } = await import('./apprefresh.js');
     const j = lastJson((await psRun(run, windowsFactsScript({ lnk: path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME), appId: APP_ID, approvedRead: A.startupApprovedReadScript() }))).stdout);
-    if (j.settings) f.settings = { url: j.settings.url, version: announcedVersion(j.settings.announcement), models: policyModels(j.settings.models), egress: j.settings.egress == null ? null : policyModels(j.settings.egress) };
+    const stamp = A.readSettingsStamp();
+    if (j.settings) f.settings = { url: j.settings.url, version: announcedVersion(j.settings.announcement), models: policyModels(j.settings.models), egress: j.settings.egress == null ? null : policyModels(j.settings.egress), t: stamp?.t ?? null };
     if (j.startup) {
       const t = startupTargets(j.startup.target, j.startup.args) || {};
       f.startup = { kind: 'raccourci du dossier Démarrage', node: t.node, cliJs: t.cliJs, nodeExists: exists(t.node), cliExists: exists(t.cliJs), supervised: false,
         disabled: A.startupDisabled(j.approved == null ? null : [j.approved]) };
     }
     f.app = j.app || null;
+    if (f.app) {
+      const started = (await psRun(run, windowsAppStartScript(), 30_000)).stdout.trim();
+      if (/^\d{4}-\d{2}-\d{2}T/.test(started)) f.app.started = started;
+    }
   } else {
     const file = X.POLICY_FILE[platform];
     let p = null;
@@ -412,8 +439,19 @@ export async function runAppDiag({ repair = false, out = t => process.stdout.wri
     if (d.repairs.includes('startup')) out((await R.repairStartup()) ? 'Démarrage automatique réparé (Node et FS-CLI actuels).' : 'Démarrage automatique non réparé : relance « fs-cli app-install ».');
     // demandé par l'utilisateur (--reparer) : seulement ici le raccourci désactivé dans le Gestionnaire des tâches est réactivé
     if (d.repairs.includes('startup-enable')) out((await R.enableStartup()) ? 'Démarrage automatique réactivé (Gestionnaire des tâches › Démarrage).' : 'Démarrage automatique non réactivé : Gestionnaire des tâches › Démarrage › « FS-CLI passerelle » › Activer.');
-    const ok = d.repairs.some(r => r === 'gateway' || r === 'startup') ? await R.restartGateway() : await R.startGatewayIfDown();
-    out(ok ? 'Passerelle relancée : elle répond.' : `La passerelle ne répond toujours pas : lance « fs-cli gateway --fs-port ${f.port} » dans un terminal et regarde ce qu'elle affiche.`);
+    const gatewayRepair = d.repairs.some(r => r === 'gateway' || r === 'startup');
+    const gwOk = gatewayRepair ? await R.restartGateway() : await R.startGatewayIfDown();
+    if (gatewayRepair) out(gwOk ? 'Passerelle relancée : elle répond.' : `La passerelle ne répond toujours pas : lance « fs-cli gateway --fs-port ${f.port} » dans un terminal et regarde ce qu'elle affiche.`);
+    else if (!gwOk) out(`La passerelle ne répond pas : lance « fs-cli gateway --fs-port ${f.port} » dans un terminal et regarde ce qu'elle affiche.`);
+    if (d.repairs.includes('app')) {
+      if (f.install && !f.install.ok) out('App Claude non relancée : répare d\'abord l\'installation (ligne « Installation de FS-CLI »).');
+      else {
+        const r = await R.restartClaudeApp();
+        out(r === 'ok' ? 'App Claude fermée puis rouverte : elle a relu les réglages.'
+          : r === 'ouverte' ? 'L\'app Claude ne s\'est pas fermée : ferme-la complètement (clic droit sur son icône près de l\'horloge → Quitter), puis rouvre-la.'
+          : 'L\'app Claude s\'est fermée mais n\'a pas pu être rouverte : ouvre-la toi-même.');
+      }
+    }
     out('');
     f = await collectFacts();
     d = diagnose(f);

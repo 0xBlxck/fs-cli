@@ -2172,3 +2172,41 @@ test('(revue 9) Échap pendant l\'attente d\'un flux (--fs-flux 1) : abandon AVA
   assert.equal(fake.sent.length, 1, 'la demande abandonnée n\'est jamais envoyée');
   assert.equal(fake.registered.length, 1);
 });
+
+test('(issue #5) OpenCode branché sur la passerelle (OmniRoute) avec GPT : ses outils read/bash/edit reconnus et traduits, dossier de travail lu dans <env>', async t => {
+  const fsm = await import('node:fs');
+  const f = path.join(process.env.FS_CLI_HOME, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => fsm.rmSync(f, { force: true }));
+  const { fake, gw } = await setup(t, { turns: [
+    { text: '', toolCalls: [readCall('call_1', 'src/app.ts'), { callId: 'call_2', name: 'run_command', arguments: { command: 'npm test' } },
+      { callId: 'call_3', name: 'edit_file', arguments: { path: 'src/app.ts', old_text: 'a', new_text: 'b' } }] },
+    'Fini.',
+  ] });
+  const obj = props => ({ type: 'object', properties: Object.fromEntries(props.map(p => [p, { type: 'string' }])), required: [props[0]] });
+  const tools = [
+    { name: 'read', description: 'Read a file', input_schema: obj(['filePath', 'offset', 'limit']) },
+    { name: 'write', description: 'Write a file', input_schema: obj(['filePath', 'content']) },
+    { name: 'edit', description: 'Edit a file', input_schema: obj(['filePath', 'oldString', 'newString', 'replaceAll']) },
+    { name: 'bash', description: 'Run a command', input_schema: obj(['command', 'timeout', 'description']) },
+    { name: 'glob', description: 'Find files', input_schema: obj(['pattern', 'path']) },
+    { name: 'grep', description: 'Search', input_schema: obj(['pattern', 'path', 'include']) },
+  ];
+  const system = 'You are opencode, an interactive CLI tool.\n<env>\n  Working directory: /home/ivy/proj\n  Is directory a git repo: yes\n  Platform: linux\n</env>';   // scan-ignore
+  const m = [user('lance les tests et corrige src/app.ts')];
+  const r1 = await call(gw, { body: { model: 'claude-fs-sol-6-2', max_tokens: 4096, stream: true, system, tools, messages: m }, headers: {} });
+  assert.equal(fake.sent[0].agentId, -1004);
+  assert.ok(Array.isArray(fake.sent[0].clientTools) && fake.sent[0].clientTools.includes('run_command'), 'GPT reçoit les outils officiels');
+  const uses = r1.sse.toolUses;
+  const byName = Object.fromEntries(uses.map(u => [u.name, u.input]));
+  assert.equal(byName.read?.filePath, '/home/ivy/proj/src/app.ts', 'read dans le dossier de travail d\'OpenCode');   // scan-ignore
+  assert.match(byName.bash?.command || '', /npm test/);
+  assert.ok(byName.bash?.description, 'description fournie (obligatoire dans OpenCode)');
+  assert.deepEqual(byName.edit && { f: byName.edit.filePath, o: byName.edit.oldString, n: byName.edit.newString }, { f: '/home/ivy/proj/src/app.ts', o: 'a', n: 'b' });   // scan-ignore
+  assert.ok(!uses.some(u => /^(Read|Bash|Edit)$/.test(u.name)), 'jamais les noms de Claude Code');
+  m.push(asst(r1), results(...uses.map(u => [u.id, 'ok'])));
+  const r2 = await call(gw, { body: { model: 'claude-fs-sol-6-2', max_tokens: 4096, stream: true, system, tools, messages: m }, headers: {} });
+  assert.match(r2.sse.text, /Fini\./);
+  assert.equal(fake.sent.at(-1).toolResults?.length, 3, 'les résultats des 3 outils reviennent à GPT');
+});

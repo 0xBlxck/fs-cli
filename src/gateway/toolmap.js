@@ -424,9 +424,34 @@ export function stripLineNumbers(s) {
   return lines.map(l => l.replace(NUM, '')).join('\n');
 }
 
+// OpenCode (et les routeurs comme OmniRoute qui le branchent ici) : mêmes outils que Claude Code, autres noms et paramètres.
+// Sans eux, la passerelle croyait n'avoir aucun outil et GPT refusait la demande (issue #5).
+const OPENCODE = {
+  Read: { name: 'read', in: i => ({ filePath: i.file_path, ...(i.offset ? { offset: i.offset - 1 } : {}), ...(i.limit ? { limit: i.limit } : {}) }) },
+  Write: { name: 'write', in: i => ({ filePath: i.file_path, content: i.content }) },
+  Edit: { name: 'edit', in: i => ({ filePath: i.file_path, oldString: i.old_string, newString: i.new_string, ...(i.replace_all ? { replaceAll: true } : {}) }) },
+  Bash: { name: 'bash', in: i => ({ command: i.command, ...(i.timeout ? { timeout: i.timeout } : {}), description: i.description || 'Commande' }) },
+  Grep: { name: 'grep', in: i => ({ pattern: i.pattern, ...(i.path ? { path: i.path } : {}), ...(i.glob ? { include: i.glob } : {}) }) },
+  Glob: { name: 'glob', in: i => ({ pattern: i.pattern, ...(i.path ? { path: i.path } : {}) }) },
+};
+export const isOpenCode = tools => Array.isArray(tools) && tools.some(t => t?.name === 'read' && t.input_schema?.properties?.filePath);
+
+/** noms des outils du client, plus le nom Claude Code de chaque outil OpenCode présent (Read pour read…) */
+export function toolNamesOf(tools) {
+  const names = new Set((Array.isArray(tools) ? tools : []).map(t => t?.name).filter(Boolean));
+  if (isOpenCode(tools)) for (const [cc, d] of Object.entries(OPENCODE)) if (names.has(d.name)) names.add(cc);
+  return names;
+}
+
+/** tool_use dans la langue du client : inchangé pour Claude Code, traduit pour OpenCode (null : paramètres refusés) */
+function forClient(name, input, ctx) {
+  const d = isOpenCode(ctx.tools) ? OPENCODE[name] : null;
+  return d ? { name: d.name, input: fitSchema(d.name, d.in(input), ctx) } : { name, input };
+}
+
 function availOf(ctx) {
   if (ctx.avail) return ctx.avail instanceof Set ? ctx.avail : new Set(ctx.avail);
-  if (Array.isArray(ctx.tools)) return new Set(ctx.tools.map(t => t.name));
+  if (Array.isArray(ctx.tools)) return toolNamesOf(ctx.tools);
   return new Set(CC_TOOLS);
 }
 
@@ -598,16 +623,17 @@ export function planToolUses(calls, ctx) {
     const m = mapUse(call.name, args, ctx, avail, shell);
     if (m?.local) { p.local = m.local; continue; }                     // réponse prête sans outil (commande Windows dans Cowork…)
     const input = m && fitSchema(m.name, m.input, ctx);
-    if (!input) { p.local = { output: LOCAL.unavailable, isError: true }; continue; }
+    const out = input && forClient(m.name, input, ctx);
+    if (!out?.input) { p.local = { output: LOCAL.unavailable, isError: true }; continue; }
     if (m.write) {
       const r = injectRead(m.path, ctx, avail, seen);
-      if (r) { uses.push(r); synthetic.push({ ccId: r.id, purpose: 'read', path: m.path }); }
+      if (r) { const rc = forClient(r.name, r.input, ctx); uses.push({ ...r, ...rc }); synthetic.push({ ccId: r.id, purpose: 'read', path: m.path }); }
     }
     p.ccId = fsId(ctx.chatId, callId);
     Object.assign(p, { path: m.path || null, ccName: m.name, input });
     if (m.note) p.note = m.note;
     if (m.command != null) p.command = m.command;
-    uses.push({ id: p.ccId, name: m.name, input });
+    uses.push({ id: p.ccId, name: out.name, input: out.input });
     emitted++;
   }
   showWrites(pending, ctx, avail, uses, synthetic);

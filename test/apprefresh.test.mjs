@@ -84,3 +84,22 @@ test('(vu le 02/12) conversation écrite sur le site chaque minute : au plus un 
   assert.equal(await r.tick(), 'redémarrée');
   assert.equal(restarts, 2);
 });
+
+test('app qui ne se ferme pas : échec dit, la mise à jour reste à faire, nouvel essai après le délai', async () => {
+  let t = 0, restarts = 0;
+  const logs = [];
+  const r = R.createRefresher({
+    state: async () => ({ running: true, visible: false, minimized: true }),
+    restart: async () => { restarts++; return { restarted: false, stopped: false }; },
+    busy: () => false, log: o => logs.push(o), now: () => t,
+  });
+  r.markDirty();
+  assert.equal(await r.tick(), 'échec');
+  assert.equal(r.dirty, true, 'la mise à jour n\'est pas perdue');
+  assert.equal(logs[0].ok, false);
+  assert.equal(logs[0].erreur, 'app non fermée');
+  assert.equal(await r.tick(), 'trop tôt');
+  t = R.MIN_GAP_MS;
+  assert.equal(await r.tick(), 'échec');
+  assert.equal(restarts, 2);
+});

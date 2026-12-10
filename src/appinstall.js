@@ -41,6 +41,29 @@ export function parsePortOption(argv = []) {
   const n = Number(raw);
   return validPort(n) ? n : NaN;
 }
+/** fichier datant l'écriture des réglages : l'app ne les lit qu'à son démarrage (le diagnostic voit si elle tourne depuis avant) */
+export const settingsStampFile = (fsHome = HOME_DIR) => path.join(fsHome, 'claude-app', 'reglages-poses.json');
+/** note l'heure de l'écriture des réglages (appelé après le succès du script administrateur) → chemin du fichier */
+export function writeSettingsStamp({ fsHome = HOME_DIR, port = APP_PORT, version = '', now = new Date() } = {}) {
+  const file = settingsStampFile(fsHome);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ t: now.toISOString(), port, version }) + '\n');
+  return file;
+}
+/** heure de la dernière écriture des réglages → { t, port, version }, ou null (fichier absent ou cassé) */
+export function readSettingsStamp({ fsHome = HOME_DIR } = {}) {
+  try {
+    const j = JSON.parse(fs.readFileSync(settingsStampFile(fsHome), 'utf8'));
+    if (typeof j?.t === 'string' && Number.isFinite(Date.parse(j.t))) return j;
+  } catch {}
+  // installation d'avant cet horodatage (3.64.5 et avant) : le fichier de résultat, écrit juste après les réglages, les date
+  try {
+    const r = path.join(fsHome, 'claude-app', 'resultat-installation.txt');
+    if (fs.readFileSync(r, 'utf8').replace(/^\uFEFF/, '').trim() === 'ok') return { t: fs.statSync(r).mtime.toISOString(), port: null, version: null };
+  } catch {}
+  return null;
+}
+
 export const STARTUP_NAME = 'FS-CLI passerelle (app Claude).lnk';
 export const REFRESH_NAME = 'Rafraîchir Claude (FS-CLI).lnk';
 export const REFRESH_HOTKEY = 'CTRL+ALT+R';

@@ -1,6 +1,12 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.6', items: [
+    'App Claude : `fs-cli app-install` vérifie que l’app s’est vraiment fermée avant de dire « réussi ». Si elle reste ouverte, elle garde les anciens réglages : l’installation le dit maintenant, avec quoi faire, au lieu d’annoncer 5/5 (vu le 10/12 : diagnostic tout vert, aucune demande reçue par la passerelle)',
+    '`fs-cli app-diagnostic` repère l’app ouverte depuis avant l’écriture des réglages (elle ne les lit qu’à son démarrage), même sur une installation d’avant cette version ; `--reparer` la ferme complètement et la rouvre',
+    '`fs-cli app-refresh` et la relance cachée ne disent plus « réussi » quand l’app ne s’est pas fermée : la mise à jour reste à faire et réessaie plus tard',
+    'OpenCode branché sur la passerelle (OmniRoute…) : ses outils `read`, `bash`, `edit`, `grep` et `glob` sont reconnus et traduits, et son dossier de travail est lu dans `<env>` ; GPT peut enfin travailler (issue #5)',
+  ] },
   { version: '3.64.5', items: [
     'GPT dans le terminal et le panneau VS Code : une conversation neuve ne reçoit plus que ta demande, sans les notes de FS-CLI qui le faisaient refuser (mesuré le 03/12 : GPT-6.2 lance les commandes et écrit les fichiers du premier coup, 4 fois sur 4)',
     'Compactage : celui de France Student d’abord, dans la même conversation (pas une conversation de plus sur tes 50 du jour). Avec GPT, France Student ne sait pas encore le faire : FS-CLI repart avec son résumé, mais sans ses notes, et GPT garde le fil au lieu de répondre « ne peut pas servir de moteur à un agent externe »',

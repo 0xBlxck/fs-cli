@@ -100,16 +100,17 @@ export function extractEnv(system, fallbackCwd = process.cwd(), messages = null)
       sandbox.mounts.push({ host: c.host, guest: c.guest, readOnly: false, outputs: false });
     }
   }
-  const cwd = outputs || line(sys, /^\s*-?\s*Primary working directory:\s*(.+)$/m) || fallbackCwd;
+  // « Working directory: » : OpenCode (bloc <env>), branché ici directement ou par un routeur (issue #5)
+  const cwd = outputs || line(sys, /^\s*-?\s*Primary working directory:\s*(.+)$/m) || line(sys, /^\s*Working directory:\s*(.+)$/m) || fallbackCwd;
   const plat = line(sys, /^\s*-?\s*Platform:\s*(win32|darwin|linux)\b/m)
     || (['win32', 'darwin'].includes(process.platform) ? process.platform : 'linux');
-  const git = sys.match(/Is a git repository:\s*(true|false)/);
+  const git = sys.match(/Is a git repository:\s*(true|false)/) || sys.match(/Is directory a git repo:\s*(yes|no)/);
   return {
     cwd,
     platform: plat,
     shell: line(sys, /^\s*-?\s*Shell:\s*([^\s;(]+)/m),                    // « bash », « zsh », « PowerShell »…
     osVersion: line(sys, /^\s*-?\s*OS Version:\s*(.+)$/m),
-    isGit: git ? git[1] === 'true' : false,
+    isGit: git ? git[1] === 'true' || git[1] === 'yes' : false,
     branch: sys.match(/gitStatus:[\s\S]*?Current branch:\s*(\S+)/)?.[1] || null,
     extraDirs: extraDirsOf(sys),
     pathMod: plat === 'win32' ? 'win32' : 'posix',

@@ -11,7 +11,7 @@ import { extractEnv } from './context.js';
 import { canonicalize, computeDelta, requestKey, fpAssistant, findLastIndex } from './transcript.js';
 import { openStore, pushAnchor, pushReply, atomicWrite } from './store.js';
 import { buildSend, afterSend, mergeUserTurns } from './outbound.js';
-import { collectResults, planRetry, translateResult, mcpNamed, mcpBrief, SANDBOX_SHELL, knownArtifacts } from './toolmap.js';
+import { collectResults, planRetry, translateResult, mcpNamed, mcpBrief, SANDBOX_SHELL, knownArtifacts, toolNamesOf } from './toolmap.js';
 import { Reply, wholeReply, sendError, sendJson, estimateTokens } from './anthropic.js';
 import { handleHttp, listen } from './server.js';
 import { createModels } from './models.js';
@@ -630,7 +630,7 @@ export function createGateway(deps, opts = {}) {
   async function processRequest(found, delta, reply, body, cls, turns, entry) {
     const env = extractEnv(body.system, o.cwd || process.cwd(), body.messages);
     const tools = Array.isArray(body.tools) ? body.tools : [];
-    const avail = new Set(tools.map(t => t?.name).filter(Boolean));
+    const avail = toolNamesOf(tools);                                      // OpenCode : read, bash… comptés comme Read, Bash…
     const shellTool = avail.has('Bash') ? 'Bash' : avail.has('PowerShell') ? 'PowerShell' : avail.has(SANDBOX_SHELL) ? SANDBOX_SHELL : null;
     const q = quota();
     const prefix = [];

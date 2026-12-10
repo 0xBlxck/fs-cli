@@ -360,6 +360,7 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
   }
   const res = readResult(resultFile);
   if (res !== 'ok') { err(`Réglages non écrits (${res}). Rien d'autre n'a été changé.`); return 1; }
+  try { A.writeSettingsStamp({ port, version }); } catch {}                 // daté : le diagnostic voit si l'app tourne depuis avant
   if (port !== oldPort) {                                                     // --port N : gardé pour le diagnostic, la mise à jour, la désinstallation
     A.appPort({ set: port });
     await stopAppGateway(oldPort);                                            // l'ancienne passerelle de l'app libère son port
@@ -402,17 +403,19 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
 
   // 4. l'app relancée pour prendre les réglages ; skills rangés pendant qu'elle est fermée
   out('4/5 Relance de l\'app et installation des skills…');
-  let sk;
+  let sk, appProblem = '';
   if (isWin) {
     const lockfile = path.join(thirdParty, 'lockfile');
-    await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    const st = await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    const stopped = st?.stopped === true || (st == null && !appRunning(thirdParty));   // relevé illisible : le verrou de l'app tranche
     sk = installSkillsNow({ thirdParty });
-    await runRefreshScript('start', { args: '' });
+    if (!stopped) appProblem = 'l\'app ne s\'est pas fermée : elle n\'a pas relu les réglages';
+    else if ((await runRefreshScript('start', { args: '' }))?.restarted !== true) appProblem = 'l\'app s\'est fermée mais n\'a pas pu être relancée';
   } else {
     const quit = await ctl.quit(thirdParty);
-    if (!quit) err('  l\'app ne s\'est pas fermée : quitte-la complètement puis rouvre-la pour qu\'elle prenne les réglages');
+    if (!quit) { err('  l\'app ne s\'est pas fermée : quitte-la complètement puis rouvre-la pour qu\'elle prenne les réglages'); appProblem = 'l\'app ne s\'est pas fermée : elle n\'a pas relu les réglages'; }
     sk = installSkillsNow({ thirdParty });
-    if (!(await ctl.start())) err('  l\'app n\'a pas pu être relancée : ouvre-la toi-même');
+    if (!(await ctl.start())) { err('  l\'app n\'a pas pu être relancée : ouvre-la toi-même'); if (!appProblem) appProblem = 'l\'app n\'a pas pu être relancée'; }
   }
 
   // 5. vérification : la passerelle de l'app répond-elle vraiment ? (sinon la cause, en clair, et un code de sortie non nul)
@@ -431,6 +434,13 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
   else out('  « fs-cli app-refresh » : synchronise et relance l\'app tout de suite.');
   out(`  Retour à l'app officielle : fs-cli app-uninstall${restorePath ? ` (ou ${restorePath})` : ''}`);
   if (PLAT === 'darwin') out('  Si l\'app ne voit pas les réglages : Aide › Dépannage › rapport de diagnostic (managed-config.txt), et dis-le-moi.');
+  if (appProblem) {
+    err('');
+    err(`PROBLÈME : ${appProblem}.`);
+    err('  → ferme complètement l\'app Claude (clic droit sur son icône près de l\'horloge → Quitter, ou Gestionnaire des tâches → Fin de tâche), puis rouvre-la.');
+    err('  → ou lance « fs-cli app-diagnostic --reparer » : elle la ferme et la rouvre.');
+    err('  Sans ça, elle garde les anciens réglages et la passerelle ne recevra aucune demande.');
+  }
   if (!gs.ok) {
     err('');
     err(`PROBLÈME : la passerelle de l'app ne répond pas sur ${plan.url} : ${gs.detail}.`);
@@ -438,7 +448,7 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
     err('  L\'app affichera « Impossible de joindre 127.0.0.1 » tant que ce n\'est pas réglé. État complet : fs-cli app-diagnostic');
     return 1;
   }
-  return 0;
+  return appProblem ? 1 : 0;
 }
 
 /**
@@ -499,6 +509,26 @@ export async function restartGateway(port = A.appPort()) {
 }
 
 /**
+ * App Claude fermée complètement puis rouverte (elle ne lit les réglages qu'à son démarrage).
+ * → 'ok' (fermée puis rouverte), 'ouverte' (elle ne s'est pas fermée) ou 'relance' (fermée, pas rouverte).
+ * Pour « fs-cli app-diagnostic --reparer » quand elle tourne depuis avant l'écriture des réglages.
+ */
+export async function restartClaudeApp() {
+  const thirdParty = appDirs().thirdParty;
+  if (isWin) {
+    const lockfile = path.join(thirdParty, 'lockfile');
+    const st = await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    if (st?.stopped !== true) return 'ouverte';
+    try { installPendingSkills({ thirdParty }); } catch {}
+    return (await runRefreshScript('start', { args: '' }))?.restarted === true ? 'ok' : 'relance';
+  }
+  const ctl = X.appControl(PLAT);
+  if (!(await ctl.quit(thirdParty))) return 'ouverte';
+  try { installPendingSkills({ thirdParty }); } catch {}
+  return (await ctl.start()) ? 'ok' : 'relance';
+}
+
+/**
  * passerelle de l'app arrêtée ou bloquée (« Impossible de joindre 127.0.0.1:8787 » dans l'app) : relancée comme au démarrage de
  * la session → true si elle répond. Un port seulement ouvert ne compte pas : une passerelle bloquée le tient sans répondre.
  */
@@ -536,13 +566,16 @@ export async function runAppRefresh() {
   } catch {}
   if (isWin) {
     const lockfile = path.join(thirdParty, 'lockfile');
-    await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    const st = await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+    if (st?.stopped !== true) { err('L\'app Claude ne s\'est pas fermée : ferme-la complètement (clic droit sur son icône près de l\'horloge → Quitter), puis relance « fs-cli app-refresh ».'); return 1; }
     try { installPendingSkills({ thirdParty }); } catch {}
     const r = await runRefreshScript('start', { args: '' });
-    return r?.restarted ? 0 : 1;
+    if (r?.restarted) return 0;
+    err('L\'app Claude n\'a pas pu être relancée : ouvre-la toi-même.');
+    return 1;
   }
   const ctl = X.appControl(PLAT);
-  await ctl.quit(thirdParty);
+  if (!(await ctl.quit(thirdParty))) { err('L\'app Claude ne s\'est pas fermée : ferme-la complètement, puis relance « fs-cli app-refresh ».'); return 1; }
   try { installPendingSkills({ thirdParty }); } catch {}
   return (await ctl.start()) ? 0 : 1;
 }

@@ -71,6 +71,23 @@ test('diagnose : app pas branchée → problème, avec la commande à lancer', (
   assert.ok(!d.lines.some(x => x.label === 'Modèles du sélecteur'), 'pas de comparaison sans réglages');
 });
 
+test('diagnose : app ouverte depuis avant l\'écriture des réglages → problème réparable (elle ne les lit qu\'à son démarrage)', () => {
+  const written = '2026-12-01T19:00:00.000Z';
+  const stale = facts({ settings: { ...facts().settings, t: written }, app: { installed: true, running: true, started: '2026-12-01T18:00:00.000Z' } });
+  const d = D.diagnose(stale, { now: NOW });
+  const l = d.lines.find(x => x.label === 'Réglages chargés par l\'app');
+  assert.equal(l.level, 'bad');
+  assert.match(l.detail, /tourne depuis avant l'écriture des réglages/);
+  assert.match(l.fix, /app-diagnostic --reparer/);
+  assert.deepEqual(d.repairs, ['app']);
+  assert.equal(D.staleApp(stale), true);
+  const fresh = facts({ settings: { ...facts().settings, t: written }, app: { installed: true, running: true, started: '2026-12-01T19:05:00.000Z' } });
+  assert.equal(D.staleApp(fresh), false);
+  assert.ok(!D.diagnose(fresh, { now: NOW }).lines.some(x => x.label === 'Réglages chargés par l\'app'));
+  assert.equal(D.staleApp(facts()), false, 'pas d\'horodatage : pas de fausse alerte');
+  assert.equal(D.staleApp(facts({ app: { installed: true, running: false, started: null } })), false, 'app fermée : rien à dire');
+});
+
 test('diagnose : GPT du compte absents du sélecteur (fs-cli update seul) → avertissement qui les nomme', () => {
   const d = D.diagnose(facts({ settings: { url: 'http://127.0.0.1:8787', version: '3.61.0', models: [MODELS[0]] } }), { now: NOW });
   const l = d.lines.find(x => x.label === 'Modèles du sélecteur');

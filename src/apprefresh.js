@@ -116,10 +116,11 @@ export function createRefresher(deps, { quietMs = 90_000, minGapMs = MIN_GAP_MS 
         if (deps.busy(quietMs, now())) return 'app au travail';            // requête en cours ou récente : on attend
         if (now() - lastRestart < minGapMs) return 'trop tôt';              // redémarrée il y a peu : la suite attendra (reste à faire)
         const r = await deps.restart();
-        dirty = false;
+        const ok = !!r?.restarted;
+        dirty = !ok;                                                       // échec : la mise à jour reste à faire, nouvel essai après le délai
         lastRestart = now();
-        deps.log?.({ event: 'app-refresh', ok: !!r?.restarted, avant: st.minimized ? 'réduite' : 'cachée' });
-        return r?.restarted ? 'redémarrée' : 'échec';
+        deps.log?.({ event: 'app-refresh', ok, avant: st.minimized ? 'réduite' : 'cachée', ...(ok ? {} : { erreur: r?.stopped === false ? 'app non fermée' : 'relance impossible' }) });
+        return ok ? 'redémarrée' : 'échec';
       } finally { busyTick = false; }
     },
   };
@@ -143,9 +144,10 @@ export function startAppRefresher({ thirdParty, activity, log = () => {}, everyM
     state: () => runRefreshScript('state'),
     // arrêt, puis ce qui ne se fait qu'app fermée (skills en attente…), puis relance cachée
     restart: async () => {
-      await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+      const st = await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
+      if (st?.stopped !== true) return { restarted: false, stopped: false };   // encore ouverte : la relancer ne servirait à rien
       try { await onStopped?.(); } catch {}
-      return runRefreshScript('start');
+      return (await runRefreshScript('start')) || { restarted: false, stopped: true };
     },
     busy: (q, t) => activity.busy(q, t),
     log,

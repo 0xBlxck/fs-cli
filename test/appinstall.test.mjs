@@ -22,6 +22,25 @@ test('modèles Claude du compte → sélecteur de l\'app (un par famille par dé
   assert.equal(A.claudeModelsFrom(null).length, 3, 'liste illisible : les trois modèles connus');
 });
 
+test('horodatage des réglages : écrit, relu ; fichier absent ou cassé → résultat de l\'installation (3.64.5), sinon null', () => {
+  const home = path.join(tmp, 'stamp');
+  assert.equal(A.readSettingsStamp({ fsHome: home }), null);
+  A.writeSettingsStamp({ fsHome: home, port: 8787, version: '9.9.9', now: new Date('2026-12-01T20:00:00.000Z') });
+  assert.deepEqual(A.readSettingsStamp({ fsHome: home }), { t: '2026-12-01T20:00:00.000Z', port: 8787, version: '9.9.9' });
+  fs.writeFileSync(A.settingsStampFile(home), 'cassé');
+  assert.equal(A.readSettingsStamp({ fsHome: home }), null);
+  // installation d'avant l'horodatage : le fichier de résultat date l'écriture, donc le diagnostic marche dès la 3.64.6
+  const rf = path.join(home, 'claude-app', 'resultat-installation.txt');
+  fs.writeFileSync(rf, '\uFEFFok\n');
+  const when = new Date('2026-12-01T18:30:00.000Z');
+  fs.utimesSync(rf, when, when);
+  const old = A.readSettingsStamp({ fsHome: home });
+  assert.equal(old.port, null);
+  assert.ok(Math.abs(Date.parse(old.t) - when.getTime()) < 2000, old.t);
+  fs.writeFileSync(rf, 'erreur');
+  assert.equal(A.readSettingsStamp({ fsHome: home }), null, 'résultat d\'un échec : jamais pris pour une écriture');
+});
+
 test('plan : réglages complets de l\'app, programme de ligne d\'état sous Program Files, passerelle sans fenêtre', () => {
   const home = path.join(tmp, 'fshome');
   const p = A.planInstall({ fsHome: home, node: 'C:\\Program Files\\nodejs\\node.exe', cliJs: 'C:\\fs\\cli.js', token: 'jeton', version: '9.9.9',
