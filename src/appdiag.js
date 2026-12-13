@@ -80,7 +80,10 @@ export const suggestPort = (ranges, port = 8787) => [18787, 28787, 9787, 7787].f
 export function staleApp(f) {
   const t = f?.settings?.t ? Date.parse(f.settings.t) : NaN;
   const s = f?.app?.started ? Date.parse(f.app.started) : NaN;
-  return Number.isFinite(t) && Number.isFinite(s) && s < t;
+  // macOS, Linux : heure de départ à la seconde près (ps lstart) ; l'app lancée par app-install DANS la seconde de l'écriture
+  // passait pour « ouverte depuis avant » (vu en vrai sous Linux le 13/12 : 22:27:49 contre 22:27:49,31)
+  const tol = f?.app?.precisionS ? 999 : 0;
+  return Number.isFinite(t) && Number.isFinite(s) && s + tol < t;
 }
 
 const isGatewayCmd = cmd => /\bgateway\b/.test(String(cmd || '')) && /cli\.js|fs-cli/i.test(String(cmd || ''));
@@ -446,7 +449,7 @@ export async function collectFacts({ platform = process.platform } = {}) {
       f.app = { installed: await ctl.present(), running: !!pid };
       if (pid) {
         const d = new Date((await run('ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim());
-        if (!Number.isNaN(d.getTime())) f.app.started = d.toISOString();
+        if (!Number.isNaN(d.getTime())) { f.app.started = d.toISOString(); f.app.precisionS = true; }
       }
     } catch {}
   }

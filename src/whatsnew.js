@@ -1,6 +1,9 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.11', items: [
+    'App Claude sous Linux et macOS : `fs-cli app-diagnostic` ne dit plus à tort « l’app tourne depuis avant l’écriture des réglages » quand `app-install` vient de la lancer (l’heure de départ n’y est connue qu’à la seconde près). Vérifié en vrai avec l’app Claude officielle pour Linux : réglages, passerelle en service systemd, mode France Student, diagnostic tout vert',
+  ] },
   { version: '3.64.10', items: [
     'Connecteurs, terminal seul (sans app ni Claude Code ouverts) : la fenêtre d’accord « Autoriser / Toujours / Refuser » s’affiche enfin. Depuis la 3.64.8 elle restait invisible et l’action était refusée au bout du délai',
     'Fenêtre « FS-CLI : installation » (Windows) : ce qui est installé ou pas, élément par élément (Node.js, FS-CLI, compte France Student, panneau des éditeurs, app Claude, connecteurs pour GPT), avec un bouton pour installer ou réparer chacun et « Tout installer / réparer ». Elle s’ouvre à la fin de l’installeur et depuis le menu Démarrer (« FS-CLI (installation) ») ; `fs-cli installation` montre la même liste dans le terminal sous Mac et Linux',

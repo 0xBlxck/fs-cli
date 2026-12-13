@@ -86,6 +86,10 @@ test('diagnose : app ouverte depuis avant l\'écriture des réglages → problè
   assert.ok(!D.diagnose(fresh, { now: NOW }).lines.some(x => x.label === 'Réglages chargés par l\'app'));
   assert.equal(D.staleApp(facts()), false, 'pas d\'horodatage : pas de fausse alerte');
   assert.equal(D.staleApp(facts({ app: { installed: true, running: false, started: null } })), false, 'app fermée : rien à dire');
+  // macOS / Linux : départ connu à la seconde près → lancée dans la même seconde que l'écriture = à jour (vu sous Linux le 13/12)
+  const sameSecond = facts({ settings: { t: '2026-12-13T21:27:49.314Z' }, app: { installed: true, running: true, started: '2026-12-13T21:27:49.000Z', precisionS: true } });
+  assert.equal(D.staleApp(sameSecond), false);
+  assert.equal(D.staleApp({ ...sameSecond, app: { ...sameSecond.app, started: '2026-12-13T21:27:48.000Z' } }), true, 'une seconde avant : vraiment ouverte avant');
 });
 
 test('diagnose : GPT du compte absents du sélecteur (fs-cli update seul) → avertissement qui les nomme', () => {
