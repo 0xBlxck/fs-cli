@@ -512,6 +512,8 @@ export async function realDeps() {
     chatContext: async id => { const r = await api.requestJson('GET', `/chats/${encodeURIComponent(id)}/context`); return r.status === 200 ? r.data : null; },
     uploadFile: api.uploadFile,
     cancelStream: api.cancelStream,
+    /** titre d'une conversation du site (PATCH /chats/{id}, comme le site et /rename) */
+    renameChat: api.renameChat,
     /** après un 403 du pare-feu : réseau bloqué ou contenu refusé ? (petite requête sans contenu) */
     probe: () => api.firewallProbe(),
     fetchAgentsFull: api.fetchAgentsFull,
@@ -735,7 +737,9 @@ export async function runGatewayCmd(argv, io = {}) {
   if (!(await h.token())) h.err('Pas encore de session France Student : lance fs-cli --login dans un autre terminal (inutile de redémarrer la passerelle).\n');
   if (o.project && !(await h.project(o.project))) h.err(`Projet France Student « ${o.project} » inaccessible : les conversations sont rangées comme d'habitude.\n`);
 
-  const file = await h.openLog(logFile(), { debugDir: o.debug ? path.join(GW_DIR(), 'debug') : null });
+  const file0 = await h.openLog(logFile(), { debugDir: o.debug ? path.join(GW_DIR(), 'debug') : null });
+  // demandes notées avec le port de cette passerelle : le diagnostic de l'app ne compte qu'elles (fs-cli claude écrit dans le même journal)
+  const file = Object.assign(Object.create(file0), { line: obj => file0.line(obj && (obj.event === 'request' || obj.event === 'local') ? { ...obj, port } : obj) });
   // vraie passerelle (pas les tests) : une erreur que rien ne rattrape est notée dans le journal au lieu de l'arrêter en silence
   if (!Object.keys(io).length) (await import('./guard.js')).installCrashGuard({ log: obj => file.line(obj) });
   // activité de la passerelle (requêtes du modèle en cours ou récentes) : le rafraîchissement de l'app Claude attend qu'elle soit au repos
@@ -800,7 +804,22 @@ export async function runGatewayCmd(argv, io = {}) {
           launch: () => AU.launchAutoUpdate({ cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), home: HOME_DIR }),
           ask: version => AU.askUpdate({ version, home: HOME_DIR }),
         });
-        stopSync = () => { stopLoop(); refresher.stop(); stopAuto(); };
+        // fs-cli connecteurs-gpt activé : connecteurs du PC remis en marche à chaque démarrage de la passerelle (tunnel, inscriptions)
+        let stopRemote = () => {};
+        try {
+          const RM = await import('../remotemcp.js');
+          const rst = RM.readState(HOME_DIR);
+          let other = false; try { other = !!rst.pid && rst.pid !== process.pid && process.kill(rst.pid, 0); } catch {}
+          if (rst.enabled && !other) {
+            const { McpManager } = await import('../mcp.js');
+            const os = await import('node:os');
+            const mgr = new McpManager({ cwd: os.homedir() });
+            RM.runConnecteursGpt({ home: HOME_DIR, cwd: os.homedir(), request: api.requestJson, manager: () => mgr, log: o2 => file.line(o2) })
+              .then(r => { RM.writeState(HOME_DIR, { ...RM.readState(HOME_DIR), pid: process.pid }); stopRemote = () => { r.stop().catch(() => {}); mgr.closeAll().catch(() => {}); }; })
+              .catch(e => file.line({ event: 'connecteurs-gpt', erreur: e.code === 'NO_TUNNEL' ? 'cloudflared introuvable' : e.message }));
+          }
+        } catch (e) { file.line({ event: 'connecteurs-gpt', erreur: e.message }); }
+        stopSync = () => { stopLoop(); refresher.stop(); stopAuto(); stopRemote(); };
         file.line({ event: 'app-sync', démarrée: true });
         // retour à l'app officielle en un clic (menu Démarrer), pour ceux qui ont installé avant ce raccourci
         pend.ensureRestoreShortcut().then(made => { if (made) file.line({ event: 'raccourci', retour: 'créé' }); }).catch(() => {});
@@ -844,7 +863,9 @@ export async function runGateway(argv) {
   const { createLog } = await import('./log.js');
   const { fileURLToPath } = await import('node:url');
   const glog = createLog(path.join(GW_DIR(), 'garde.log'), { maxBytes: 512 * 1024 });
-  const code = await K.runKeeper(choice.argv, { cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), log: obj => glog.line(obj) });
+  const C = await import('../config.js');
+  const code = await K.runKeeper(choice.argv, { cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), log: obj => glog.line(obj),
+    session: C.TOKEN_FROM_ENV ? C.TOKEN : null });
   glog.close();
   return process.exit(code);
 }

@@ -12,6 +12,7 @@ import { documentFileName, htmlDocumentName, fallbackDocumentName, cleanText } f
 import { clipMiddle, commandOutput, condenseTestOutput, shares } from '../output.js';
 import { prettifyIfMinified, PRETTY_NOTE } from '../prettify.js';
 import { sensitivePathReason } from '../permissions.js';
+import { officeText, OFFICE_EXT, OLD_OFFICE_EXT } from '../officetext.js';
 
 export { condenseTestOutput };
 
@@ -42,11 +43,12 @@ const firstSentence = d => { const t = String(d || '').replace(/\s+/g, ' ').trim
 
 /** « claude-tool Nom {json} » → { name, arg } ; null si ce n'est pas une commande claude-tool */
 export function parseClaudeTool(command) {
-  const m = /^\s*claude-tool\s+(\S+)(?:\s+([\s\S]*))?$/.exec(String(command || ''));
+  const { rest, waitMs } = stripLeadIn(command);                                         // « cd … && claude-tool … » (fs-mcp)
+  const m = /^\s*claude-tool\s+(\S+)(?:\s+([\s\S]*))?$/.exec(rest);
   if (!m) return null;
   let arg = (m[2] || '').trim();
   if (/^'[\s\S]*'$/.test(arg) || /^"\{[\s\S]*\}"$/.test(arg)) arg = arg.slice(1, -1);   // JSON entouré de guillemets de shell
-  return { name: m[1], arg };
+  return { name: m[1], arg, ...(waitMs ? { waitMs } : {}) };
 }
 
 /** Liste des outils de Claude Code utilisables par claude-tool (texte pour le modèle). limit : nombre de lignes au plus. */
@@ -90,14 +92,36 @@ function shellWords(s) {
   return out;
 }
 
-/** « fs-mcp … » (fs-mcp, fs-mcp.cmd, chemin vers fs-mcp ou mcp-cli.js) → { sub, args:[mots], raw } ; null sinon */
+/**
+ * Préfixes sans effet devant fs-mcp / claude-tool (« cd dossier && », « sleep 16; ») → { rest, waitMs }. Sans ça la commande
+ * partait telle quelle dans le shell (Linux isolé de Cowork) : « fs-mcp: command not found » (vu le 13/12 avec Canva : le
+ * modèle attendait la fin d'une tâche Canva par « sleep 16; fs-mcp call Canva get-create-design-async-job … »).
+ * La pause demandée est rendue par la passerelle (waitMs), plafonnée par l'appelant.
+ */
+export function stripLeadIn(command) {
+  let s = String(command || ''), waitMs = 0;
+  const re = /^\s*(?:(?:cd|Set-Location)(?:\s+\/d)?\s+(?:'[^']*'|"[^"]*"|[^\s;&|]+)|(?:sleep|Start-Sleep(?:\s+-Seconds)?)\s+(\d{1,4}(?:\.\d+)?)s?)\s*(?:&&|;)\s*/i;
+  for (let i = 0; i < 8; i++) {
+    const m = re.exec(s);
+    if (!m) break;
+    if (m[1]) waitMs += Number(m[1]) * 1000;
+    s = s.slice(m[0].length);
+  }
+  return { rest: s, waitMs };
+}
+
+/** « fs-mcp … » (fs-mcp, fs-mcp.cmd, chemin vers fs-mcp ou mcp-cli.js) → { sub, args:[mots], raw, waitMs } ; null sinon */
 export function parseFsMcp(command) {
-  const m = /^\s*(?:"[^"]*(?:fs-mcp(?:\.cmd)?|mcp-cli\.js)"|\S*(?:fs-mcp(?:\.cmd)?|mcp-cli\.js))\s+(call|list|ls|tools)\b\s*([\s\S]*)$/i.exec(String(command || ''));
+  const { rest, waitMs } = stripLeadIn(command);
+  const m = /^\s*(?:"[^"]*(?:fs-mcp(?:\.cmd)?|mcp-cli\.js)"|\S*(?:fs-mcp(?:\.cmd)?|mcp-cli\.js))\s+(call|list|ls|tools)\b\s*([\s\S]*)$/i.exec(rest);
   if (!m) return null;
-  return { sub: m[1].toLowerCase(), raw: m[2], args: shellWords(m[2]) };
+  return { sub: m[1].toLowerCase(), raw: m[2], args: shellWords(m[2]), ...(waitMs ? { waitMs } : {}) };
 }
 
 const mcpServerOf = name => (/^mcp__(.+?)__/.exec(name) || [])[1] || null;
+/** serveurs MCP de l'app elle-même (Cowork, plugins, tâches planifiées…) : jamais présentés comme des connecteurs de l'utilisateur
+ *  (vu le 12/12 : « Le connecteur cowork est bien activé, mais les modèles GPT… » parce que « cowork » figurait dans un chemin) */
+export const APP_MCP_SERVERS = ['cowork', 'plugins', 'skills', 'session_info', 'workspace', 'scheduled-tasks'];
 const normServer = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
 /** serveurs MCP présents dans les outils de Claude Code → Map(nom → [outils]) */
 export function mcpServers(tools) {
@@ -173,7 +197,13 @@ export function fsMcpUse(cmd, tools, { readFile = null } = {}) {
 /** Serveurs MCP nommés par l'utilisateur dans sa demande (« avec le mcp leboncoin », « dans Roblox Studio ») */
 export function mcpNamed(text, tools) {
   const low = ` ${String(text || '').toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ')} `;
-  return [...mcpServers(tools).keys()].filter(s => {
+  const map = mcpServers(tools);
+  // connecteurs relayés par FS-CLI derrière un serveur unique (plug-in « mes-connecteurs ») : outils « deepwiki__outil »
+  const sub = s => [...new Set((map.get(s) || []).map(x => /^([a-z0-9][a-z0-9-]{1,39})__/i.exec(x.name.slice(`mcp__${s}__`.length))?.[1]).filter(Boolean))];
+  const hit = name => { const w = String(name).toLowerCase().split(/[^a-z0-9]+/).filter(x => x.length >= 3); return w.length > 0 && (low.includes(` ${w.join(' ')} `) || low.includes(` ${w.join('')} `)); };
+  return [...map.keys()].filter(s => {
+    if (APP_MCP_SERVERS.includes(s)) return false;
+    if (sub(s).some(hit)) return true;
     const words = s.toLowerCase().replace(/^claude_ai_/, '').split(/[^a-z0-9]+/).filter(w => w.length >= 3);
     const joined = words.join(' ');
     return joined && (low.includes(` ${joined} `) || low.includes(` ${words.join('')} `));
@@ -318,7 +348,7 @@ const refused = msg => Object.assign(new Error(msg), { refused: true });
  * (dossier principal, dossiers ajoutés, dossiers montés de Cowork), jamais un chemin sensible (clés SSH, identifiants, système),
  * 1 Mo au plus (un gros fichier bloquait la passerelle). → (chemin) → texte ; lève une erreur claire sinon (refused: true).
  */
-export function mcpFileReader(env, { fsImpl = fs } = {}) {
+export function mcpFileReader(env, { fsImpl = fs, max = MCP_FILE_MAX, binary = false, purpose = 'un outil MCP' } = {}) {
   const M = P(env);
   const roots = [env?.cwd, ...(env?.extraDirs || []), ...(env?.sandbox?.mounts || []).map(m => m.host)].filter(Boolean).map(r => M.resolve(r));
   const inside = (a, root) => { const r = M.relative(root, a); return r === '' || (!!r && !r.startsWith('..') && !M.isAbsolute(r)); };
@@ -329,13 +359,13 @@ export function mcpFileReader(env, { fsImpl = fs } = {}) {
     const abs = absPath(p, env);
     const real = realOf(abs);
     const why = sensitivePathReason(abs) || (real !== abs ? sensitivePathReason(real) : null);
-    if (why) throw refused(`${why} : la passerelle ne l'envoie pas à un outil MCP`);
+    if (why) throw refused(`${why} : la passerelle ne l'envoie pas à ${purpose}`);
     const ok = x => roots.some(r => inside(x, r) || inside(x, realOf(r)));
     if (!ok(abs) || !ok(real)) throw refused(`hors des dossiers de travail de la session (${roots.join(', ') || 'aucun'}) : mets le fichier dans le dossier de travail, ou passe la valeur directement`);
     const st = fsImpl.statSync(real);
     if (!st.isFile()) throw refused('ce n\'est pas un fichier');
-    if (st.size > MCP_FILE_MAX) throw refused(`fichier de ${Math.round(st.size / 1024)} Ko : 1 Mo au plus pour une valeur d'outil MCP`);
-    return fsImpl.readFileSync(real, 'utf8');
+    if (st.size > max) throw refused(`fichier de ${Math.round(st.size / 1024)} Ko : ${Math.round(max / 1048576)} Mo au plus pour ${purpose}`);
+    return binary ? fsImpl.readFileSync(real) : fsImpl.readFileSync(real, 'utf8');
   };
 }
 
@@ -517,6 +547,10 @@ function mapUse(name, a, ctx, avail, shell) {
     case 'list_directory': return listUse(a, ctx, avail, shell);
     case 'read_file': {
       const abs = absPath(a.path, env);
+      // document de bureau (Word, Excel, PowerPoint, OpenDocument, RTF) : l'outil Read ne sait pas le lire, et France Student le
+      // refuse aux modèles Claude (vérifié le 12/12) → la passerelle en extrait le texte (src/officetext.js), lu par tous les modèles
+      const docExt = (String(abs).match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
+      if ((OFFICE_EXT.has(docExt) || OLD_OFFICE_EXT.has(docExt)) && ctx.fsExists?.(abs)) return { local: { output: '', isError: false, attach: { path: abs, ext: docExt } } };
       if (ctx.fsStat?.(abs)?.isDirectory?.()) return listUse({ path: a.path }, ctx, avail, shell);
       if (!avail.has('Read')) return null;
       const s = posInt(a.start_line), e = posInt(a.end_line);
@@ -595,7 +629,7 @@ export function planToolUses(calls, ctx) {
   const avail = availOf(ctx);
   const shell = shellOf(ctx, avail);
   const uses = [], pending = [], synthetic = [], seen = new Set();
-  let emitted = 0;
+  let emitted = 0, waitMs = 0;
   for (const call of calls || []) {
     const callId = String(call.callId ?? call.call_id ?? call.id ?? '');
     const args = parseArgs(call.arguments ?? call.args);
@@ -614,6 +648,7 @@ export function planToolUses(calls, ctx) {
       p.ccId = fsId(ctx.chatId, callId);
       Object.assign(p, { ccName: r.name, input: r.input, claudeTool: true });
       uses.push({ id: p.ccId, name: r.name, input: r.input });
+      waitMs = Math.max(waitMs, (fm || ct).waitMs || 0);       // « sleep 16; fs-mcp … » : pause rendue par la passerelle
       emitted++;
       continue;
     }
@@ -637,7 +672,7 @@ export function planToolUses(calls, ctx) {
     emitted++;
   }
   showWrites(pending, ctx, avail, uses, synthetic);
-  return { uses, pending, synthetic };
+  return { uses, pending, synthetic, ...(waitMs ? { waitMs } : {}) };
 }
 
 /** Nom de fichier d'un document du site : documentFileName, sinon page HTML (index.html si libre, d'après ctx.fsExists). */
@@ -755,6 +790,42 @@ function showWrites(pending, ctx, avail, uses, synthetic) {
     uses.push({ id, name: PRESENT_TOOL, input: { files: [...new Set(cards)].slice(0, 12).map(file_path => ({ file_path })) } });
     synthetic.push({ ccId: id, purpose: 'present', path: cards[0], name: P_.basename(cards[0]), title: '' });
   }
+}
+
+/**
+ * Cowork, réponse finale : fichiers du dossier des livrables créés ou modifiés depuis `since` (par une commande : python-docx,
+ * libreoffice…) → carte « fichier » dans l'app (present_files). Avant, seuls les write_file en avaient une : un .docx ou un .pdf
+ * créé par une commande restait caché dans ~/Library sur Mac (vu le 10/12, « je ne trouve ni le pdf ni le docx »).
+ * seen : chemins déjà présentés (chemin → mtime). → { uses, synthetic, files }
+ */
+export function presentNewOutputs(ctx, since, seen = {}) {
+  const none = { uses: [], synthetic: [], files: [] };
+  const env = ctx.env;
+  if (!env?.sandbox || !availOf(ctx).has(PRESENT_TOOL) || !Number.isFinite(since)) return none;
+  const outputs = env.sandbox.mounts.find(m => m.outputs && !m.readOnly)?.host;
+  if (!outputs) return none;
+  const F = ctx.fsImpl || fs, M = P(env), found = [];
+  const walk = (dir, depth) => {
+    let entries = [];
+    try { entries = F.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (e.name.startsWith('.') || e.name === 'node_modules' || e.name === '__pycache__') continue;
+      const full = M.join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 2) walk(full, depth + 1); continue; }
+      if (!e.isFile() || /\.(tmp|lock|pyc)$|^~\$/i.test(e.name)) continue;
+      let st; try { st = F.statSync(full); } catch { continue; }
+      if (st.mtimeMs > since && seen[full] !== st.mtimeMs && seen[full] !== true) found.push({ full, mtime: st.mtimeMs });   // true : déjà en carte (write_file)
+    }
+  };
+  walk(outputs, 0);
+  if (!found.length) return none;
+  const files = found.sort((a, b) => a.mtime - b.mtime).slice(-12);
+  const id = synthId('present');
+  return {
+    uses: [{ id, name: PRESENT_TOOL, input: { files: files.map(f => ({ file_path: f.full })) } }],
+    synthetic: [{ ccId: id, purpose: 'present', path: files[0].full, name: M.basename(files[0].full), title: '', names: files.map(f => M.basename(f.full)) }],
+    files,
+  };
 }
 
 /**
@@ -906,6 +977,12 @@ function contentOf(block, p, env) {
       const name = base && !images.length ? base : `image-${images.length + 1}.${extOf(src.media_type)}`;
       images.push({ name, media_type: src.media_type || 'image/png', data: src.data || '' });
       parts.push(`[image jointe : ${name}]`);
+    } else if (b?.type === 'document' && b.source?.type === 'base64' && b.source.data) {
+      // PDF lu par un outil (Read) : téléversé comme une image, France Student le fait lire au modèle (avant : « non transmis »,
+      // le modèle ne voyait que le nom et la taille, vu le 10/12 sur Mac)
+      const base = p?.path && /\.pdf$/i.test(p.path) ? P(env).basename(p.path) : `document-${images.length + 1}.pdf`;
+      images.push({ name: base, media_type: b.source.media_type || 'application/pdf', data: b.source.data, doc: true });
+      parts.push(`[document joint : ${base}]`);
     } else if (b?.type === 'document') parts.push('[document PDF non transmis]');
   }
   return { text: parts.join('\n'), images };
@@ -1037,6 +1114,19 @@ export async function collectResults(pending, resultsById, ctx = {}) {
   for (const p of pending || []) {
     const prev = (ctx.partial || []).find(r => r.callId === p.callId);
     if (prev) { out.push({ callId: p.callId, output: prev.output, isError: !!prev.isError }); continue; }
+    if (p.local?.attach) {                                              // document de bureau : son texte, extrait par la passerelle
+      const { path: file, ext } = p.local.attach;
+      const name = P(ctx.env || { pathMod: 'posix' }).basename(file);
+      let output, isError = false;
+      try {
+        if (OLD_OFFICE_EXT.has(ext)) throw new Error(`${name} est au format d'avant 2007 (.${ext}), illisible sans logiciel de bureau : demande à l'utilisateur de l'enregistrer en .${ext}x ou en PDF, puis relis-le.`);
+        const text = officeText(mcpFileReader(ctx.env, { fsImpl: ctx.fsImpl || fs, max: DOC_MAX, binary: true, purpose: 'le modèle' })(file), ext);
+        if (!text) throw new Error(`${name} : aucun texte lisible (document vide, protégé par mot de passe, ou fait seulement d'images).`);
+        output = `Contenu texte de ${name} (extrait par FS-CLI, sans les images ni la mise en page) :\n\n${text}`;
+      } catch (e) { output = String(e?.message || e); isError = true; }
+      out.push({ callId: p.callId, output, isError });
+      continue;
+    }
     if (p.local) { out.push({ callId: p.callId, output: p.local.output, isError: !!p.local.isError }); continue; }
     const r = p.ccId ? resultOf(resultsById, p.ccId) : null;
     if (!r) { out.push({ callId: p.callId, output: LOCAL.notRun, isError: true }); continue; }
@@ -1047,7 +1137,7 @@ export async function collectResults(pending, resultsById, ctx = {}) {
     let output = t.output;
     for (const img of t.images) {
       const id = imagesLeft > 0 ? await upload(img, ctx) : null;
-      if (id) { files.push(id); imagesLeft--; } else output = output.replace(`[image jointe : ${img.name}]`, `[image non transmise : ${img.name}]`);
+      if (id) { files.push(id); imagesLeft--; } else output = img.doc ? output.replace(`[document joint : ${img.name}]`, `[document non transmis : ${img.name}]`) : output.replace(`[image jointe : ${img.name}]`, `[image non transmise : ${img.name}]`);
     }
     const item = { callId: p.callId, output, isError: t.isError };
     if (p.ccName === 'Read' && !t.isError) item._read = p.path;
@@ -1057,6 +1147,8 @@ export async function collectResults(pending, resultsById, ctx = {}) {
   const toolResults = budget(out, { per: ctx.per, total: ctx.total, readSet: ctx.readSet, env: ctx.env });
   return { toolResults, files, notes, retry };
 }
+
+const DOC_MAX = 20 * 1024 * 1024;
 
 /** Téléverse une image (Files v2) ; null en cas d'échec (jamais d'exception). */
 async function upload(img, ctx) {

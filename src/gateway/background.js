@@ -23,18 +23,31 @@ const oneLine = (s, max) => { const t = String(s ?? '').replace(/\s+/g, ' ').tri
 const baseName = p => String(p ?? '').split(/[\\/]/).filter(Boolean).pop() || String(p ?? '');
 const TRAILING_PUNCT = /[\s.,;:!?…·\-–—"'«»()[\]{}]+$/u;
 
-/** Titre local : 6 premiers mots, ponctuation finale retirée, majuscule initiale, 60 caractères au plus. */
+// fichiers joints dans l'app (« <uploaded_files><file><file_path>TD brief.pdf</file_path>… ») : jamais de balises dans le titre ;
+// sans autre texte, le nom du fichier (vu le 10/12 sur Mac : titre « <uploaded_files> <file><file_path>TD brief… »)
+function titleSource(text) {
+  const raw = splitReminders(text).clean;
+  const files = [...raw.matchAll(/<file_path>\s*([^<]+?)\s*<\/file_path>/g)].map(m => baseName(m[1]).replace(/\.[a-z0-9]{1,5}$/i, ''));
+  const rest = raw.replace(/<uploaded_files>[\s\S]*?(?:<\/uploaded_files>|$)/g, ' ').replace(/<\/?[a-z_][\w-]*>/gi, ' ').trim();
+  return rest || files.join(', ');
+}
+
+// mots outils en fin de titre coupé (« Fais-moi un site pour le », audit du 12/12) : retirés
+const DANGLING = /\s+(?:(?:de|du|des|d'|le|la|les|l'|un|une|à|au|aux|et|ou|pour|avec|sans|sur|dans|en|par|que|qui|mon|ma|mes|ton|ta|tes|son|sa|ses|ce|cet|cette|the|a|an|of|to|for|with|and|or|in|on|my|your))+$/iu;
+const trimTitle = s => { let t = s.replace(TRAILING_PUNCT, ''); for (let i = 0; i < 4 && DANGLING.test(t) && t.replace(DANGLING, '').trim(); i++) t = t.replace(DANGLING, '').replace(TRAILING_PUNCT, ''); return t; };
+
+/** Titre local : 6 premiers mots, ponctuation et mots outils finaux retirés, majuscule initiale, 60 caractères au plus. */
 export function localTitle(text) {
-  const clean = splitReminders(text).clean;
-  let t = words(clean, 6).join(' ').replace(TRAILING_PUNCT, '');
-  if (t.length > 60) t = t.slice(0, 60).replace(TRAILING_PUNCT, '');
+  const clean = titleSource(text);
+  let t = trimTitle(words(clean, 6).join(' '));
+  if (t.length > 60) t = trimTitle(t.slice(0, 60));
   if (!t) return 'Nouvelle session';
   return t.charAt(0).toLocaleUpperCase('fr-FR') + t.slice(1);
 }
 
 /** Nom kebab-case : 6 premiers mots, sans accents ; 'session' si vide. */
 export function localSlug(text) {
-  const s = words(splitReminders(text).clean, 6).join(' ').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  const s = words(titleSource(text), 6).join(' ').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/, '');
   return s || 'session';
 }
@@ -142,11 +155,35 @@ function toolLabel(text) {
   return 'Action terminée';
 }
 
-function webPage(text) {
-  const m = String(text ?? '').match(/Web page content:\n---\n([\s\S]*?)\n---\n/);
-  const page = (m ? m[1] : String(text ?? '')).trim();
-  return (page.length > WEB_FETCH_MAX ? page.slice(0, WEB_FETCH_MAX) + '\n[…]' : page)
-    + '\n\n(Résumé non disponible : contenu brut de la page.)';
+const normWords = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter(w => w.length >= 4);
+
+/**
+ * WebFetch (requête secondaire de Claude Code : page + consigne) répondu sur place, sans conversation France Student. Page
+ * longue : le début, puis les passages qui parlent de la consigne, dans l'ordre de la page (avant : les 8 000 premiers
+ * caractères seulement, l'information cherchée plus bas était perdue).
+ */
+export function webPage(text) {
+  const s = String(text ?? '');
+  const m = s.match(/Web page content:\n---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  const page = (m ? m[1] : s).trim();
+  if (page.length <= WEB_FETCH_MAX) return page + '\n\n(Résumé non disponible : contenu brut de la page.)';
+  const want = new Set(normWords(m?.[2] || ''));
+  const head = 1500;
+  const paras = page.slice(head).split(/\n\s*\n|(?<=\n)(?=#{1,6} )/).map((p, i) => ({ p: p.trim(), i })).filter(x => x.p);
+  const score = x => { const ws = normWords(x.p); return ws.length ? ws.filter(w => want.has(w)).length / Math.sqrt(ws.length) : 0; };
+  let room = WEB_FETCH_MAX - head;
+  const keep = new Set();
+  if (want.size) for (const x of paras.map(x => ({ ...x, s: score(x) })).filter(x => x.s > 0).sort((a, b) => b.s - a.s)) {
+    const p = x.p.length > 2000 ? x.p.slice(0, 2000) + '…' : x.p;
+    if (p.length + 6 > room) continue;
+    keep.add(x.i); x.p = p; room -= p.length + 6;
+    paras[x.i] = x;
+  }
+  if (!keep.size) return page.slice(0, WEB_FETCH_MAX) + '\n[…]\n\n(Résumé non disponible : contenu brut de la page.)';
+  const parts = [page.slice(0, head).trimEnd()];
+  let last = -1;
+  for (const x of paras) if (keep.has(x.i)) { parts.push(x.i === last + 1 ? x.p : '[…]\n' + x.p); last = x.i; }
+  return parts.join('\n\n') + '\n[…]\n\n(Résumé non disponible : début de la page, puis les passages liés à la demande, dans l\'ordre de la page.)';
 }
 
 function textFor(cls, body, ctx, turns) {

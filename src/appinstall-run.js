@@ -75,10 +75,12 @@ async function elevated(script, name) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${name}.ps1`);
   fs.writeFileSync(file, '﻿' + script, 'utf8');
-  const runner = `try { $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','"${file.replace(/'/g, "''")}"'; "code=$($p.ExitCode)" } catch { "refusé" }`;
+  const runner = `try { $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','"${file.replace(/'/g, "''")}"'; "code=$($p.ExitCode)" } catch { "ADMIN_REFUSE" }`;
   const r = await powershell(runner);
   try { fs.rmSync(file, { force: true }); } catch {}
-  return /refusé/.test(r.stdout) ? 'refusé' : 'lancé';
+  // repère SANS accent : PowerShell 5.1 écrit dans la page de code de la console, « refusé » arrivait en « refus� » et le refus
+  // (ou la fenêtre d'accord laissée 2 min sans réponse) finissait en « Réglages non écrits (pas de résultat) » (vu le 13/12)
+  return /ADMIN_REFUSE/.test(r.stdout) ? 'refusé' : 'lancé';
 }
 
 /** macOS, Linux : lance un script bash avec les droits administrateur (mot de passe du système, pkexec ou sudo) */
@@ -203,7 +205,8 @@ export function webSearchChoice({ set = null } = {}) {
 }
 
 async function appPresentWin() {
-  const r = await powershell(`(Get-StartApps | Where-Object { $_.AppID -eq '${APP_ID}' } | Measure-Object).Count`);
+  // app du Microsoft Store, ou installée avec l'installeur .exe (%LOCALAPPDATA%\AnthropicClaude) : avant, seule la 1re était vue
+  const r = await powershell(`(Get-StartApps | Where-Object { $_.AppID -eq '${APP_ID}' } | Measure-Object).Count + [int](Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AnthropicClaude\\claude.exe'))`);
   return Number(r.stdout.trim()) > 0;
 }
 
@@ -353,10 +356,10 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
   try { fs.rmSync(resultFile, { force: true }); } catch {}
   if (isWin) {
     out('1/5 Réglages de l\'app (Windows va te demander l\'accord administrateur)…');
-    if ((await elevated(A.elevatedInstallScript({ ...plan, resultFile }), 'installation-admin')) === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
+    if ((await elevated(A.elevatedInstallScript({ ...plan, resultFile }), 'installation-admin')) === 'refusé') { err('Accord administrateur refusé (ou fenêtre d\'accord laissée sans réponse 2 minutes) : rien n\'a été changé. Relance la commande et clique « Oui ».'); return 1; }
   } else {
     out(`1/5 Réglages de l'app (${PLAT === 'darwin' ? 'macOS va te demander ton mot de passe' : 'ton mot de passe administrateur va être demandé'}) : ${X.POLICY_FILE[PLAT]}…`);
-    if ((await elevatedPosix(X.installScript({ platform: PLAT, values: plan.values, backupFile: plan.backupFile, files: plan.files, programDir: plan.programDir, resultFile }), 'installation-admin')) === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
+    if ((await elevatedPosix(X.installScript({ platform: PLAT, values: plan.values, backupFile: plan.backupFile, files: plan.files, programDir: plan.programDir, resultFile }), 'installation-admin')) === 'refusé') { err('Accord administrateur refusé (ou fenêtre d\'accord laissée sans réponse 2 minutes) : rien n\'a été changé. Relance la commande et clique « Oui ».'); return 1; }
   }
   const res = readResult(resultFile);
   if (res !== 'ok') { err(`Réglages non écrits (${res}). Rien d'autre n'a été changé.`); return 1; }
@@ -384,7 +387,13 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
       // lancée comme le raccourci (Start-Process) : lancée directement par Node, elle s'arrêtait avec l'installation (vu en vrai)
       const q = s => `'${String(s).replace(/'/g, "''")}'`;
       const args = plan.gateway.args.map(a => (/[\s"]/.test(a) ? `"${a}"` : a)).join(' ');
-      await powershell(`Start-Process -FilePath ${q(plan.gateway.target)} -ArgumentList ${q(args)} -WorkingDirectory ${q(os.homedir())} -WindowStyle Hidden`);
+      // terminal lancé « en administrateur » : la passerelle le serait aussi, et plus rien (gardien, diagnostic, mise à jour) ne
+      // pourrait la voir ni l'arrêter (vu chez un utilisateur : « port 8787 déjà utilisé » en boucle). L'Explorateur lance le
+      // raccourci du dossier Démarrage avec les droits normaux de la session.
+      const lnk = path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME);
+      await powershell(`$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($admin -and (Test-Path -LiteralPath ${q(lnk)})) { Start-Process -FilePath "$env:WINDIR\explorer.exe" -ArgumentList ${q('"' + lnk + '"')} }
+else { Start-Process -FilePath ${q(plan.gateway.target)} -ArgumentList ${q(args)} -WorkingDirectory ${q(os.homedir())} -WindowStyle Hidden }`);
       await waitPort(port);
     } else if (kind === 'app' && !g.answers) await restartGateway(port);       // passerelle de l'app bloquée : relancée
   } else {
@@ -404,6 +413,7 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
   // 4. l'app relancée pour prendre les réglages ; skills rangés pendant qu'elle est fermée
   out('4/5 Relance de l\'app et installation des skills…');
   let sk, appProblem = '';
+  const relaunchAt = Date.now() - 2000;
   if (isWin) {
     const lockfile = path.join(thirdParty, 'lockfile');
     const st = await runRefreshScript('stop', { lockfile: fs.existsSync(lockfile) ? lockfile : '' });
@@ -421,8 +431,19 @@ export async function runAppInstall({ webSearch = null, network = null, port: po
   // 5. vérification : la passerelle de l'app répond-elle vraiment ? (sinon la cause, en clair, et un code de sortie non nul)
   out('5/5 Vérification de la passerelle…');
   const gs = await verifyGateway(port, { lastFailure: startFailureSince(t0) });
+  // preuve de bout en bout : l'app relancée écrit « 3P mode active » dans son journal de Claude-3p (sur un compte claude.ai,
+  // elle n'y écrit rien). Sans elle, tout semblait OK alors que l'app ignorait la passerelle (vu chez un utilisateur, 09/12).
+  let proof = null;
+  if (!appProblem) {
+    const logFile = D.appLogFile(PLAT);
+    if (fs.existsSync(logFile) || PLAT === 'win32') {
+      for (let i = 0; i < 30 && !(proof?.health); i++) { proof = D.lastAppLaunch(D.readAppLogTail(logFile), relaunchAt); if (!proof?.health) await new Promise(r => setTimeout(r, 2000)); }
+      if (!proof) appProblem = 'l\'app s\'est relancée mais n\'est pas passée en mode France Student (son journal ne le montre pas) : elle est peut-être restée sur ton compte claude.ai, ou n\'a pas fini de démarrer';
+      else if (proof.health && proof.health !== 'healthy') appProblem = proof.health === 'unreachable' ? 'l\'app est en mode France Student mais ne joint pas la passerelle' : `l'app est en mode France Student mais signale un problème de réglages (${proof.health})`;
+    }
+  }
   out('');
-  out(`  App Claude → passerelle France Student ${plan.url} ${gs.ok ? '(en marche)' : '(NE RÉPOND PAS, voir ci-dessous)'}`);
+  out(`  App Claude → passerelle France Student ${plan.url} ${gs.ok ? '(en marche)' : '(NE RÉPOND PAS, voir ci-dessous)'}${proof?.health === 'healthy' ? ' · l\'app l\'utilise (vérifié dans son journal)' : ''}`);
   if (startupHow || startupNote) out(`  Démarrage automatique : ${[startupHow, startupNote].filter(Boolean).join(' — ')}`);
   out(`  Modèles du sélecteur : ${JSON.parse(plan.values.inferenceModels || '[]').map(m => m.labelOverride).join(', ')}`);
   out(`  Connecteurs ajoutés : ${mcp.added.length ? mcp.added.join(', ') : mcp.waiting?.length ? `${mcp.waiting.join(', ')} au prochain « fs-cli app-install » (l'app n'a pas encore créé son dossier)` : 'aucun nouveau'}${mcp.remote.length ? ` · à connecter dans l'app : ${mcp.remote.join(', ')}` : ''}`);
@@ -494,7 +515,11 @@ export async function startupBroken() {
     const up = X.userPaths(PLAT);
     const file = fs.existsSync(up.startup) ? up.startup : up.autostart && fs.existsSync(up.autostart) ? up.autostart : null;
     if (!file) return false;
-    const paths = [...fs.readFileSync(file, 'utf8').matchAll(/(\/[^\s<'"]+)/g)].map(m => m[1]).filter(x => /(\/node|cli\.js)$/.test(x));
+    // chemins entiers, espaces compris (fnm : « ~/Library/Application Support/fnm/… ») : <string> du plist, '…' du service
+    // (découpés aux espaces, Node passait pour disparu : réparation et rechargement inutiles à chaque relance, audit du 13/12)
+    const text = fs.readFileSync(file, 'utf8');
+    const paths = [...text.matchAll(/<string>(\/[^<]+)<\/string>|'(\/[^']+)'|(?<![\w'])(\/[^\s<'"]+)/g)].map(m => m[1] ?? m[2] ?? m[3])
+      .filter(x => /(\/node|cli\.js)$/.test(x));
     return paths.some(x => !fs.existsSync(x));
   } catch { return false; }
 }
@@ -591,7 +616,8 @@ export async function ensureRestoreShortcut() {
   if (!isWin) {
     const up = X.userPaths(PLAT);
     if (!fs.existsSync(up.startup) || fs.existsSync(up.restore)) return false;
-    try { writeRestorePosix({ target: process.execPath, args: [cliJs, 'app-uninstall', '--pause'] }); return true; } catch { return false; }
+    // realNode : chemin stable de Node (Homebrew : opt/node, pas Cellar/<version>, qui disparaît à « brew upgrade node »)
+    try { writeRestorePosix({ target: realNode(), args: [cliJs, 'app-uninstall', '--pause'] }); return true; } catch { return false; }
   }
   const { startupDir, programsDir } = A.shortcutDirs();
   if (!fs.existsSync(path.join(startupDir, A.STARTUP_NAME)) || fs.existsSync(path.join(programsDir, A.RESTORE_NAME))) return false;
@@ -608,7 +634,7 @@ export async function runAppUninstall() {
   const r = isWin
     ? await elevated(A.elevatedUninstallScript({ backupFile: plan.backupFile, programDir: plan.programDir, resultFile }), 'desinstallation-admin')
     : await elevatedPosix(X.uninstallScript({ platform: PLAT, backupFile: plan.backupFile, programDir: plan.programDir, resultFile }), 'desinstallation-admin');
-  if (r === 'refusé') { err('Accord administrateur refusé : rien n\'a été changé.'); return 1; }
+  if (r === 'refusé') { err('Accord administrateur refusé (ou fenêtre d\'accord laissée sans réponse 2 minutes) : rien n\'a été changé. Relance la commande et clique « Oui ».'); return 1; }
   const res = readResult(resultFile);
   if (res !== 'ok') { err(`Réglages non retirés (${res}).`); return 1; }
   const thirdParty = appDirs().thirdParty;

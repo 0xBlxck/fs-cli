@@ -44,9 +44,14 @@ export const isForeignHistory = e => {
  */
 export function isUpstreamLimit(e) {
   const m = String(e?.message || '');
-  return /upstream rate limit|rate_limit_error/i.test(m) && !/daily new chat limit|limite de 50/i.test(m);
+  // aussi la surcharge du fournisseur (vue le 12/12 : « openai_v2 responses request failed: 429: Model is at capacity », « Our servers
+  // are currently overloaded ») : avant, message vague « erreur de France Student »
+  // et les pannes passagères du fournisseur qui disent de réessayer (vues le 13/12 : « An error occurred while processing your request.
+  // You can retry your request… », « openai_v2 responses request failed: 502: Unknown ») : avant, « erreur de France Student » sans nouvel essai
+  return /upstream rate limit|rate_limit_error|overloaded|at capacity|capacity exceeded|you can retry your request|responses request failed: 5\d\d/i.test(m) && !/daily new chat limit|limite de 50/i.test(m)
+    && !/request failed: 200:/i.test(m);   // « 200: An error occurred… » : erreur de la recherche web d'OpenAI, relancée SANS web ailleurs (native.js)
 }
-export const UPSTREAM_LIMIT = 'France Student est limité en ce moment par le fournisseur du modèle (trop de demandes en même temps, tous comptes confondus) : ce n\'est pas ton quota. Réessaie dans une minute, ou choisis un autre modèle (GPT par exemple) en attendant.';
+export const UPSTREAM_LIMIT = 'France Student est limité en ce moment par le fournisseur du modèle (trop de demandes en même temps, tous comptes confondus) : ce n\'est pas ton quota. Réessaie dans une minute, ou choisis un modèle d\'une autre famille en attendant (Claude si c\'est GPT, GPT si c\'est Claude).';
 
 /** corps d'une réponse 429 « Daily new chat limit… » → erreur claire (sans nouvel essai), sinon null */
 export function parseDailyLimit(body) {

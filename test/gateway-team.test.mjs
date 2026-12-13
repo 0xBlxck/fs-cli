@@ -132,3 +132,25 @@ test('comptes rendus : null tant que rien n\'est revenu ; note = demande normale
   const long = T.teamReport(team, { [uses[0].id]: { content: 'x'.repeat(9000) }, [uses[1].id]: { content: 'ok' }, [uses[2].id]: { content: 'ok' } });
   assert.ok(long.note.length < 6000, 'compte rendu borné');
 });
+
+test('(banc 12/12) « lance un sous-agent pour… » → UN vrai sous-agent de l\'app (pas « Rien à répartir »), compte rendu relu par la conversation', () => {
+  const text = 'Lance un sous-agent (outil Agent) pour rédiger trois idées de noms pour une boulangerie, puis donne-moi sa réponse.';
+  const tp = T.planTeam({ text, env, tools: TOOLS, quota });
+  assert.ok(tp.single && tp.parts.length === 1, 'un seul sous-agent');
+  assert.equal(tp.task, 'rédiger trois idées de noms pour une boulangerie, puis donne-moi sa réponse.', '« (outil Agent) » retiré');
+  assert.match(tp.header, /^Sous-agent lancé : rédiger trois idées/);
+  const { uses, team } = T.teamUses(tp, TOOLS);
+  assert.equal(uses.length, 1);
+  assert.equal(uses[0].name, 'Agent');
+  assert.match(uses[0].input.description, /^Sous-agent : rédiger/);
+  assert.doesNotMatch(uses[0].input.prompt, /partie d'un travail plus large/);
+  assert.match(uses[0].input.prompt, /^Rédiger trois idées de noms pour une boulangerie \(dossier :/, '« puis donne-moi sa réponse » gardé pour la conversation principale');
+  assert.deepEqual(validateAgainstSchema(uses[0].input, AGENT.input_schema), []);
+  const ok = T.teamReport(team, { [uses[0].id]: { content: 'Pain Doré, Mie Câline, Fournil d\'Or' } });
+  assert.match(ok.note, /confiée à un sous-agent[\s\S]*Pain Doré[\s\S]*Réponds-moi à partir de ce compte rendu\.$/);
+  assert.doesNotMatch(ok.note, /vérifie avec tes outils/, 'pas de vérification inutile (un ls lancé au banc)');
+  const ko = T.teamReport(team, { [uses[0].id]: { content: 'interrompu', is_error: true } });
+  assert.match(ko.note, /s'est interrompu[\s\S]*Fais toi-même ce travail/);
+  assert.equal(T.planTeam({ text, env, tools: TOOLS, quota: { remaining: 5 } }).fallback.startsWith('(Pas de sous-agent cette fois : il reste 5 conversations'), true, 'quota bas : pas de sous-agent, la demande part seule');
+  assert.equal(T.planTeam({ text: 'lance des sous-agents pour corriger le bug du login', env: { ...env, cwd: 'C:\\nulle-part' }, tools: TOOLS, quota }).single, undefined, 'des sous-agents : toujours une équipe');
+});

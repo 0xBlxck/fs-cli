@@ -40,7 +40,7 @@ import { newSid, createdToday, DAILY_LIMIT } from './src/chats.js';
 import { sortedModelIds } from './src/models-order.js';
 import { FALLBACK_AGENTS } from './src/agents-table.js';
 import { stripEditorContext } from './src/editor-context.js';
-import { extraCommand, maybeAutoCompact, notifyWebhook, deleteProjectFlow, EFFORT_LEVELS, EFFORT_DESC } from './src/extra-commands.js';
+import { extraCommand, maybeAutoCompact, notifyWebhook, deleteProjectFlow, EFFORT_LEVELS, EFFORT_DESC, parseMarkdownConversation } from './src/extra-commands.js';
 import { runTeam } from './src/team.js';
 import { WHATS_NEW, latestNews } from './src/whatsnew.js';
 const PALETTE_KEY = process.platform === 'darwin' ? 'Cmd+Maj+P' : 'Ctrl+Maj+P';   // palette de commandes de l'éditeur (VS Code, Cursor…)
@@ -130,6 +130,136 @@ if (['app-diagnostic', 'app-diag', 'app-etat'].includes(sub)) {
   const { runAppDiag } = await import('./src/appdiag.js');
   process.exit(await runAppDiag({ repair: process.argv.slice(3).some(a => /^--r[ée]parer?$/i.test(a)) }));
 }
+// fs-cli connecteurs-gpt [on|off|statut] [--sans-confirmation] : les connecteurs MCP du PC pour TOUS les modèles France Student
+// (GPT compris), par l'inscription officielle de serveurs MCP sur France Student et un tunnel (src/remotemcp.js)
+if (sub === 'connecteurs-gpt') {
+  const R = await import('./src/remotemcp.js');
+  const { HOME_DIR } = await import('./src/config.js');
+  const api = await import('./src/api.js');
+  const action = String(process.argv[3] || 'on').toLowerCase();
+  const st = R.readState(HOME_DIR);
+  const say = t => process.stdout.write(t + '\n');
+  const alive = pid => { try { return !!pid && pid !== process.pid && process.kill(pid, 0); } catch { return false; } };
+  if (['statut', 'status', 'etat', 'état'].includes(action)) {
+    say(st.enabled ? `Activé${alive(st.pid) ? ' et en marche' : ' (rien en marche : relance « fs-cli connecteurs-gpt »)'}${st.url ? ` · adresse ${st.url}` : ''}` : 'Désactivé.');
+    for (const [n, id] of Object.entries(st.ids || {})) say(`  ${n} · ${(st.failed || []).includes(n) ? 'inscription refusée au dernier essai (adresse pas encore joignable) : nouvel essai chaque minute' : `inscrit sur France Student (${id})`}`);
+    process.exit(0);
+  }
+  if (action === 'off') {
+    const done = await R.disableFsServers({ request: api.requestJson, state: st });
+    R.writeState(HOME_DIR, { ...st, enabled: false, pid: null });
+    say(`Coupé : ${done.length ? done.join(', ') : 'aucun connecteur'} désactivé(s) sur France Student. Les modèles n'y ont plus accès.`);
+    process.exit(0);
+  }
+  if (action !== 'on') { process.stderr.write('Usage : fs-cli connecteurs-gpt [on [connecteur…] [--sans-confirmation] | off | statut]\n'); process.exit(1); }
+  const noConfirm = process.argv.includes('--sans-confirmation');
+  const only = process.argv.slice(4).filter(a => !a.startsWith('--'));   // connecteurs choisis ; rien = tous les actifs et approuvés
+  if (alive(st.pid)) { say(`Déjà en marche (processus ${st.pid})${st.url ? ` · ${st.url}` : ''}. « fs-cli connecteurs-gpt statut » pour le détail.`); process.exit(0); }
+  R.writeState(HOME_DIR, { ...st, enabled: true, noConfirm, only: only.length ? only : null });   // jeton : neuf à chaque démarrage (runConnecteursGpt)
+  const { McpManager } = await import('./src/mcp.js');
+  const os = await import('node:os');
+  const mgr = new McpManager({ cwd: os.homedir() });
+  say('Connecteurs du PC pour tous les modèles France Student…');
+  if (noConfirm) say('⚠ Sans confirmation : un modèle pourra exécuter du code par tes connecteurs sans te demander.');
+  try {
+    const run = await R.runConnecteursGpt({ home: HOME_DIR, cwd: os.homedir(), request: api.requestJson, manager: () => mgr, log: () => {} });
+    R.writeState(HOME_DIR, { ...R.readState(HOME_DIR), pid: process.pid });
+    const s = run.sync;
+    say(`Adresse du tunnel : ${run.url}`);
+    say(run.servers.length ? `Connecteurs exposés : ${run.servers.join(', ')}` : 'Aucun connecteur actif et approuvé (/mcp dans le terminal pour en ajouter ou en approuver).');
+    if (s.added.length || s.updated.length) say(`Inscrits sur France Student : ${[...s.added, ...s.updated].join(', ')}`);
+    for (const f of s.failed) say(`Échec pour ${f.name} : HTTP ${f.status}${f.message ? ` — ${f.message}` : ''}`);
+    say(noConfirm ? '' : 'Chaque action qui exécute ou modifie quelque chose te sera demandée dans une fenêtre.');
+    say('Laisse cette fenêtre ouverte : Ctrl+C coupe le tunnel (fs-cli connecteurs-gpt off pour les retirer de France Student).');
+    const stop = async () => { await run.stop().catch(() => {}); R.writeState(HOME_DIR, { ...R.readState(HOME_DIR), pid: null }); process.exit(0); };
+    process.on('SIGINT', stop); process.on('SIGTERM', stop);
+    await new Promise(() => {});
+  } catch (e) {
+    R.writeState(HOME_DIR, { ...R.readState(HOME_DIR), enabled: false, pid: null });   // rien ne tourne : pas activé
+    if (e.code === 'NO_MCP_FLAG') {
+      say('France Student n\'a pas activé les serveurs MCP sur ton compte : c\'est une fonction en test, ouverte compte par compte.');
+      say('Rien n\'a été inscrit. Demande l\'accès sur le Discord de France Student, puis relance « fs-cli connecteurs-gpt ».');
+    } else if (e.code === 'NO_TUNNEL') {
+      say(`Tunnel impossible : ${e.message}.`);
+      say('FS-CLI installe lui-même cloudflared (version officielle de Cloudflare, empreinte et signature vérifiées). Sinon, installe-le toi-même puis relance :');
+      say(process.platform === 'win32' ? '  winget install Cloudflare.cloudflared' : process.platform === 'darwin' ? '  brew install cloudflared'
+        : '  https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/');
+    } else say(`Impossible de démarrer : ${e.message}`);
+    process.exit(1);
+  }
+}
+// fs-cli connecteur ajouter <nom> <url> | retirer <nom> | liste : tes propres connecteurs (adresse MCP https), dans FS-CLI et
+// dans l'app Claude (relais « Dev local » : l'app n'a pas de bouton « connecteur personnalisé » en mode France Student)
+if (['connecteur', 'connector'].includes(sub)) {
+  const C = await import('./src/connectors.js');
+  const os = await import('node:os');
+  const { McpManager } = await import('./src/mcp.js');
+  const { appDirs } = await import('./src/claudeapp.js');
+  const { fileURLToPath } = await import('node:url');
+  const say = t => process.stdout.write(t + '\n');
+  const [action = 'liste', name, url] = process.argv.slice(3);
+  const home = os.homedir();
+  const deps = { home, appConfig: path.join(appDirs().thirdParty, 'claude_desktop_config.json'), node: process.execPath, cliJs: fileURLToPath(new URL('./cli.js', import.meta.url)) };
+  if (['liste', 'list', 'ls'].includes(action)) {
+    const list = C.listConnectors(home);
+    say(list.length ? list.map(c => `  ${c.name} · ${c.url}${c.disabled ? ' (désactivé)' : ''}`).join('\n') : 'Aucun connecteur ajouté. Exemple : fs-cli connecteur ajouter canva https://mcp.canva.com/mcp');
+    process.exit(0);
+  }
+  if (['retirer', 'remove', 'rm', 'supprimer'].includes(action)) {
+    if (!name) { process.stderr.write('Usage : fs-cli connecteur retirer <nom>\n'); process.exit(1); }
+    const r = C.removeConnector(name, deps);
+    say(r.removed || r.app ? `« ${name} » retiré${r.app ? ' (aussi de l\'app Claude : relance-la)' : ''}.` : `Aucun connecteur « ${name} ».`);
+    process.exit(0);
+  }
+  if (!['ajouter', 'add'].includes(action) || !name || !url) {
+    process.stderr.write('Usage : fs-cli connecteur ajouter <nom> <adresse https>   ·   retirer <nom>   ·   liste\n  ex. fs-cli connecteur ajouter canva https://mcp.canva.com/mcp\n');
+    process.exit(1);
+  }
+  const mgr = new McpManager({ cwd: home });
+  const { login } = await import('./src/mcp-oauth.js');
+  say(`Connecteur « ${name} » : ${url}…`);
+  const r = await C.addConnector(name, url, { ...deps, manager: () => mgr, login, out: say });
+  await mgr.closeAll().catch(() => {});
+  if (!r.ok) { say(`Échec : ${r.error}${r.saved ? '\n(il reste enregistré : relance la même commande une fois le problème réglé, ou « fs-cli connecteur retirer ' + name + ' »)' : ''}`); process.exit(1); }
+  say(`Connecté : ${r.tools.length} outil${r.tools.length > 1 ? 's' : ''}${r.tools.length ? ` (${r.tools.slice(0, 6).map(t => t.name).join(', ')}${r.tools.length > 6 ? '…' : ''})` : ''}.`);
+  say('Disponible dans le terminal et le panneau VS Code (/mcp).');
+  say(r.app === 'app absente' ? 'App Claude non trouvée sur ce PC : rien à ajouter de ce côté.'
+    : r.app === 'à jour' ? 'App Claude : déjà présent.' : `App Claude : ${r.app} comme serveur local. Relance l'app (Ctrl+Alt+R sous Windows, sinon fs-cli app-refresh) pour le voir dans Plug-ins.`);
+  process.exit(0);
+}
+// relais stdio lancé par l'app Claude pour un connecteur ajouté avec « fs-cli connecteur ajouter »
+if (sub === 'mcp-relais') {
+  const name = process.argv[3];
+  if (!name) { process.stderr.write('Usage : fs-cli mcp-relais <nom>\n'); process.exit(1); }
+  // extension « Mes connecteurs MCP » de l'app : adresses saisies dans son formulaire (FS_MCP_1…5)
+  if (name === '--adresses') {
+    const X = await import('./src/mcpbext.js');
+    const C = await import('./src/connectors.js');
+    const { HOME_DIR } = await import('./src/config.js');
+    const { handleMulti, runMcpRelay } = await import('./src/remotemcp.js');
+    const { McpManager } = await import('./src/mcp.js');
+    const { login } = await import('./src/mcp-oauth.js');
+    const os = await import('node:os');
+    const entries = [];
+    for (const e of X.relayEntries(X.urlsFromEnv(process.env))) {
+      const r = C.ensureUserConnector(HOME_DIR, e.name, e.url);
+      if (r.ok) entries.push(e); else process.stderr.write(`Connecteur ${e.url} ignoré : ${r.error}\n`);
+    }
+    if (!entries.length) process.stderr.write('Aucune adresse de connecteur : ouvre les réglages de l\'extension « Mes connecteurs MCP » dans l\'app.\n');
+    const mgr = new McpManager({ cwd: os.homedir() });
+    const d = { entries, prefix: true, manager: () => mgr, login: url => login(url, {}), log: o => process.stderr.write(JSON.stringify(o) + '\n') };
+    await runMcpRelay('extension', { manager: () => mgr, handler: msg => handleMulti(msg, d) });
+    await mgr.closeAll().catch(() => {});
+    process.exit(0);
+  }
+  const { runMcpRelay } = await import('./src/remotemcp.js');
+  const { McpManager } = await import('./src/mcp.js');
+  const os = await import('node:os');
+  const mgr = new McpManager({ cwd: os.homedir() });
+  await runMcpRelay(name, { manager: () => mgr });
+  await mgr.closeAll().catch(() => {});
+  process.exit(0);
+}
 if (sub === 'app-sync') {
   const api = await import('./src/api.js');
   const { syncOnce } = await import('./src/appsync.js');
@@ -164,12 +294,17 @@ if (['update', '--update', 'maj', '--maj'].includes(sub)) {
 }
 
 // ── Arguments ─────────────────────────────────────────────────────────────────
-const argv = process.argv.slice(2);
+// Git Bash (MSYS) change un argument qui commence par « / » en chemin Windows : « fs-cli -p "/help" » arrivait en
+// « C:/Program Files/Git/help » et partait au modèle comme demande (une conversation perdue, audit du 12/12)
+const unMsys = a => (process.env.MSYSTEM ? String(a).replace(/^[A-Za-z]:\/(?:[^/]+\/)*Git\/([a-z][a-z-]*)(?=\s|$)/i, '/$1') : a);
+const KNOWN_LONG = new Set(['--print', '--continue', '--resume', '--model', '--max-turns', '--dangerously-skip-permissions', '--mode', '--cwd', '--projet', '--project', '--web', '--classic', '--stdio', '--vscode', '--mcp', '--install-mcp', '--login', '--help', '--version']);
+const argv = process.argv.slice(2).map(unMsys);
 const opts = { print: false, cont: false, model: null, mode: null, cwd: null, help: false, version: false, web: null, prompt: [] };
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i];
   if (a === '-p' || a === '--print') opts.print = true;
   else if (a === '-c' || a === '--continue') opts.cont = true;
+  else if (a === '-r' || a === '--resume') opts.resume = argv[++i];   // conversation à reprendre : id, début d'id ou mot du titre
   else if (a === '-m' || a === '--model') opts.model = argv[++i];
   else if (a === '--max-turns') opts.maxTurns = parseInt(argv[++i], 10);   // -p : nombre d'étapes max pour cette exécution
   else if (a === '--dangerously-skip-permissions') opts.bypass = true;   // comme Claude Code : « tout autoriser » pour cette exécution
@@ -186,6 +321,11 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === '-h' || a === '--help') opts.help = true;
   else if (a === '-v' || a === '--version') opts.version = true;
   else if (a === '--') { opts.prompt.push(...argv.slice(i + 1)); break; }   // « fs-cli -- claude » : tout ce qui suit est la demande
+  // option inconnue : refusée, au lieu de partir en silence dans la demande (une conversation perdue pour une faute de frappe)
+  else if (/^--[a-z]/i.test(a) && !KNOWN_LONG.has(a.split('=')[0]) && !opts.prompt.length) {
+    process.stderr.write(`Option inconnue : ${a}. « fs-cli --help » pour la liste (une demande qui commence par « -- » : fs-cli -- ${a} …).\n`);
+    process.exit(2);
+  }
   else opts.prompt.push(a);
 }
 if (opts.mcp) {                                                     // stdout = JSON-RPC uniquement (tout le reste est redirigé sur stderr) ; pas d'assistant de connexion
@@ -224,6 +364,7 @@ if (opts.help) {
   fs -p "fais X"           une seule demande, puis quitte (idéal pour scripts)
   echo "fais X" | fs       demande lue depuis stdin
   fs -c                    reprend la dernière session de ce dossier
+  fs -r <id|mot>           reprend une conversation précise (id, début d'id ou mot du titre)
 
   -m, --model <id|nom>     modèle (ex: -m opus, -m -2003)
   --mode auto|edits|ask|plan  auto = tout sauf actions dangereuses · edits = fichiers sans demander, commandes confirmées · ask = confirme tout · plan = lecture seule
@@ -317,6 +458,13 @@ if (opts.cont) {
   const s = list.find(x => !x.gone && x.chatId && x.cwd && sameDir(x.cwd, S.cwd));
   if (s) { applySession(s); if (opts.cwd) { S.cwd = path.resolve(opts.cwd); S.targetDir = null; } }   // --cwd explicite : il gagne sur le dossier de la session reprise
   else console.log(c.dim(list.length ? '  aucune session dans ce dossier (/resume pour en choisir une autre)' : '  aucune session à reprendre'));
+}
+if (opts.resume) {                                                   // fs-cli -r <id | début d'id | mot du titre>
+  const want = String(opts.resume || '').trim(), low = want.toLowerCase();
+  const s = loadSessions().find(x => !x.gone && x.chatId && (x.chatId.toLowerCase().startsWith(low) || (low.length >= 3 && String(x.title || '').toLowerCase().includes(low))));
+  if (s) applySession(s);
+  else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(want)) applySession({ chatId: want.toLowerCase(), title: '', agentId: S.agentId, ctxSent: true });   // conversation du site
+  else console.log(c.yellow(`  aucune conversation « ${want} » (/resume pour la liste)`));
 }
 function applySession(s) {
   resetChatState();                                                   // résumé en attente, notes, taille de l'ancienne conversation : oubliés
@@ -446,7 +594,7 @@ function copyToClipboard(text) {
 // ── Complétion ────────────────────────────────────────────────────────────────
 const SLASH = ['/help', '/new', '/clear', '/status', '/model ', '/mode ', '/cd ', '/read ', '/web', '/copy', '/undo',
   '/continue', '/navigateur ', '/doctor', '/vscode', '/projet ', '/rewind', '/changes ', '/plan ', '/messages ', '/usage', '/image', '/import ', '/intent ', '/init', '/fr-project ', '/run ', '/code ', '/hint ', '/auto ', '/context', '/quota', '/compact ', '/autocompact ', '/threshold ', '/retry ', '/compare ', '/duel ',
-  '/sound', '/eco', '/plus-tard ', '/goal ', '/bug', '/remember ', '/forget ', '/memory', '/preprompt ', '/profil ', '/skills', '/skill ', '/project ', '/tree ', '/index', '/history ', '/jobs ', '/feedback ', '/search ', '/fetch ', '/mcp ', '/permissions ', '/target ', '/team ', '/teammode ', '/chats', '/clean', '/workers ', '/parallel ', '/engine ', '/resume', '/rename ', '/effort ', '/export ', '/btw ', '/webhook ', '/sessions', '/theme ', '/think', '/steps ', '/tools', '/id', '/save', '/nouveautes', '/conversations', '/quit'];
+  '/sound', '/eco', '/plus-tard ', '/goal ', '/bug', '/remember ', '/forget ', '/memory', '/preprompt ', '/profil ', '/skills', '/skill ', '/project ', '/tree ', '/index', '/history ', '/jobs ', '/feedback ', '/search ', '/fetch ', '/mcp ', '/permissions ', '/target ', '/team ', '/teammode ', '/chats', '/clean', '/workers ', '/parallel ', '/engine ', '/resume', '/rename ', '/effort ', '/export ', '/importer ', '/btw ', '/webhook ', '/sessions', '/theme ', '/think', '/steps ', '/tools', '/id', '/save', '/nouveautes', '/conversations', '/quit'];
 
 function pathCandidates(frag, dirsOnly = false) {
   const idx = Math.max(frag.lastIndexOf('/'), frag.lastIndexOf('\\'));
@@ -631,7 +779,7 @@ const HELP_ROWS = [
     ['/auto [on|off]', 'exécution automatique des blocs de la réponse (défaut: on)'],
     ['/engine [chat|tools]', 'chat : /run manuel · tools : boucle d\'outils automatique'],
     ['/web [auto|toujours|off]', 'recherche web de France Student (auto : GPT seulement quand la demande en a besoin)'], ['/continue', 'relancer après la limite d\'étapes'],
-    ['/navigateur', 'laisser le modèle piloter un navigateur (chrome : ton Chrome à toi)'], ['/projet', 'travailler dans un projet France Student (ses instructions sont suivies) · /projet supprimer <nom>'], ['/vscode', 'installer le panneau de chat FS-CLI dans VS Code, Cursor, Windsurf, Antigravity'], ['/doctor', 'vérifier l\'installation et dire quoi corriger'], ['/rewind', 'revenir à l\'état des fichiers d\'avant une demande'], ['/changes', 'fichiers modifiés : diff et annulation fichier par fichier'], ['/plan <demande>', 'une demande en lecture seule, puis proposition d\'appliquer'], ['/messages [n]', 'réafficher les derniers messages de la conversation'], ['/usage', 'consommation : budget du compte, conversations du jour, session'], ['/image', `joindre une image : presse-papiers (aussi ${process.platform === 'darwin' ? 'Ctrl+V' : 'Alt+V'}), /image <chemin>, /image clear`], ['/import', 'MCP et skills de Claude Code, Codex… (on/off)'], ['/intent', 'comprendre les demandes en langage naturel on/off'], ['/init', 'créer FSCLI.md : instructions du projet lues à chaque conversation'],
+    ['/navigateur', 'laisser le modèle piloter un navigateur (chrome : ton Chrome à toi)'], ['/projet', 'travailler dans un projet France Student (ses instructions sont suivies) · /projet supprimer <nom>'], ['/vscode', 'installer le panneau de chat FS-CLI dans VS Code, Cursor, Windsurf, Antigravity'], ['/doctor', 'vérifier l\'installation et dire quoi corriger'], ['/rewind', 'revenir à l\'état des fichiers d\'avant une demande'], ['/changes', 'fichiers modifiés : diff et annulation fichier par fichier'], ['/plan <demande>', 'une demande en lecture seule, puis proposition d\'appliquer'], ['/messages [n|off|on]', 'réafficher les derniers messages ; off : reprendre une conversation sans réafficher son historique'], ['/importer <fichier.md>', 'reprendre une conversation exportée en .md (FS-CLI, ChatGPT, Claude…)'], ['/usage', 'consommation : budget du compte, conversations du jour, session'], ['/image', `joindre une image : presse-papiers (aussi ${process.platform === 'darwin' ? 'Ctrl+V' : 'Alt+V'}), /image <chemin>, /image clear`], ['/import', 'MCP et skills de Claude Code, Codex… (on/off)'], ['/intent', 'comprendre les demandes en langage naturel on/off'], ['/init', 'créer FSCLI.md : instructions du projet lues à chaque conversation'],
     ['/fr-project', 'projet du site où ranger les conversations (off pour désactiver)'],
     ['/undo', 'annuler la dernière modification de fichier'], ['/copy', 'copier la dernière réponse'],
     ['/effort [niveau]', 'effort de raisonnement des modèles GPT : none, minimal, low, medium, high, xhigh (réglage du compte, aussi sur le site)'],
@@ -739,7 +887,9 @@ async function liveSessions(limit = 50, onQuick) {
     return [...local, ...remote.filter(r => !ids.has(r.chatId))].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, limit);
   };
   try { onQuick?.(merge(list, remoteCache)); } catch {}
-  const clean = t => String(t || '(sans titre)').replace(/^\[[0-9a-f]{4}(?:·[^\]]*)?\]\s*/i, '');
+  // conversation ouverte par la passerelle (app Claude, fs-cli claude) : le site la titre avec le début du préambule
+  // (« Contexte : dossier de travail C:\… ») → « Session app / Claude Code · <dossier> » (audit du 12/12)
+  const clean = t => { const x = String(t || '(sans titre)').replace(/^\[[0-9a-f]{4}(?:·[^\]]*)?\]\s*/i, ''); const m = /^Contexte\s*:\s*dossier de travail\s+(.+?)(?:\s*\(|\s*\.{3}|…|$)/i.exec(x); return m ? `Session app / Claude Code · ${m[1].replace(/[\\/]+$/, '').split(/[\\/]/).pop() || m[1]}` : x; };
   const seen = new Set(), remote = [];
   const add = (arr, proj) => { for (const x of Array.isArray(arr) ? arr : []) if (x?.id && !seen.has(x.id)) { seen.add(x.id); remote.push({ chatId: x.id, raw: String(x.title || ''), title: clean(x.title), agentId: x.agent?.id ?? x.agentId ?? S.agentId, cwd: '', project: proj?.name || '', projectId: proj?.id || x.projectId || '', remote: true, updatedAt: Date.parse(x.lastMessageAt || x.updatedAt || x.createdAt) || 0, ctxSent: true }); } };
   const chatsOf = j => (Array.isArray(j) ? j : j?.chats);
@@ -842,8 +992,10 @@ async function resumeChatById(chatId) {
   const s = loadSessions().find(x => x.chatId === chatId) || { chatId, title: '', agentId: S.agentId, ctxSent: true };   // conversation du compte (autre PC, site)
   applySession(s); refreshPrompt(); saveSession();
   let messages = [];
+  if (cfg.resumeHistory === false) return messages;                    // /messages off : reprise sans relire l'historique
   try {
-    const chat = await fetchChat(chatId);
+    // jamais bloquante : une conversation longue ou un site lent ne retient plus la reprise (retour de mawx, 09/12)
+    const chat = await Promise.race([fetchChat(chatId), new Promise(r => setTimeout(() => r(null), 10000).unref?.())]);
     messages = transcriptOf(chat);
     const t = fsTitle(chat?.title);                                   // titre du site (renommée là-bas → renommée ici)
     if (t && t !== S.title) { S.title = t; saveSession(); refreshPrompt(); }
@@ -1226,6 +1378,11 @@ async function command(line) {
       return;
     }
     case '/messages': {                                               // réafficher les derniers messages de la conversation
+      if (/^(off|on)$/i.test(arg || '')) {                            // historique réaffiché (ou non) quand on reprend une conversation
+        cfg.resumeHistory = /^on$/i.test(arg); saveCfg();
+        return println(c.dim(cfg.resumeHistory ? '  → les derniers messages sont réaffichés quand tu reprends une conversation'
+          : '  → reprise sans réafficher l\'historique (/messages pour le voir à la demande, /messages on pour revenir)'));
+      }
       if (!S.chatId) return println(c.dim('  pas encore de conversation'));
       const n = Math.min(100, Math.max(1, parseInt(arg, 10) || 10));
       ui.spinner.start('lecture de la conversation…');
@@ -1242,6 +1399,29 @@ async function command(line) {
       }
       return;
     }
+    case '/importer': {                                               // conversation exportée en .md (FS-CLI, ChatGPT, Claude…) → reprise ici
+      if (!arg) return println(c.dim('  usage : /importer <fichier.md>  (conversation exportée par FS-CLI, ChatGPT, Claude…)'));
+      const file = resolveP(arg.replace(/^"|"$/g, ''), S.cwd);
+      let raw;
+      try {
+        if (fs.statSync(file).size > 2 * 1024 * 1024) return println(c.red('  fichier trop gros (2 Mo au plus)'));
+        raw = fs.readFileSync(file, 'utf8');
+      } catch (e) { return println(c.red(`  fichier illisible : ${e.code === 'ENOENT' ? 'introuvable' : e.message}`)); }
+      const msgs = parseMarkdownConversation(raw);
+      const text = msgs.length ? msgs.map(m => `${m.role === 'user' ? 'Utilisateur' : 'Assistant'} : ${m.text}`).join('\n\n') : raw.trim();
+      if (!text) return println(c.red('  fichier vide'));
+      resetChatState();
+      const MAX = 40000;                                               // la fin compte le plus : on garde les derniers échanges
+      S.pendingSummary = `Conversation importée du fichier ${path.basename(file)}${msgs.length ? ` (${msgs.length} messages)` : ''} :\n${text.length > MAX ? '… ' + text.slice(-MAX) : text}`;
+      S.title = path.basename(file).replace(/\.md$/i, ''); saveSession(); refreshPrompt();
+      println(c.green('  ✓ conversation importée') + c.dim(msgs.length ? ` · ${msgs.length} messages` : ' · texte libre (aucun rôle reconnu)')
+        + c.dim(text.length > MAX ? ` · les ${Math.round(MAX / 1000)} 000 derniers caractères` : ''));
+      for (const m of msgs.slice(-4)) {
+        const t = m.text.replace(/\s+/g, ' ').trim();
+        println(m.role === 'user' ? '  ' + c.accent('> ') + ui.clip(t, 140) : '  ' + c.dim('⎿  ' + ui.clip(t, 220)));
+      }
+      return println(c.dim('  Ton prochain message ouvre une nouvelle conversation qui part de celle-ci.'));
+    }
     case '/tools': {
       println(); for (const [n, t] of Object.entries(TOOLS)) println(`  ${c.accent(n.padEnd(11))} ${c.dim(t.risk.padEnd(6))} ${t.desc().split('.')[0]}`);
       return println();
@@ -1252,6 +1432,7 @@ async function command(line) {
       const list = await liveSessions(12).finally(() => ui.spinner.stop());   // sans celles supprimées du site
       if (!list.length) return println(c.dim('  aucune session sauvegardée'));
       const n = parseInt(arg) || (cmd === '/load' ? 1 : 0);
+      if (n >= 1 && !list[n - 1]) return println(c.yellow(`  pas de conversation n° ${n} dans la liste (1 à ${list.length}) : /resume pour la voir`));
       if (n >= 1 && list[n - 1]) {
         applySession(list[n - 1]); refreshPrompt();
         return println(c.green(`  ✓ conversation reprise`) + c.dim(` · ${list[n - 1].title} · ${modelName()}`));
@@ -1403,6 +1584,8 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
     // Après un compactage, le résumé reste (mesuré le 03/12 : GPT accepte les outils derrière le résumé, 4/4) ; ce sont les notes
     // de FS-CLI ajoutées avec lui (contexte, préférences, skills) qui le faisaient refuser.
     let gptSummary = null;
+    // presque plus de conversations neuves aujourd'hui (50 par jour) : dit avant d'en ouvrir une (audit du 12/12 : elles partaient sans qu'on le sache)
+    if (!S.chatId && createdToday() >= DAILY_LIMIT - 5) println(c.yellow(`  ⚠ cette demande ouvre une nouvelle conversation : ${createdToday() + 1}/${DAILY_LIMIT} aujourd'hui (remise à zéro à 5 h)`));
     if (cfg.engine === 'native' && !S.chatId && !S.bareChat && isOpenAiModel(S) && cfg.gptBare !== false) {
       gptSummary = S.pendingSummary; S.pendingSummary = null;
       S.bareChat = true; S.ctxSent = true;

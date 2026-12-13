@@ -46,16 +46,17 @@ test('plan : réglages complets de l\'app, programme de ligne d\'état sous Prog
   const p = A.planInstall({ fsHome: home, node: 'C:\\Program Files\\nodejs\\node.exe', cliJs: 'C:\\fs\\cli.js', token: 'jeton', version: '9.9.9',
     claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' } });
   assert.equal(p.url, 'http://127.0.0.1:8787');
-  assert.deepEqual(Object.keys(p.values).sort(), ['allowedPluginMarketplaces', 'claudeAiImport', 'coworkEgressAllowedHosts', 'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceGatewayBaseUrl', 'inferenceModels',
-    'inferenceProvider', 'managedMcpServers', 'organizationAnnouncement', 'sessionStatusLine'].sort());
+  assert.deepEqual(Object.keys(p.values).sort(), ['allowedPluginMarketplaces', 'claudeAiImport', 'coworkEgressAllowedHosts', 'deploymentMode', 'disableDeploymentModeChooser', 'inferenceGatewayApiKey', 'inferenceGatewayAuthScheme', 'inferenceGatewayBaseUrl', 'inferenceModels',
+    'inferenceProvider', 'isDesktopExtensionEnabled', 'managedMcpServers', 'mcpToolTimeoutSec', 'organizationAnnouncement', 'sessionStatusLine'].sort());
   assert.equal(p.values.inferenceProvider, 'gateway');
+  assert.equal(p.values.deploymentMode, '3p', 'mode France Student forcé, même si l\'app était connectée à claude.ai');
   assert.equal(p.values.inferenceGatewayApiKey, 'jeton');
   assert.deepEqual(JSON.parse(p.values.sessionStatusLine), { command: 'C:\\Program Files\\FS-CLI\\statusline.cmd' });
   assert.deepEqual(JSON.parse(p.values.claudeAiImport), { enabled: true });
   assert.deepEqual(JSON.parse(p.values.allowedPluginMarketplaces).map(m => m.repo), ['anthropics/claude-plugins-official', 'anthropics/knowledge-work-plugins',
     'anthropics/financial-services', 'anthropics/claude-for-legal', 'anthropics/life-sciences'], 'Répertoire › Plugins : les bibliothèques officielles');
   const mcp = JSON.parse(p.values.managedMcpServers);
-  assert.deepEqual(mcp.map(c => c.name), ['Notion'], 'par défaut : Notion seul, aucun serveur de recherche (France Student cherche dans la conversation ; un fournisseur local est refusé par l\'app : https exigé)');
+  assert.deepEqual(mcp.map(c => c.name), ['Notion', 'Linear', 'Sentry', 'Canva', 'Atlassian', 'Figma', 'Vercel', 'PayPal', 'Wix', 'Intercom', 'Hugging Face', 'Netlify', 'Cloudflare', 'ClickUp'], 'par défaut : les préréglages officiels de l\'app sans compte claude.ai, aucun serveur de recherche (France Student cherche dans la conversation ; un fournisseur local est refusé par l\'app : https exigé)');
   const off = A.planInstall({ fsHome: home, node: 'n', cliJs: 'c', token: 'jeton', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, webSearch: 'off' });
   assert.equal(JSON.parse(off.values.managedMcpServers)[0].name, 'Notion', '--recherche-web off : aucun serveur de recherche');
   const tav = A.planInstall({ fsHome: home, node: 'n', cliJs: 'c', token: 'jeton', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, webSearch: { provider: 'tavily', key: 'tvly-1' } });
@@ -201,10 +202,16 @@ test('connecteurs : Notion par défaut ; ceux déjà dans la configuration gér�
   const trend = { name: 'Trendtrack', url: 'https://api.trendtrack.io/v1/mcp', transport: 'http', oauth: { mode: 'dcr' } };
   const web = { name: 'Recherche web (Tavily)', server: 'websearch', provider: 'tavily', headers: {} };
   const notion = { name: 'Notion', url: 'https://mcp.notion.com/mcp/', transport: 'http' };
-  assert.deepEqual(A.keepConnectors([]).map(c => c.name), ['Notion']);
-  assert.deepEqual(A.keepConnectors([web, notion, trend, trend, null, 'x']).map(c => c.name), ['Notion', 'Trendtrack']);
+  assert.deepEqual(A.keepConnectors([]).map(c => c.name), ['Notion', 'Linear', 'Sentry', 'Canva', 'Atlassian', 'Figma', 'Vercel', 'PayPal', 'Wix', 'Intercom', 'Hugging Face', 'Netlify', 'Cloudflare', 'ClickUp']);
+  assert.deepEqual(A.keepConnectors([web, notion, trend, trend, null, 'x']).map(c => c.name), ['Notion', 'Linear', 'Sentry', 'Canva', 'Atlassian', 'Figma', 'Vercel', 'PayPal', 'Wix', 'Intercom', 'Hugging Face', 'Netlify', 'Cloudflare', 'ClickUp', 'Trendtrack']);
   const p = A.planInstall({ fsHome: path.join(tmp, 'fshome-c'), node: 'n', cliJs: 'c', token: 't', version: '1', claudeModels: A.claudeModelsFrom(null), env: { ProgramFiles: 'C:\\Program Files' }, connectors: [web, trend] });
-  assert.deepEqual(JSON.parse(p.values.managedMcpServers).map(c => c.name), ['Notion', 'Trendtrack'], 'réinstallation : Trendtrack déjà posé reste');
+  assert.deepEqual(JSON.parse(p.values.managedMcpServers).map(c => c.name), ['Notion', 'Linear', 'Sentry', 'Canva', 'Atlassian', 'Figma', 'Vercel', 'PayPal', 'Wix', 'Intercom', 'Hugging Face', 'Netlify', 'Cloudflare', 'ClickUp', 'Trendtrack'], 'réinstallation : Trendtrack déjà posé reste');
+  // GitHub / Microsoft 365 posés sans identifiant par la 3.64.x : refusés par l'app (« dropped — clientId… », 13/12) → retirés ;
+  // configurés par l'utilisateur avec leurs identifiants → gardés
+  const gh = { name: 'GitHub', server: 'github' }, m365 = { name: 'Microsoft 365', server: 'microsoft365' };
+  const ghOk = { name: 'GitHub', server: 'github', clientId: 'Iv1.abc' }, m365Ok = { name: 'Microsoft 365', server: 'microsoft365', clientId: 'c', tenantId: 't' };
+  assert.deepEqual(A.keepConnectors([gh, m365, { ...m365, clientId: 'c' }]).map(c => c.name).filter(n => /GitHub|Microsoft/.test(n)), []);
+  assert.deepEqual(A.keepConnectors([ghOk, m365Ok]).map(c => c.name).filter(n => /GitHub|Microsoft/.test(n)), ['GitHub', 'Microsoft 365']);
 });
 
 test('--port N : lu, vérifié, gardé pour la suite (diagnostic, mise à jour, désinstallation) ; 8787 par défaut', () => {
@@ -324,4 +331,13 @@ test('vérification finale de l\'installation : NOTRE passerelle doit répondre 
   const late = await R.verifyGateway(8787, { facts: facts({ answers: true, fsCli: true, portOpen: true, kept: true, owner: { kind: 'app' } }), ready: async () => ++m >= 3, wait: async () => {}, platform: 'win32' });
   assert.equal(late.ok, true, 'démarrée au 3e essai');
   assert.equal(m, 3);
+});
+
+test('(13/12) refus de l\'accord administrateur reconnu même quand PowerShell 5.1 abîme les accents (« refus� ») : repère ASCII', async () => {
+  const fsm = (await import('node:fs')).default;
+  const src = fsm.readFileSync(new URL('../src/appinstall-run.js', import.meta.url), 'utf8');
+  const runner = /const runner = `([^`]+)`/.exec(src)?.[1] || '';
+  assert.match(runner, /catch \{ "ADMIN_REFUSE" \}/);
+  assert.doesNotMatch(runner, /[^\x00-\x7f]/, 'aucun caractère non ASCII lu en retour');
+  assert.match(src, /return \/ADMIN_REFUSE\/\.test\(r\.stdout\)/);
 });

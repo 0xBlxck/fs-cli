@@ -12,7 +12,7 @@ const MODELS = [{ name: 'claude-opus-5-5', labelOverride: 'Claude Opus 5.5' }, {
 /** tout va bien : chaque test abîme une partie */
 const facts = (over = {}) => ({
   version: '3.63.0', platform: 'win32', port: 8787,
-  settings: { url: 'http://127.0.0.1:8787', version: '3.63.0', models: MODELS },
+  settings: { url: 'http://127.0.0.1:8787', mode: '3p', version: '3.63.0', models: MODELS },
   expected: MODELS, session: 'ok',
   startup: { kind: 'raccourci du dossier Démarrage', node: 'C:\\Program Files\\nodejs\\node.exe', cliJs: 'C:\\outils\\fs-cli\\cli.js', nodeExists: true, cliExists: true, supervised: false },
   gateway: { answers: true, kept: true, pids: [10, 11] }, stops: [], crashes: [], app: { installed: true, running: false },
@@ -243,6 +243,8 @@ test('ownerKind : passerelle de l\'app (conhost --headless), lancée à la main 
   assert.equal(D.ownerKind(manualChain, { port: 8787 }), 'manuel', 'fs-cli gateway sans --fs-port, dans un terminal');
   const byHand = [{ ...appChain[0] }, { ...appChain[1] }, { pid: 9, ppid: 1, name: 'powershell.exe', cmd: 'powershell.exe' }];
   assert.equal(D.ownerKind(byHand, { port: 8787 }), 'manuel', '« fs-cli gateway --fs-port 8787 » tapé dans PowerShell');
+  // relancée cachée (conhost --headless) depuis un PowerShell encore ouvert : c'est bien la passerelle de l'app (vu le 13/12)
+  assert.equal(D.ownerKind([...appChain, { pid: 4, ppid: 1, name: 'powershell.exe', cmd: 'powershell.exe -NoProfile' }], { port: 8787 }), 'app');
   assert.equal(D.ownerKind([{ pid: 5, name: 'docker-proxy', cmd: '/usr/bin/docker-proxy -host-port 8787' }], { port: 8787 }), 'autre');
   assert.equal(D.ownerKind([{ pid: 5, name: 'node', cmd: 'node /srv/autre/serveur.js' }], { port: 8787 }), 'autre');
   assert.equal(D.ownerKind([{ pid: 7, name: 'node', cmd: '/usr/bin/node /opt/fs-cli/cli.js gateway --fs-port 8787' }, { pid: 1, name: 'launchd', cmd: '/sbin/launchd' }], { port: 8787 }), 'app', 'service launchd');
@@ -323,4 +325,50 @@ test('gatewayFacts : relevé macOS / Linux (lsof, ps) simulé ; passerelle de l\
   assert.equal(g.owner.kind, 'app');
   assert.equal(g.owner.name, 'node');
   assert.equal(D.gatewayStatus({ ...g, supervised: true }, { port: 8787, platform: 'darwin' }).ok, true);
+});
+
+test('diagnose : réglages posés sans le mode France Student forcé → problème (l\'app reste sur le compte claude.ai, vu chez un utilisateur)', () => {
+  const d = D.diagnose(facts({ settings: { ...facts().settings, mode: null } }), { now: NOW });
+  const l = d.lines.find(x => x.label === 'Mode de l\'app');
+  assert.equal(l?.level, 'bad');
+  assert.match(l.detail, /claude\.ai/);
+  assert.match(l.fix, /fs-cli app-install/);
+  assert.ok(!D.diagnose(facts(), { now: NOW }).lines.some(x => x.label === 'Mode de l\'app'), 'mode forcé : rien à signaler');
+});
+
+test('journal de l\'app : dernier démarrage en mode France Student et son état ; plus ancien que « since » ignoré', () => {
+  const log = [
+    '2026-12-10 20:36:50 [info] [custom-3p] 3P mode active { provider: \'gateway\' }',
+    '2026-12-10 20:36:53 [info] [custom-3p] ConfigHealth recomputed { state: \'unreachable\', provider: \'gateway\' }',
+    '2026-12-12 16:06:55 [info] [custom-3p] 3P mode active { provider: \'gateway\' }',
+    'ligne sans date',
+    '2026-12-12 16:06:56 [info] [custom-3p] ConfigHealth recomputed { state: \'healthy\', provider: \'gateway\' }',
+  ].join('\n');
+  const l = D.lastAppLaunch(log);
+  assert.equal(new Date(l.at).toISOString(), new Date('2026-12-12T16:06:55').toISOString());
+  assert.equal(l.health, 'healthy');
+  assert.equal(D.lastAppLaunch(log, new Date('2026-12-12T17:00:00').getTime()), null);
+  assert.equal(D.lastAppLaunch(''), null);
+  assert.match(D.appLogFile('win32', { LOCALAPPDATA: 'C:\\L' }), /Claude-3p[\\/]logs[\\/]main\.log$/);
+});
+
+test('diagnose : app ouverte sans démarrage en mode France Student dans son journal → problème (compte claude.ai) ; démarrage vu → rien', () => {
+  const started = new Date(NOW - 10 * 60_000).toISOString();
+  const bad = D.diagnose(facts({ app: { installed: true, running: true, started }, appLog: null }), { now: NOW });
+  assert.equal(bad.lines.find(x => x.label === 'App lancée')?.level, 'bad');
+  const ok = D.diagnose(facts({ app: { installed: true, running: true, started }, appLog: { at: NOW - 9 * 60_000, health: 'healthy' } }), { now: NOW });
+  assert.ok(!ok.lines.some(x => x.label === 'App lancée'));
+  const down = D.diagnose(facts({ app: { installed: true, running: true, started }, appLog: { at: NOW - 9 * 60_000, health: 'unreachable' } }), { now: NOW });
+  assert.equal(down.lines.find(x => x.label === 'App lancée')?.level, 'warn');
+});
+
+test('(13/12) dernière demande = sonde ou titre de l\'app (réponse locale, sans durée) : jamais « NaN s »', () => {
+  const t = new Date(NOW - 5000).toISOString();
+  const d = D.diagnose(facts({ requests: [{ t, event: 'local', kind: 'probe', outcome: 'ok' }] }), { now: NOW });
+  const line = d.lines.find(l => l.label === 'Dernières demandes');
+  assert.ok(line, 'ligne présente');
+  assert.doesNotMatch(line.text || line.detail || JSON.stringify(line), /NaN/);
+  assert.match(JSON.stringify(line), /réponse locale, immédiate/);
+  const d2 = D.diagnose(facts({ requests: [{ t, event: 'request', kind: 'main', outcome: 'ok', ms: 4200 }] }), { now: NOW });
+  assert.match(JSON.stringify(d2.lines.find(l => l.label === 'Dernières demandes')), /ok en 4 s/);
 });

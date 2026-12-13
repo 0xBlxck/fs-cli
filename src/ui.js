@@ -51,7 +51,12 @@ export const c = {
 
 export const stripAnsi = s => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 export const cols = () => Math.max(40, process.stdout.columns || 100);
-export const clip = (s, n) => (s.length > n ? s.slice(0, Math.max(0, n - 1)) + '…' : s);
+export const clip = (s, n) => {
+  if (s.length <= n) return s;
+  let k = Math.max(0, n - 1);
+  if (k && s.charCodeAt(k - 1) >= 0xD800 && s.charCodeAt(k - 1) <= 0xDBFF) k--;   // jamais un demi-emoji
+  return s.slice(0, k) + '…';
+};
 const TTY = !!process.stdout.isTTY;
 // couleurs seulement vers un terminal (fs -p … > fichier, | autre outil : texte brut) ; FORCE_COLOR les impose, NO_COLOR les retire
 const FORCE = process.env.FORCE_COLOR != null && process.env.FORCE_COLOR !== '' && process.env.FORCE_COLOR !== '0' && process.env.FORCE_COLOR !== 'false';

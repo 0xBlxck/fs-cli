@@ -59,8 +59,10 @@ export function createKeeper(d) {
     d.exit(code);
   };
 
-  function onExit(child, code, signal, error) {
+  function onExit(child, code, signal, error, replay = false) {
+    if (!replay && st.examining === child) return;                    // 2e signal du même enfant pendant l'examen du port
     if (st.child !== child) return;                                    // 'error' puis 'exit' du même enfant : compté une fois
+    if (replay) st.examining = null;
     st.child = null;
     st.ready = false;
     const lived = d.now() - st.startedAt;
@@ -70,6 +72,18 @@ export function createKeeper(d) {
       // port pris ou refusé au démarrage (passerelle d'avant pas encore fermée, plage de ports réservée par Hyper-V / WSL2 /
       // Docker qui change au démarrage de Windows) : quelques nouveaux essais espacés avant d'abandonner
       const retries = d.startRetries || START_RETRIES;
+      // port pris par une passerelle FS-CLI qui répond déjà (raccourci relancé par l'installeur, double lancement) : rien à faire,
+      // on s'arrête sans bruit au lieu de réessayer puis de noter un échec trompeur (diagnostic « port déjà utilisé » ×3)
+      if (PORT_FAILURE.test(tail) && d.otherGateway && !st.otherChecked) {
+        st.otherChecked = true;
+        Promise.resolve().then(() => d.otherGateway()).catch(() => false).then(yes => {
+          if (st.stopping || st.done) return;
+          if (yes) { log({ arrêt: 'une passerelle FS-CLI répond déjà sur ce port : celle-ci n\'est pas nécessaire' }); return finish(0); }
+          onExit(child, code, signal, error, true);
+        });
+        st.child = child; st.examining = child;                        // l'examen est en cours : même enfant, rejoué une fois
+        return;
+      }
       if (PORT_FAILURE.test(tail) && st.portRetries < retries.length) {
         const wait = retries[st.portRetries++];
         log({ arrêt: 'port indisponible au démarrage', code, erreur: tail.slice(-800) || undefined, essai: st.portRetries, dans_s: wait / 1000 });
@@ -180,11 +194,14 @@ export function probeInfo(port, { timeoutMs = 8000, host = '127.0.0.1' } = {}) {
  * Lance le gardien pour « fs-cli gateway <argv> » et attend sa fin → code de sortie.
  * La passerelle hérite de l'écran ; ses erreurs passent par le gardien (affichées, et gardées pour le journal).
  */
-export function runKeeper(argv, { node = process.execPath, cliJs, env = process.env, log = () => {}, platform = process.platform } = {}) {
+export function runKeeper(argv, { node = process.execPath, cliJs, env = process.env, log = () => {}, platform = process.platform, session = null } = {}) {
   return new Promise(resolve => {
     const keeper = createKeeper({
       spawnChild() {
-        const c = spawn(node, [cliJs, 'gateway', ...argv], { stdio: ['inherit', 'inherit', 'pipe', 'ipc'], env: { ...env, [CHILD_ENV]: '1' }, windowsHide: true });
+        // session venue de l'environnement (pas d'un .env que la passerelle relit) : transmise à elle seule, qui la retire
+        // aussitôt de son propre environnement (config.js) ; sans ça : « Pas encore de session France Student » (vu sous Linux, 13/12)
+        const childEnv = { ...env, [CHILD_ENV]: '1', ...(session ? { FS_SESSION_TOKEN: session } : {}) };
+        const c = spawn(node, [cliJs, 'gateway', ...argv], { stdio: ['inherit', 'inherit', 'pipe', 'ipc'], env: childEnv, windowsHide: true });
         let tail = '';
         c.stderr?.on('data', b => { tail = (tail + b.toString('utf8')).slice(-4000); try { process.stderr.write(b); } catch {} });
         c.stderr?.on('error', () => {});
@@ -196,6 +213,7 @@ export function runKeeper(argv, { node = process.execPath, cliJs, env = process.
       setTimer: (fn, ms) => setTimeout(fn, ms), clearTimer: id => clearTimeout(id),
       every: (fn, ms) => { const id = setInterval(fn, ms); id.unref?.(); return id; }, clearEvery: id => clearInterval(id),
       probe: port => probePort(port), probeEveryMs: 30_000, probeFails: 4,
+      otherGateway: async () => { const i = argv.indexOf('--fs-port'); const p = i >= 0 ? Number(argv[i + 1]) : 8787; const r = await probeInfo(p, { timeoutMs: 3000 }); return r.answers && r.fsCli; },
       forwardSignals: platform !== 'win32',
     });
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) { try { process.on(sig, () => keeper.stop(sig)); } catch {} }

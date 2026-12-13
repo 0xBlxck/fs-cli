@@ -406,8 +406,10 @@ class StdioTransport {
         proc.once('exit', () => { clearTimeout(t); res(); });
       });
     }
-    if (!exited() || IS_WIN) killTree(proc); // sous Windows, l'arbre (cmd -> npx -> node) peut survivre
-    CHILDREN.delete(proc);
+    // sous Windows, l'arbre (cmd -> npx -> node) peut survivre : taskkill /T attendu (avant : lancé en fond, et le processus
+    // retiré de la surveillance tout de suite ; s'il arrivait trop tard, un serveur restait orphelin, vu le 12/12 en test)
+    if (!exited() || IS_WIN) killTree(proc, IS_WIN);
+    if (exited()) CHILDREN.delete(proc); else proc.once('exit', () => CHILDREN.delete(proc));   // surveillé jusqu'à sa vraie fin
   }
 }
 
@@ -733,7 +735,7 @@ export class McpManager {
     const e = this._conns.get(name);
     if (!e) throw new Error(`Serveur MCP "${name}" : connexion perdue`);
     if (refresh || !e.conn.tools) await e.conn.fetchTools({ signal });
-    return e.conn.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
+    return e.conn.tools.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema, ...(t.annotations ? { annotations: t.annotations } : {}) }));
   }
 
   /** Appelle un outil. Ne lève pas : ok=false pour une erreur de transport/protocole/timeout/annulation. */

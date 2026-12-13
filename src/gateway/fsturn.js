@@ -11,7 +11,10 @@ import { tag } from '../chats.js';
 import { CONTINUE_FR } from './context.js';
 import { fpAssistant } from './transcript.js';
 import { pushAnchor } from './store.js';
-import { planToolUses, planDocuments, planImages, imagesDir, LOCAL } from './toolmap.js';
+import { planToolUses, planDocuments, planImages, imagesDir, LOCAL, presentNewOutputs } from './toolmap.js';
+import { todoUses } from './todos.js';
+import { askUses } from './askuser.js';
+import { localTitle } from './background.js';
 import { assertClean } from './outbound.js';
 import { isRefusal, nextRefusalStep, switchAgentId, switchNote, modelKeptNote, errorKind, httpErrorFor, busyMessage, MESSAGES, CLARIFY } from './recover.js';
 
@@ -189,6 +192,13 @@ function handlersFor(conv, reply, ctx, st) {
     onReasoning: d => { if (!st.guard) reply.thinking(d); },
     // recherche web faite par France Student (globe du site, autorisée par la passerelle) : visible dans le bloc replié
     onEvent: (type, d) => {
+      // connecteur inscrit sur France Student (fs-cli connecteurs-gpt) appelé par le site lui-même : visible dans la réflexion de l'app
+      if (type === 'response.output_item.done' && d?.item?.type === 'mcp_call') {
+        const server = String(d.item.server_label || '').replace(/^fscli-/, '') || 'connecteur';
+        const failed = d.item.status && d.item.status !== 'completed';
+        reply.thinking(`Connecteur ${server} : ${String(d.item.name || '?').slice(0, 80)}${failed ? ' (échec)' : ''}\n`);
+        return;
+      }
       if (type !== 'response.output_item.done' || d?.item?.type !== 'web_search_call') return;
       const a = d.item.action || {};
       const q = a.query || (Array.isArray(a.queries) ? a.queries[0] : '') || '';
@@ -211,6 +221,8 @@ function restartSend(kind, ctx, note = MESSAGES.chatGone) {
 
 /** attentes avant chaque nouvel essai quand France Student est occupé ou injoignable (avant acceptation : rien n'est enregistré) */
 export const BUSY_DELAYS = [2000, 6000, 15000];
+export const UPSTREAM_DELAYS = [20000, 40000];
+const PROVIDER_NAMES = { openai: 'OpenAI', anthropic: 'Anthropic', mistral: 'Mistral', google: 'Google' };          // fournisseur saturé après acceptation : « Continue » dans le même chat
 
 /**
  * Historique refusé par le fournisseur du modèle choisi (conversation compactée avec une autre famille de modèle, vu en vrai) :
@@ -279,8 +291,30 @@ async function beforeAccept(conv, e, send, reply, ctx) {
       if (send.toolResults) { applyReconcile(conv, { state: 'idle' }); return contentOnly(send); }
       break;
     case 'daily':
-      if (send.register && typeof ctx.borrow === 'function') { const s = ctx.borrow(); if (s) return s; }
+      if (send.register && typeof ctx.borrow === 'function') { const s = ctx.borrow(); if (s) { ctx.borrowedChat = true; return s; } }
       break;
+    case 'upstream': {
+      // Fournisseur du modèle saturé AVANT acceptation (rien d'enregistré). Avant : erreur « surcharge » → l'app réessayait en
+      // silence (« Réflexion toujours en cours », sans rien dire, et une conversation France Student de plus à chaque essai, vu le
+      // 13/12). Maintenant : dit tout de suite dans la réflexion de l'app, deux essais espacés ici, puis une réponse claire.
+      if (ctx.acceptedOnce) break;
+      const waits = ctx.timing?.upstreamDelays || UPSTREAM_DELAYS;
+      ctx.upTries = (ctx.upTries || 0) + 1;
+      if (send.register) ctx.upNewChat = true;
+      const who = ctx.agent?.name || 'Ce modèle', where = PROVIDER_NAMES[ctx.agent?.provider] || 'son fournisseur';
+      reply.headers();
+      if (ctx.upTries <= waits.length) {
+        reply.thinking(`${who} est saturé chez ${where} en ce moment (ce n'est pas ton quota) : nouvel essai dans ${Math.round(waits[ctx.upTries - 1] / 1000)} s…\n`);
+        ctx.log?.({ event: 'fs_saturé', phase: 'avant', essai: ctx.upTries });
+        await sleep(waits[ctx.upTries - 1]);
+        if (conv._abort?.signal?.aborted) return null;
+        // France Student a déjà créé la conversation (message « Non remis ») : le nouvel essai y repart, jamais une de plus
+        if (!send.chatId && conv.chatId) { const s = { ...send, chatId: conv.chatId }; delete s.register; return s; }
+        return send;
+      }
+      if (ctx.upNewChat && conv.chatId) conv.attachNext = true;       // conversation créée sans message remis : le contexte repartira
+      return { giveUp: MESSAGES.upstreamGiveUp(who, where) };
+    }
     case 'gone': case 'locked': case 'broken': {
       const s = restartSend(kind, ctx);
       if (s) return s;
@@ -427,7 +461,26 @@ async function afterAccept(conv, e, h, st, send, ctx) {
     const s = await foreignSend(conv, send, ctx, { orphan: true });
     return s ? { restart: s } : lostResult(MESSAGES.foreignLost);
   }
-  return (await readBack(conv, h, st, ctx)).result || lostResult(kind === 'upstream' ? MESSAGES.upstreamLimitCut : MESSAGES.serverError);
+  if (kind === 'upstream') return upstreamAfter(conv, h, st, send, ctx);
+  return (await readBack(conv, h, st, ctx)).result || lostResult(MESSAGES.serverError);
+}
+
+/**
+ * Fournisseur du modèle saturé APRÈS acceptation : le chat FS reste valable, seul le modèle n'a pas répondu. Avant, la réponse
+ * finissait en « Réponse interrompue » et l'app renvoyait la demande dans une conversation neuve (une du quota par essai, audit
+ * du 12/12). Comme le terminal : relecture, puis attente et « Continue » dans le MÊME chat (jamais le même message, I2).
+ */
+async function upstreamAfter(conv, h, st, send, ctx) {
+  const back = await readBack(conv, h, st, ctx);
+  if (back.result) return back.result;
+  const waits = ctx.timing?.upstreamDelays || UPSTREAM_DELAYS;
+  const n = ctx.upstreamTries = (ctx.upstreamTries || 0) + 1;
+  if (!conv.chatId || n > waits.length) return lostResult(MESSAGES.upstreamLimitCut);
+  ctx.log?.({ event: 'fs_saturé', essai: n, dans_ms: waits[n - 1], même_chat: true });
+  ctx._reply?.thinking(`${ctx.agent?.name || 'Ce modèle'} est saturé chez ${PROVIDER_NAMES[ctx.agent?.provider] || 'son fournisseur'} en ce moment (ce n'est pas ton quota) : je reprends dans ${Math.round(waits[n - 1] / 1000)} s, dans la même conversation…\n`);
+  await sleep(waits[n - 1]);                                             // l'app reçoit des pings pendant l'attente
+  if (conv._abort?.signal?.aborted) throw Object.assign(new Error('annulé'), { name: 'AbortError', accepted: true });
+  return { restart: { agentId: send.agentId, chatId: conv.chatId, webSearch: !!send.webSearch, content: MESSAGES.continueLimit, ...(send.clientTools ? { clientTools: send.clientTools } : {}) } };
 }
 
 /**
@@ -435,6 +488,7 @@ async function afterAccept(conv, e, h, st, send, ctx) {
  * Si un POST de ce tour a déjà été accepté (ctx.acceptedOnce), un échec se termine en { r: lostResult() } : fin propre.
  */
 async function post(conv, send, reply, ctx) {
+  ctx._reply = reply;                                                    // messages d'attente dans la réflexion de l'app
   // Vu en vrai : plus de 32 appels en attente → FS refuse > 32 toolResults ET exige une réponse à chacun. Seule sortie
   // (client-tools.md) : un message normal, qui porte les résultats en texte ; les appels sont rejoués « non exécutés ».
   if (send.toolResults?.length > MAX_FS_RESULTS) { applyReconcile(conv, { state: 'idle' }); send = overflowSend(send); }
@@ -460,12 +514,13 @@ async function post(conv, send, reply, ctx) {
           throw e2;
         }
         if (!r?.restart) return { r, st };
-        send = r.restart;                                // nouveau chat : pas un renvoi dans le même chat (I2)
+        send = r.restart;                                // nouveau chat, ou « Continue » après saturation : jamais le même message (I2)
         continue;
       }
       ctx.lastError = e;
       const next = await beforeAccept(conv, e, send, reply, ctx);
       if (next === LOST) return { r: lostResult(), st };
+      if (next?.giveUp) return { r: { text: '', toolCalls: [], usage: null, documents: [], note: next.giveUp }, st };
       if (!next) return e?.name === 'AbortError' || conv._abort?.signal?.aborted ? { aborted: true, st } : null;
       send = next;
     }
@@ -560,6 +615,14 @@ async function turn(conv, send, reply, ctx) {
   if (got.aborted) return abandoned(conv, got.st, reply, ctx);
   let { r, st } = got;
   if (send?.register && st.accepted && !conv.chatId) conv.chatId = await findByTag(conv.sid, ctx.deps);
+  // titre sur le site France Student : il prend les premiers mots du 1er message, donc « Contexte :... » (le préambule) pour
+  // toutes les conversations de l'app et de Claude Code (vu le 13/12) ; il devient celui de la demande. Jamais bloquant.
+  // (chat emprunté quand la limite du jour est atteinte : il garde son titre)
+  if (send?.register && st.accepted && !ctx.borrowedChat && conv.chatId && conv.fsTitled !== conv.chatId && ctx.userText && typeof ctx.deps.renameChat === 'function') {
+    const id = conv.chatId, title = localTitle(ctx.userText);
+    conv.fsTitled = id;
+    if (title && title !== 'Nouvelle session') Promise.resolve().then(() => ctx.deps.renameChat(id, title)).catch(() => {});
+  }
 
   // refus GPT : le texte retenu n'est jamais transmis à Claude Code
   if (st.guard && !r.lost && !(r.toolCalls?.length) && !(r.documents?.length) && isRefusal(st.received || r.text || '')) {
@@ -597,11 +660,32 @@ async function turn(conv, send, reply, ctx) {
   const imgs = await takeImages(conv, r, ctx);
   if (imgs?.text) reply.text((reply.emittedText ? '\n\n' : '') + imgs.text);
 
-  const uses = r.lost ? [] : [...plan.uses, ...docs.uses, ...(imgs?.uses || [])];
+  // Cowork : fichiers déjà montrés en carte (write_file) ; réponse finale : ceux créés par une commande pendant le tour
+  conv.outputsSeen ||= {};
+  for (const u of plan.uses) if (u.name === 'mcp__cowork__present_files') for (const x of u.input?.files || []) conv.outputsSeen[x.file_path] = true;
+  let outs = { uses: [], synthetic: [] };
+  if (!r.lost && !calls.length) {
+    outs = presentNewOutputs(toolCtx(conv, ctx), conv.outputsSince ?? (typeof conv.createdAt === 'number' ? conv.createdAt : Date.parse(conv.createdAt || '')), conv.outputsSeen);
+    for (const x of outs.files || []) conv.outputsSeen[x.full] = x.mtime;
+    conv.outputsSince = Date.now();
+  }
+  // liste « - [ ] » écrite par le modèle dans ce tour → panneau des tâches de l'app (en premier : le plan avant les actions)
+  const todo = r.lost ? { uses: [], synthetic: [] } : todoUses(conv, st?.received || r.text || '', ctx.toolCtx?.tools);
+  let uses = r.lost ? [] : [...todo.uses, ...plan.uses, ...docs.uses, ...(imgs?.uses || []), ...outs.uses];
+  // réponse finale terminée par une question à choix → menu de l'app (seul appel du tour, réponse attendue de l'utilisateur)
+  const ask = !r.lost && !uses.length && ctx.askOk ? askUses(conv, st?.received || r.text || '', ctx.toolCtx?.tools) : { uses: [], synthetic: [] };
+  if (ask.uses.length) uses = ask.uses;
+  // « sleep 16; fs-mcp call … » (attendre la fin d'une tâche d'un connecteur) : la pause est faite ici, plafonnée à 30 s,
+  // avant de rendre l'appel à l'app (le shell n'est jamais lancé pour ces commandes)
+  const pause = Math.min(plan.waitMs || 0, ctx.timing?.maxToolWait ?? 30_000);
+  if (pause > 0 && uses.length && !r.lost && reply.listeners !== 0) {
+    reply.thinking(`Pause de ${Math.ceil(pause / 1000)} s demandée par le modèle avant l'appel…\n`);
+    await sleep(pause);
+  }
   if (!uses.length && !reply.hasContent) reply.text(EMPTY_TEXT);
   conv.fs.pending = r.lost ? [] : plan.pending;
   conv.fs.state = r.lost ? 'uncertain' : plan.pending.length ? 'pending' : 'idle';
-  conv.fs.synthetic = r.lost ? [] : [...plan.synthetic, ...docs.synthetic, ...(imgs?.synthetic || [])];
+  conv.fs.synthetic = r.lost ? [] : [...ask.synthetic, ...todo.synthetic, ...plan.synthetic, ...docs.synthetic, ...(imgs?.synthetic || []), ...outs.synthetic];
   conv.fs.partial = null;
   conv.fs.inflightKey = null;
   if (Number.isFinite(r.usage?.promptTokenCount)) conv.fsPromptTokens = r.usage.promptTokenCount;

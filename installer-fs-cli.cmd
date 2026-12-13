@@ -58,7 +58,7 @@ echo 4/5  Panneau FS-CLI dans tes editeurs (VS Code, Cursor, Antigravity...)...
 %RUN% call fs-cli --vscode
 
 rem 5. App Claude de bureau (si elle est installee) : seulement si tu le veux
-powershell -NoProfile -Command "if (Get-StartApps | Where-Object { $_.AppID -eq 'Claude_pzs8sxrjxfjjc!Claude' }) { exit 0 } else { exit 1 }" >nul 2>nul
+powershell -NoProfile -Command "if ((Get-StartApps | Where-Object { $_.AppID -eq 'Claude_pzs8sxrjxfjjc!Claude' }) -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AnthropicClaude\claude.exe'))) { exit 0 } else { exit 1 }" >nul 2>nul
 if errorlevel 1 (
   echo 5/5  App Claude de bureau : pas installee, etape passee.
 ) else (
@@ -71,7 +71,8 @@ if errorlevel 1 (
 )
 
 rem App Claude deja branchee : sa passerelle repart tout de suite sur la nouvelle version
-%RUN% powershell -NoProfile -Command "$l = Join-Path ([Environment]::GetFolderPath('Startup')) 'FS-CLI passerelle (app Claude).lnk'; if (Test-Path $l) { Start-Process $l }" >nul 2>nul
+rem (seulement si aucune passerelle ne tourne deja : deux passerelles se disputaient le port 8787)
+%RUN% powershell -NoProfile -Command "$l = Join-Path ([Environment]::GetFolderPath('Startup')) 'FS-CLI passerelle (app Claude).lnk'; $up = $false; try { $up = (Invoke-WebRequest -UseBasicParsing -Method Head -Uri 'http://127.0.0.1:8787/' -TimeoutSec 3).StatusCode -eq 200 } catch {}; $gw = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'node.exe' -and $_.CommandLine -match 'cli\.js.* gateway' }).Count; if ((Test-Path $l) -and -not $up -and $gw -eq 0) { Start-Process $l }" >nul 2>nul
 
 rem Raccourci "Mettre a jour FS-CLI" dans le menu Demarrer (FS-CLI, fs-cli claude, panneau et app Claude en une fois)
 %RUN% powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([IO.Path]::Combine($env:APPDATA, 'Microsoft\Windows\Start Menu\Programs', 'Mettre a jour FS-CLI.lnk')); $s.TargetPath = $env:ComSpec; $s.Arguments = '/k fs-cli update'; $s.Description = 'Met a jour FS-CLI, fs-cli claude, le panneau et l''app Claude'; $s.Save()"

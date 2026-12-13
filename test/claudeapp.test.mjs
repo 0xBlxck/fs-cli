@@ -144,7 +144,7 @@ test('connecteurs locaux ajoutés à la configuration de l\'app (sauvegardée) ;
   assert.ok(ann.body.length <= 1000, 'limite de l\'app : 1000 caractères');
   assert.match(ann.body, /\/fs-conversations/);
   assert.deepEqual(JSON.parse(set.sessionStatusLine), { command: 'C:\\x\\statusline.cmd' });
-  assert.deepEqual(JSON.parse(set.managedMcpServers).map(c => [c.name, c.transport, c.oauth.mode]), [['Notion', 'http', 'dcr']], 'par défaut Notion seul (pas les connecteurs personnels du développeur)');
+  assert.deepEqual(JSON.parse(set.managedMcpServers).map(c => [c.name, c.transport || c.server, c.oauth?.mode || 'intégré']), [['Notion', 'http', 'dcr'], ['Linear', 'http', 'dcr'], ['Sentry', 'http', 'dcr'], ...['Canva', 'Atlassian', 'Figma', 'Vercel', 'PayPal', 'Wix', 'Intercom', 'Hugging Face', 'Netlify', 'Cloudflare', 'ClickUp'].map(n => [n, 'http', 'dcr'])], 'par défaut : préréglages officiels de l\'app (pas les connecteurs personnels du développeur)');
   assert.ok(JSON.parse(set.inferenceModels).every(m => /^claude-/.test(m.name)), 'seulement des modèles Claude : l\'app retire les autres');
   // (vu sur Discord) sans ce réglage, l'app coupe tout le réseau du bac à sable et verrouille celui de Claude Code
   assert.deepEqual(JSON.parse(set.coworkEgressAllowedHosts), ['*'], 'réseau complet par défaut, comme l\'abonnement officiel');

@@ -45,7 +45,7 @@ public static class FsCliLaunch {
   }
 }
 "@
-$procs = @(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\\WindowsApps\\Claude_*' })
+$procs = @(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { ($_.Path -like '*\\WindowsApps\\Claude_*' -or $_.Path -like '*\\AnthropicClaude\\*') })
 $ids = @($procs | ForEach-Object { [uint32]$_.Id })
 if (${q(mode)} -eq 'state') {
   $st = @{ running = ($ids.Count -gt 0); visible = $false; minimized = $false; foreground = $false }
@@ -67,7 +67,7 @@ if (${q(mode)} -eq 'stop' -or ${q(mode)} -eq 'restart') {
   $stopped = $false
   for ($i = 0; $i -lt 60; $i++) {
     Start-Sleep -Milliseconds 250
-    $left = @(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\\WindowsApps\\Claude_*' })
+    $left = @(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { ($_.Path -like '*\\WindowsApps\\Claude_*' -or $_.Path -like '*\\AnthropicClaude\\*') })
     $free = $true
     if ($lock -and (Test-Path $lock)) { try { $f = [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None'); $f.Close() } catch { $free = $false } }
     if ($left.Count -eq 0 -and $free) { $stopped = $true; break }
@@ -75,7 +75,14 @@ if (${q(mode)} -eq 'stop' -or ${q(mode)} -eq 'restart') {
   if (${q(mode)} -eq 'stop') { @{ stopped = $stopped } | ConvertTo-Json -Compress; exit 0 }
 }
 try { $pid2 = [FsCliLaunch]::Activate(${q(appId)}, ${q(args)}); @{ restarted = $true; stopped = $stopped; pid = $pid2 } | ConvertTo-Json -Compress }
-catch { @{ restarted = $false; stopped = $stopped; error = $_.Exception.Message } | ConvertTo-Json -Compress }
+catch {
+  # pas l'app du Store : celle de l'installeur .exe (%LOCALAPPDATA%\AnthropicClaude\claude.exe)
+  $exe = Join-Path $env:LOCALAPPDATA 'AnthropicClaude\claude.exe'
+  if (Test-Path -LiteralPath $exe) {
+    try { if (${q(args)}) { $p2 = Start-Process -FilePath $exe -ArgumentList ${q(args)} -PassThru } else { $p2 = Start-Process -FilePath $exe -PassThru }; @{ restarted = $true; stopped = $stopped; pid = $p2.Id } | ConvertTo-Json -Compress }
+    catch { @{ restarted = $false; stopped = $stopped; error = $_.Exception.Message } | ConvertTo-Json -Compress }
+  } else { @{ restarted = $false; stopped = $stopped; error = $_.Exception.Message } | ConvertTo-Json -Compress }
+}
 `;
 }
 

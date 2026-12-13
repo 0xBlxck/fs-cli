@@ -166,6 +166,9 @@ export function keepMarketplaces(current) {
   return [...PLUGIN_MARKETPLACES, ...kept];
 }
 
+/** connecteur intégré de l'app sans les identifiants qu'elle exige (elle l'écarte au démarrage, erreur dans son journal) */
+const unusable = c => (c.server === 'github' && !c.clientId) || (c.server === 'microsoft365' && (!c.clientId || !c.tenantId));
+
 /**
  * Connecteurs distants de l'app : ceux par défaut (Notion) + ceux déjà déclarés dans la configuration gérée de l'utilisateur
  * (rien n'est retiré à qui les a déjà, ex. Trendtrack ou Meta Ads posés par une version d'avant), sans doublon ; le serveur de
@@ -177,6 +180,7 @@ export function keepConnectors(current, defaults = REMOTE_CONNECTORS) {
   const kept = [];
   for (const c of Array.isArray(current) ? current : []) {
     if (!c || typeof c !== 'object' || c.server === 'websearch' || !key(c) || have.has(key(c))) continue;
+    if (unusable(c)) continue;                     // GitHub / Microsoft 365 posés sans identifiant par la 3.64.x : refusés par l'app
     have.add(key(c));
     kept.push(c);
   }
@@ -186,6 +190,11 @@ export function keepConnectors(current, defaults = REMOTE_CONNECTORS) {
 /** valeurs des réglages gérés (texte ; JSON pour les objets). webSearch : 'fs' (défaut : France Student cherche, aucune entrée), 'off' ou { provider, key } */
 export function policyValues({ url, token, version, statusCommand, claudeModels, marketplaces = PLUGIN_MARKETPLACES, webSearch = 'fs', network = 'tout', connectors = [] }) {
   return {
+    // sans lui, l'app suit le mode choisi par l'utilisateur : déjà connecté à son compte claude.ai, elle ignorait la passerelle
+    // (vu le 09/12 chez un utilisateur : « Forfait Free », aucune demande reçue, diagnostic tout vert)
+    deploymentMode: '3p',
+    // apps d'avant la 4.16336 (sans deploymentMode) : le choix « compte claude.ai » est ignoré (existe depuis la 1.3834)
+    disableDeploymentModeChooser: JSON.stringify(true),
     inferenceProvider: 'gateway',
     inferenceGatewayBaseUrl: url,
     inferenceGatewayApiKey: token,

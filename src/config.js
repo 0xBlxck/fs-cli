@@ -48,6 +48,9 @@ function loadEnv(file) {
     if (v !== '' && !process.env[m[1]]) process.env[m[1]] = v;      // une variable vide compte comme absente
   }
 }
+// session donnée par l'environnement lui-même (Docker, serveur, réglage du shell), pas par un fichier .env : le gardien de la
+// passerelle la transmet à SA passerelle (elle disparaît de l'environnement ci-dessous, et l'enfant n'avait plus de session)
+export const TOKEN_FROM_ENV = !!process.env.FS_SESSION_TOKEN;
 loadEnv(path.join(ROOT, '.env'));
 loadEnv(path.join(HOME_DIR, '.env'));
 

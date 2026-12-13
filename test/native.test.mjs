@@ -536,6 +536,16 @@ test('(vu sur Discord) « 429 … claude upstream rate limit reached » : pas le
   stream = async () => { n++; throw daily; };
   await assert.rejects(runNative(S, 'bonjour', { ...io(), stream, upstreamDelaysMs: [0, 0] }), daily);
   assert.equal(n, 1);
+  // 4. (audit du 12/12) message ACCEPTÉ puis fournisseur saturé : jamais renvoyé (doublon), « continue » dans la MÊME conversation
+  ({ S } = mk());
+  const sent = [];
+  n = 0;
+  stream = async o => { sent.push({ chatId: o.chatId, content: o.content }); n++; if (n === 1) { o.onChat?.('chat-acc'); throw Object.assign(limit(), { rejected: false, accepted: true, chatId: 'chat-acc' }); } return { text: 'enfin', usage: null, toolCalls: [], documents: [] }; };
+  await runNative(S, 'bonjour', { ...io(), stream, upstreamDelaysMs: [0, 0] });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].chatId, 'chat-acc', 'même conversation, pas une neuve');
+  assert.match(sent[1].content, /^Continue : réponds à mon message précédent/);
+  assert.equal(S.chatId, 'chat-acc');
 });
 
 test('pauses de 20 s / 40 s (fournisseur limité) et de 3 s (pare-feu) : Ctrl+C les interrompt tout de suite', async () => {

@@ -241,3 +241,12 @@ test('(vu sur Discord) « France Student est occupé » dit maintenant pourquoi 
   assert.equal(R.httpErrorFor('busy').message, R.MESSAGES.busy, 'sans erreur connue : le message d\'avant');
   assert.equal(R.httpErrorFor('busy', null, new Error('x')).status, 529);
 });
+
+test('(13/12, vu en vrai) pannes passagères d\'OpenAI qui disent de réessayer → traitées comme une saturation (message d\'attente, nouvel essai)', () => {
+  for (const msg of ['Erreur du serveur: 502 BAD_GATEWAY "An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists."',
+    'Erreur du serveur: 502 BAD_GATEWAY "openai_v2 responses request failed: 502: Unknown"']) {
+    assert.equal(R.errorKind(Object.assign(new Error(msg), { code: 'STREAM_FAILED', serverError: true })), 'upstream', msg.slice(0, 60));
+  }
+  assert.equal(R.errorKind(Object.assign(new Error('Erreur du serveur: upstream exploded'), { code: 'STREAM_FAILED', serverError: true })), 'stream_failed', 'une vraie erreur reste une erreur');
+  assert.notEqual(R.errorKind(Object.assign(new Error('Erreur du serveur: 502 BAD_GATEWAY "openai_v2 responses request failed: 200: An error occurred while processing your request."'), { serverError: true })), 'upstream', 'erreur de la recherche web : traitée à part (relance sans web)');
+});

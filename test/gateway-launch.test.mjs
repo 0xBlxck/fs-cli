@@ -411,7 +411,7 @@ test('runGatewayCmd : port déjà utilisé, session absente, arguments ignorés'
 
 test('realDeps : les 13 dépendances + quota, branchées sur src/api.js (rien n\'est appelé ici)', async () => {
   const d = await L.realDeps();
-  for (const k of ['stream', 'resume', 'fetchChat', 'searchChats', 'compactChat', 'uploadFile', 'cancelStream', 'fetchAgentsFull', 'createdToday', 'quota', 'fsExists', 'fsStat', 'now']) {
+  for (const k of ['stream', 'resume', 'fetchChat', 'searchChats', 'compactChat', 'uploadFile', 'cancelStream', 'renameChat', 'fetchAgentsFull', 'createdToday', 'quota', 'fsExists', 'fsStat', 'now']) {
     assert.equal(typeof d[k], 'function', k);
   }
   assert.equal(d.fsExists(path.join(HOME_DIR, 'absent-' + Date.now())), false);
@@ -424,7 +424,7 @@ test('realDeps : les 13 dépendances + quota, branchées sur src/api.js (rien n\
 
 test('cli.js : « fs-cli claude » lance la passerelle avant la boucle d\'arguments ; « fs-cli -- claude » reste une demande', () => {
   const iSub = CLI.indexOf('const sub = process.argv[2];');
-  const iArgs = CLI.indexOf('const argv = process.argv.slice(2);');
+  const iArgs = CLI.indexOf('const unMsys = ');
   assert.ok(iSub > 0 && iSub < iArgs, 'aiguillage avant la boucle d\'arguments');
   const list = JSON.parse(CLI.slice(iSub).match(/if \((\[[^\]]+\])\.includes\(sub\)\)/)[1].replace(/'/g, '"'));
   for (const a of ['claude', '--claude', 'gateway', '--gateway']) assert.ok(list.includes(a), a);
@@ -437,12 +437,16 @@ test('cli.js : « fs-cli claude » lance la passerelle avant la boucle d\'argume
 
   // la vraie boucle d'arguments de cli.js, exécutée seule
   const loop = CLI.slice(iArgs, CLI.indexOf('if (opts.mcp)', iArgs));
-  const parse = argv => new Function('process', `${loop}\nreturn opts;`)({ argv: ['node', 'cli.js', ...argv] });
+  const parse = (argv, env = {}) => new Function('process', `${loop}\nreturn opts;`)({ argv: ['node', 'cli.js', ...argv], env });
   assert.equal(parse(['--', 'claude']).prompt.join(' '), 'claude');
   assert.deepEqual(parse(['--', '-p', '--help']).prompt, ['-p', '--help'], 'après --, tout est la demande');
   assert.equal(parse(['--', '-p', '--help']).print, false);
   assert.equal(parse(['-p', 'corrige', 'claude']).prompt.join(' '), 'corrige claude');
   assert.equal(parse(['-p', 'x']).print, true);
+  // Git Bash : « /help » arrivé en « C:/Program Files/Git/help » est rendu ; ailleurs, rien ne change
+  assert.deepEqual(parse(['-p', 'C:/Program Files/Git/help'], { MSYSTEM: 'MINGW64' }).prompt, ['/help']);
+  assert.deepEqual(parse(['-p', 'C:/Program Files/Git/help']).prompt, ['C:/Program Files/Git/help']);
+  assert.equal(parse(['-r', 'abc', 'x']).resume, 'abc');
 });
 
 test('cli.js : aide (2 lignes), /claude dans l\'aide du terminal mais pas dans le panneau', () => {
@@ -456,25 +460,31 @@ test('cli.js : aide (2 lignes), /claude dans l\'aide du terminal mais pas dans l
   assert.match(CLI, /case '\/claude':[^\n]*\n\s*return println\([^\n]*fs-cli claude/);
 });
 
-test('nouveautés : entrée 3.64.6 en tête, puis 3.64.5, 3.64.4, 3.64.3, 3.64.2, 3.64.1, 3.64.0, 3.63.4, 3.63.3, 3.63.2, 3.63.1, 3.63.0, 3.62.2, 3.62.1, 3.62.0, 3.61.3, 3.61.2, 3.61.1, 3.61.0, 3.60.0, 3.59.1, 3.59.0, 3.58.1, 3.58.0, 3.57.3, 3.57.2, 3.57.1, 3.57.0, 3.56.15, 3.56.14, 3.56.13, 3.56.12, 3.56.11, 3.56.10, 3.56.9, 3.56.8, 3.56.7, 3.56.6, 3.56.5, 3.56.4, 3.56.3, 3.56.2, 3.56.1, 3.56.0, 3.55.4, 3.55.3, 3.55.2, 3.55.1, 3.55.0, 3.54.4, 3.54.3, 3.54.2, 3.54.1, 3.54.0, 3.53.0, 3.52.2, 3.52.1, 3.52.0, 3.51.0, 3.50.0, 3.49.2, 3.49.1, 3.49.0, 3.48.2, 3.48.1 et 3.48.0', () => {
-  assert.equal(ALL_NEWS[0].version, '3.64.6');
-  assert.match(ALL_NEWS[0].items[0], /vérifie que l’app s’est vraiment fermée/);
-  assert.match(ALL_NEWS[0].items[1], /app-diagnostic/);
-  assert.match(ALL_NEWS[0].items[2], /app-refresh/);
-  assert.match(ALL_NEWS[0].items[3], /OpenCode/);
-  assert.equal(ALL_NEWS[1].version, '3.64.5');
-  assert.match(ALL_NEWS[1].items[0], /ne reçoit plus que ta demande/);
-  assert.match(ALL_NEWS[1].items[1], /Compactage/);
-  assert.equal(ALL_NEWS[2].version, '3.64.4');
-  assert.match(ALL_NEWS[2].items[0], /Mettre à jour maintenant/);
-  assert.equal(ALL_NEWS[3].version, '3.64.3');
-  assert.match(ALL_NEWS[3].items[0], /passée à Claude/);
-  assert.match(ALL_NEWS[3].items[1], /même fil/);
-  assert.equal(ALL_NEWS[4].version, '3.64.2');
-  assert.match(ALL_NEWS[4].items[0], /connecteur est bien activé/);
-  assert.equal(ALL_NEWS[5].version, '3.64.1');
-  assert.match(ALL_NEWS[5].items[0], /Cowork.*dossier du PC que tu acceptes/);
-  const WHATS_NEW = ALL_NEWS.slice(6);                                  // la suite : à partir de la 3.64.0
+test('nouveautés : entrée 3.64.7 en tête, puis 3.64.6, 3.64.5, 3.64.4, 3.64.3, 3.64.2, 3.64.1, 3.64.0, 3.63.4, 3.63.3, 3.63.2, 3.63.1, 3.63.0, 3.62.2, 3.62.1, 3.62.0, 3.61.3, 3.61.2, 3.61.1, 3.61.0, 3.60.0, 3.59.1, 3.59.0, 3.58.1, 3.58.0, 3.57.3, 3.57.2, 3.57.1, 3.57.0, 3.56.15, 3.56.14, 3.56.13, 3.56.12, 3.56.11, 3.56.10, 3.56.9, 3.56.8, 3.56.7, 3.56.6, 3.56.5, 3.56.4, 3.56.3, 3.56.2, 3.56.1, 3.56.0, 3.55.4, 3.55.3, 3.55.2, 3.55.1, 3.55.0, 3.54.4, 3.54.3, 3.54.2, 3.54.1, 3.54.0, 3.53.0, 3.52.2, 3.52.1, 3.52.0, 3.51.0, 3.50.0, 3.49.2, 3.49.1, 3.49.0, 3.48.2, 3.48.1 et 3.48.0', () => {
+  assert.equal(ALL_NEWS[0].version, '3.64.7');
+  assert.match(ALL_NEWS[0].items[0], /force le mode France Student/);
+  assert.match(ALL_NEWS[0].items[1], /connecteurs-gpt/);
+  assert.match(ALL_NEWS[0].items[3], /panneau des tâches/);
+  assert.match(ALL_NEWS[0].items[7], /Emojis/);
+  const NEWS = ALL_NEWS.slice(1);                                       // la suite : à partir de la 3.64.6
+  assert.equal(NEWS[0].version, '3.64.6');
+  assert.match(NEWS[0].items[0], /vérifie que l’app s’est vraiment fermée/);
+  assert.match(NEWS[0].items[1], /app-diagnostic/);
+  assert.match(NEWS[0].items[2], /app-refresh/);
+  assert.match(NEWS[0].items[3], /OpenCode/);
+  assert.equal(NEWS[1].version, '3.64.5');
+  assert.match(NEWS[1].items[0], /ne reçoit plus que ta demande/);
+  assert.match(NEWS[1].items[1], /Compactage/);
+  assert.equal(NEWS[2].version, '3.64.4');
+  assert.match(NEWS[2].items[0], /Mettre à jour maintenant/);
+  assert.equal(NEWS[3].version, '3.64.3');
+  assert.match(NEWS[3].items[0], /passée à Claude/);
+  assert.match(NEWS[3].items[1], /même fil/);
+  assert.equal(NEWS[4].version, '3.64.2');
+  assert.match(NEWS[4].items[0], /connecteur est bien activé/);
+  assert.equal(NEWS[5].version, '3.64.1');
+  assert.match(NEWS[5].items[0], /Cowork.*dossier du PC que tu acceptes/);
+  const WHATS_NEW = NEWS.slice(6);                                  // la suite : à partir de la 3.64.0
   const [, , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , , m, z, y, x, u, s, r, p, e, g, w, n, v] = WHATS_NEW;
   assert.equal(WHATS_NEW[0].version, '3.64.0');
   assert.match(WHATS_NEW[0].items[0], /seulement|que quand ta demande en a besoin/);

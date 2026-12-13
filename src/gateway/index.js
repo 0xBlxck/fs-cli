@@ -4,6 +4,8 @@
 // locales (background.js). Toutes les dépendances réseau, disque et horloge arrivent par `deps` (faux FS en test).
 import path from 'node:path';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import { HOME_DIR, cfg } from '../config.js';
 import { classify, lastUserText } from './classify.js';
@@ -21,6 +23,8 @@ import { runFsTurn, reconcile, applyReconcile, resultsText } from './fsturn.js';
 import { decodeId } from './ids.js';
 import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDetails, displayTitle } from './fschats.js';
 import { synthId } from './ids.js';
+import { searchPlan, SEARCH_TOOL } from './toolsearch.js';
+import { connectorRequest } from '../connectors.js';
 import { textCleaner } from '../native.js';
 import { needsWeb, webFor } from '../webneed.js';
 import { hookVerdict } from '../goal.js';
@@ -28,12 +32,38 @@ import { readImports } from '../fsexport.js';
 
 /** connecteur MCP demandé avec un modèle GPT de France Student (qui refuse les outils externes) */
 // (03/12 : l'ancien texte, « GPT refuse les connecteurs », faisait croire que le connecteur était en panne)
-export const gptMcpNote = servers => {
-  const list = servers.join(', ');
-  return servers.length > 1
-    ? `(Les connecteurs ${list} sont bien activés, mais les modèles GPT de France Student n'ont pas le droit de s'en servir. Pour ${list}, choisis un modèle Claude en bas à droite.)`
-    : `(Le connecteur ${list} est bien activé, mais les modèles GPT de France Student n'ont pas le droit de s'en servir. Pour ${list.charAt(0).toUpperCase() + list.slice(1)}, choisis un modèle Claude en bas à droite.)`;
+// GPT ne pilote pas les connecteurs du PC par FS-CLI (ses consignes FS le font refuser) ; il se sert en revanche des connecteurs
+// INSCRITS sur France Student (fs-cli connecteurs-gpt : le site les appelle lui-même, vérifié en vrai le 13/12 avec Blender)
+/** ajout réel d'un connecteur (src/connectors.js) : registre de FS-CLI + entrée « Dev local » de l'app */
+async function addConnectorHere(name, url, { out } = {}) {
+  const C = await import('../connectors.js');
+  const { McpManager } = await import('../mcp.js');
+  const { login } = await import('../mcp-oauth.js');
+  const { appDirs } = await import('../claudeapp.js');
+  const home = os.homedir();
+  const mgr = new McpManager({ cwd: home });
+  try {
+    return await C.addConnector(name, url, { home, manager: () => mgr, login, out,
+      appConfig: path.join(appDirs().thirdParty, 'claude_desktop_config.json'), node: process.execPath, cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)) });
+  } finally { await mgr.closeAll().catch(() => {}); }
+}
+
+export const gptMcpNote = (servers, { stopped = false } = {}) => {
+  const list = servers.join(', '), many = servers.length > 1;
+  if (stopped === 'pending') return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'ne sont' : 'n\'est'} pas encore joignable${many ? 's' : ''} par France Student (adresse du tunnel en cours d'inscription, nouvel essai chaque minute) : GPT ne pourra pas ${many ? 'les' : 'le'} utiliser pour cette demande. Réessaie dans une minute.)`;
+  if (stopped) return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'sont inscrits' : 'est inscrit'} pour GPT sur France Student, mais le tunnel de FS-CLI est coupé : lance « fs-cli connecteurs-gpt on » dans un terminal, sinon GPT ne pourra pas ${many ? 'les' : 'le'} joindre.)`;
+  return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'sont' : 'est'} sur ton PC : les modèles GPT ne peuvent s'en servir qu'une fois ${many ? 'inscrits' : 'inscrit'} sur France Student. Lance « fs-cli connecteurs-gpt on ${servers.join(' ')} » dans un terminal, ou choisis un modèle Claude en bas à droite.)`;
 };
+/** connecteurs inscrits sur France Student par « fs-cli connecteurs-gpt » → { names:Set (minuscules), running } */
+export function gptConnecteurs(home = HOME_DIR) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(home, 'connecteurs-gpt.json'), 'utf8'));
+    let running = false;
+    try { running = !!j.pid && process.kill(Number(j.pid), 0); } catch {}
+    const failed = new Set((Array.isArray(j.failed) ? j.failed : []).map(n => String(n).toLowerCase()));
+    return { names: new Set(j.enabled ? Object.keys(j.ids || {}).map(n => n.toLowerCase()) : []), running: running, failed };
+  } catch { return { names: new Set(), running: false, failed: new Set() }; }
+}
 import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
 import { planTeam, teamUses, teamReport } from './team.js';
 import { MEMORY_MIN_MS, memoryDirFrom, memoryFromMessages, memoryIndexFromSystem, memoryHowTo, memoryExcerpt, memoryNote, memoryInstruction, recentExchanges, readMemoryChat, saveMemoryChat } from './memory.js';
@@ -436,7 +466,8 @@ export function createGateway(deps, opts = {}) {
     for (const [i, img] of (images || []).slice(0, MAX_IMAGES).entries()) {
       try {
         const ext = (String(img.media_type).split('/')[1] || 'png').replace('jpeg', 'jpg');
-        const id = await deps.uploadFile?.(Buffer.from(img.data || '', 'base64'), `image-${i + 1}.${ext}`, img.media_type);
+        const name = img.name && /\.\w{2,5}$/.test(img.name) ? img.name : `${ext === 'pdf' ? 'document' : 'image'}-${i + 1}.${ext}`;
+        const id = await deps.uploadFile?.(Buffer.from(img.data || '', 'base64'), name, img.media_type);
         if (id) ids.push(id);
       } catch {}
     }
@@ -599,6 +630,23 @@ export function createGateway(deps, opts = {}) {
     return askPage(conv, reply, { stage: 'model', page: 0, items, question: 'Quel modèle pour cette session ? (« Other » : un numéro ou un mot du nom)', header: 'Modèle' }, text);
   }
 
+  /** ajout d'un connecteur demandé dans la discussion : tout se passe ici, rien n'est envoyé à France Student */
+  async function connectorTurn(conv, reply, { name, url }) {
+    reply.headers();
+    reply.thinking(`Ajout du connecteur « ${name} » (${url}) : test de connexion…\n`);
+    let r;
+    try { r = await (deps.addConnector || addConnectorHere)(name, url, { out: m => reply.thinking(String(m).replace(/\s*$/, '') + '\n') }); }
+    catch (e) { r = { ok: false, error: String(e?.message || e) }; }
+    line({ event: 'connecteur', nom: name, ok: !!r.ok, outils: r.tools?.length ?? null });
+    const n = r.tools?.length || 0;
+    const text = r.ok
+      ? `Connecteur « ${name} » ajouté : ${n} outil${n > 1 ? 's' : ''}${n ? ` (${r.tools.slice(0, 5).map(x => x.name).join(', ')}${n > 5 ? '…' : ''})` : ''}.\n\n`
+        + (r.app === 'app absente' ? '' : 'Dans l\'app Claude, il apparaît dans **Plug-ins › Connecteurs** après la relance de l\'app (Ctrl+Alt+R). ')
+        + 'Il est aussi disponible dans le terminal et le panneau VS Code (/mcp). Pour le retirer : « fs-cli connecteur retirer ' + name + ' ».'
+      : `Connecteur « ${name} » non ajouté : ${r.error}.${r.saved ? ' (Il reste enregistré : redemande quand le problème est réglé.)' : ''}`;
+    localTurn(conv, reply, text);
+  }
+
   async function runFsCommand(conv, cmd, reply, avail = new Set()) {
     const key = conv.key || conv.id;
     if (cmd.name === 'usage') return localTurn(conv, reply, await usageText());
@@ -649,6 +697,9 @@ export function createGateway(deps, opts = {}) {
 
     const agent = await agentFor(found, cls);
     await applyEffort(agent, cls, body);
+    // ligne d'état : le modèle de ce tour dès son début (vu le 13/12 : « GPT 6 Luna » affiché tout un tour de Claude Opus qui
+    // attendait l'autorisation Canva, la ligne n'était remise à jour qu'en fin de tour)
+    if (cls.kind === 'main' && agent?.agentId != null && agent.agentId !== lastAgentId) { lastAgentId = agent.agentId; refreshStatus(); }
     let conv = found;
     let kind = delta.kind;
     if (kind === 'join') kind = 'resume';                    // génération acceptée par un processus précédent : on se rattache
@@ -680,12 +731,59 @@ export function createGateway(deps, opts = {}) {
     conv._skillCommands = !!env.sandbox;
     const picked = conv.pick && u.results.find(r => r.id === conv.pick.ccId);
     if (picked) { await answerPick(conv, picked, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }   // réponse au menu de /fs:conversations
+    // réponse au menu d'une question à choix du modèle (askuser.js) : le choix (ou le texte libre) part comme message de l'utilisateur
+    const asked = conv.ask && u.results.find(r => r.id === conv.ask.ccId);
+    if (asked) {
+      const answer = asked.is_error ? '' : pickAnswer(asked);
+      conv.ask = null;
+      if (!u.text) {
+        if (!answer) { localTurn(conv, reply, '(Question laissée sans réponse : écris ta réponse quand tu veux.)'); return { outcome: 'local', chatId: conv.chatId }; }
+        u.text = answer;
+        const last = delta.userTurns.filter(x => x.role === 'user').at(-1);
+        if (last) last.text = answer; else delta.userTurns.push({ role: 'user', text: answer, results: [], notes: [], images: [] });
+        line({ event: 'choix', réponse: answer.slice(0, 60) });
+      }
+    }
+    // outils différés de l'app (ToolSearch, toolsearch.js) : chargés en local AVANT l'envoi, puis la demande repart telle quelle
+    // (vu le 13/12 : Canva connecté dans l'app mais invisible pour le modèle ; panneau des tâches et menu à choix différés aussi)
+    const searched = conv.search && conv.search.ccIds.some(id => u.results.find(r => r.id === id));
+    if (searched) {
+      const text = conv.search.text;
+      conv.search = null;
+      // l'app ajoute « Tool loaded. » au résultat de ToolSearch (vu le 13/12 : parti tel quel à France Student, demande perdue)
+      const rest = String(u.text || '').replace(/Tool loaded\./g, '').trim();
+      line({ event: 'toolsearch', reprise: true, demande_remise: !rest && !!text });
+      if (!rest && text) {
+        u.text = text;
+        const last = delta.userTurns.filter(x => x.role === 'user').at(-1);
+        if (last) last.text = text; else delta.userTurns.push({ role: 'user', text, results: [], notes: [], images: [] });
+      }
+    } else if (cls.kind === 'main' && u.text && !u.results.length) {
+      const plan = searchPlan({ messages: body.messages, tools, text: u.text, done: conv.searched || [], connectors: agent?.provider !== 'openai' });
+      if (plan.length) {
+        const uses = plan.map(p => ({ id: synthId('search'), name: SEARCH_TOOL, input: { query: p.query, max_results: p.max } }));
+        conv.searched = [...(conv.searched || []), ...plan.map(p => p.key)];
+        conv.search = { ccIds: uses.map(x => x.id), text: u.text };
+        line({ event: 'toolsearch', recherches: plan.map(p => p.query) });
+        localTurn(conv, reply, '', uses);
+        return { outcome: 'local', chatId: conv.chatId };
+      }
+    }
+    // « ajoute le connecteur https://… » : ajouté par FS-CLI (test, connexion au compte dans le navigateur si besoin), inscrit dans
+    // l'app (Plug-ins › Connecteurs après relance) et dans le terminal/VS Code. En mode France Student, l'app n'a aucun champ pour ça.
+    const conReq = cls.kind === 'main' && !u.results.length && u.text ? connectorRequest(u.text) : null;
+    if (conReq) { await connectorTurn(conv, reply, conReq); return { outcome: 'connecteur', chatId: conv.chatId, cache: false }; }
     const cmd = cls.kind === 'main' && !u.results.length ? fsCommand(u.text) : null;
     if (cmd) { await runFsCommand(conv, cmd, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }
     // recherche web : GPT cherchait même pour « node --version » (58 réponses sur 97 le 02/12) → proposée à GPT seulement quand le
     // dernier message humain en a besoin (actualité, versions, prix, liens…) ; gardée pour les continuations (résultats d'outils)
     if (u.text) conv.webNeed = needsWeb(u.text);
     const extras = { web: webFor(o.web, { auto: o.webAuto, openai: agent.provider === 'openai', need: !!conv.webNeed }), date: isoDay(now()), shellTool, forceClaudeMd: !!o.claudeMd };
+    // panneau des tâches de l'app : préférence « - [ ] étape » au préambule (Claude seulement : la moindre ligne en plus fait refuser GPT)
+    if (agent.provider === 'anthropic' && cls.kind === 'main' && tools.some(x => x?.name === 'TodoWrite')) extras.todos = true;
+    // menu à choix de l'app : préférence « question + options » (Claude) ; la question finale de tout modèle devient un menu (askuser.js)
+    const askOk = cls.kind === 'main' && tools.some(x => x?.name === 'AskUserQuestion');
+    if (askOk && agent.provider === 'anthropic') extras.ask = true;
     if (o.web && !extras.web && !conv.webNoted) { conv.webNoted = true; line({ event: 'web', note: 'GPT : recherche web non proposée (la demande n’en a pas besoin)' }); }
     // tâche de mémoire de Claude Code (extraction après quelques messages, consolidation) : confiée à France Student dans le
     // fil « mémoire » partagé, avec NOTRE consigne (jamais le prompt interne) et les derniers échanges ; au plus une extraction
@@ -735,9 +833,9 @@ export function createGateway(deps, opts = {}) {
     // 1er envoi après /fs:reprendre : note + préambule. Le drapeau ne tombe qu'une fois l'envoi ACCEPTÉ (finishTurn) : s'il est
     // refusé (pare-feu, erreur), le message suivant porte encore le dossier de travail et les consignes
     if (conv.attachNext) { extras.borrowed = true; extras.attached = true; }
-    const ctxBase = { deps, store, models, agent, key: delta.key, est: estimateTokens(body), prefix, userText: u.text, timing, quota, abort,
+    const ctxBase = { deps, store, models, agent, key: delta.key, est: estimateTokens(body), prefix, userText: u.text, timing, quota, abort, askOk,
       log: line, debug, onDisabled: () => { disabled = true; },
-      toolCtx: { env, tools, sessionId: cls.sessionId, fsExists: deps.fsExists, fsStat: deps.fsStat } };
+      toolCtx: { env, tools, sessionId: cls.sessionId, fsExists: deps.fsExists, fsStat: deps.fsStat, uploadFile: deps.uploadFile } };
 
     if (kind === 'resume') {
       conv.fs.state = 'inflight';
@@ -882,8 +980,14 @@ export function createGateway(deps, opts = {}) {
       const names = docs.filter(s => !byId[s.ccId].is_error).map(s => s.name);
       // écriture refusée (permission, dossier hors projet…) : le dire, jamais « C'est fait » (vu en vrai avec -p)
       const failed = docs.filter(s => byId[s.ccId].is_error).map(s => s.path || s.name);
+      // fichiers créés par une commande, montrés en carte à la fin de la réponse (Cowork) : la réponse du modèle est déjà affichée
+      const shown = (conv.fs.synthetic || []).filter(s => s.purpose === 'present' && s.names && byId[s.ccId] && !byId[s.ccId].is_error).flatMap(s => s.names);
+      // liste de tâches mise à jour dans le panneau de l'app (todos.js) : la réponse du modèle est déjà affichée
+      const todo = (conv.fs.synthetic || []).filter(s => s.purpose === 'todo' && byId[s.ccId] && !byId[s.ccId].is_error).at(-1);
       const msg = [
         names.length ? `C'est fait : ${names.join(', ')} écrit.` : '',
+        shown.length && !docs.length ? `Fichier${shown.length > 1 ? 's' : ''} : ${shown.join(', ')}.` : '',
+        todo && !names.length && !shown.length && !failed.length ? `Tâches : ${todo.done}/${todo.total} faites.` : '',
         failed.length ? `Fichier non écrit (écriture refusée) : ${failed.join(', ')}. Le contenu reste dans le panneau du site France Student ; autorise l'écriture puis redemande.` : '',
       ].filter(Boolean).join('\n') || 'C\'est fait.';
       localTurn(conv, reply, msg);
@@ -898,7 +1002,16 @@ export function createGateway(deps, opts = {}) {
     if (agent?.provider === 'openai') {
       const named = mcpNamed(u.text, tools);
       if (named.length && !(conv.gptMcpWarned || []).some(x => named.includes(x))) {
-        prefix.push(gptMcpNote(named));
+        // inscrits et tunnel ouvert : France Student les branche lui-même pour GPT, rien à dire
+        const reg = gptConnecteurs();
+        const onFs = named.filter(s => reg.names.has(s.toLowerCase()));
+        const local = named.filter(s => !reg.names.has(s.toLowerCase()));
+        // tunnel coupé, ou adresse pas encore inscrite (France Student garde l'ancienne, injoignable : GPT attendait 2 min pour rien)
+        const stoppedOnes = reg.running ? [] : onFs;
+        const pendingOnes = reg.running ? onFs.filter(s => reg.failed.has(s.toLowerCase())) : [];
+        if (stoppedOnes.length) prefix.push(gptMcpNote(stoppedOnes, { stopped: true }));
+        if (pendingOnes.length) prefix.push(gptMcpNote(pendingOnes, { stopped: 'pending' }));
+        if (local.length) prefix.push(gptMcpNote(local));
         conv.gptMcpWarned = [...(conv.gptMcpWarned || []), ...named];
       }
     } else if (cls.kind !== 'memory') {

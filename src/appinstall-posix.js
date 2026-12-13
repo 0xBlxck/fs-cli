@@ -46,10 +46,15 @@ export function policyObject(values, { native = true } = {}) {
   const out = {};
   for (const [k, v] of Object.entries(values)) {
     if (typeof v === 'string' && /^\s*[[{]/.test(v)) { try { out[k] = JSON.parse(v); continue; } catch {} }
+    // réglages booléens et numériques : vrais <true/> et <integer> dans un profil macOS (un profil n'y met pas de texte ; l'app
+    // accepte le vrai type dans tous les cas, le texte « true » peut-être pas : audit macOS du 13/12)
+    if (TYPED_KEYS.has(k) && typeof v === 'string' && /^(true|false|-?\d+)$/.test(v.trim())) { out[k] = JSON.parse(v.trim()); continue; }
     out[k] = v;
   }
   return out;
 }
+/** réglages de l'app de type booléen ou nombre (écrits en texte dans le registre Windows, comme le veut le registre) */
+const TYPED_KEYS = new Set(['disableDeploymentModeChooser', 'isDesktopExtensionEnabled', 'mcpToolTimeoutSec']);
 
 /** texte du fichier de réglages gérés pour la plateforme */
 export function policyText(platform, values, opts) {
@@ -65,7 +70,9 @@ export function policyText(platform, values, opts) {
 export function installScript({ platform, values, backupFile, files, programDir, resultFile, owner = os.userInfo().username, native }) {
   const policy = POLICY_FILE[platform];
   const text = policyText(platform, values, { native });
-  const own = f => `chown ${sh(owner)} ${sh(f)} 2>/dev/null || true`;
+  // v : variable du script ($RESULT, $BACKUP), entre guillemets doubles pour qu'elle soit remplacée (entre apostrophes, chown
+  // visait le fichier « $RESULT » lui-même : les fichiers restaient à root dans ~/.fs-cli, vu à l'audit macOS du 13/12)
+  const own = v => `chown ${sh(owner)} "${v}" 2>/dev/null || true`;
   return `#!/bin/bash
 set -u
 POLICY=${sh(policy)}
@@ -129,22 +136,35 @@ export function elevateCommand(platform, scriptFile, { env = process.env, hasPke
 
 // ── Démarrage de la passerelle à l'ouverture de session ──────────────────────────────────────────────────────────────
 
+/**
+ * PATH du service (launchd et systemd ne lisent pas le profil du shell) : le dossier du Node qui lance la passerelle EN PREMIER
+ * (nvm, fnm, volta, Homebrew : sinon npm de la mise à jour automatique et npx des connecteurs étaient introuvables, ou un
+ * vieux /usr/local/bin/npm passait avant ; audit macOS du 13/12), puis ~/.local/bin (uvx), Homebrew et le système.
+ */
+export function servicePath(node, { home = os.homedir(), platform = process.platform } = {}) {
+  const dirs = [node ? path.posix.dirname(String(node)) : null, path.posix.join(home, '.local', 'bin'),
+    ...(platform === 'darwin' ? ['/opt/homebrew/bin', '/usr/local/bin'] : ['/usr/local/bin']), '/usr/bin', '/bin', '/usr/sbin', '/sbin'];
+  return [...new Set(dirs.filter(Boolean))].join(':');
+}
+
 /** LaunchAgent macOS (~/Library/LaunchAgents/org.fs-cli.gateway.plist) : la passerelle, relancée si elle s'arrête */
-export function launchAgentPlist({ node, cliJs, port, workDir, logFile, label = AGENT_LABEL }) {
+export function launchAgentPlist({ node, cliJs, port, workDir, logFile, label = AGENT_LABEL, home = os.homedir() }) {
   return plistXml({
     Label: label,
     ProgramArguments: [node, cliJs, 'gateway', '--fs-port', String(port)],
     WorkingDirectory: workDir,
     RunAtLoad: true,
     KeepAlive: { SuccessfulExit: false },
-    StandardOutPath: logFile,
+    // sortie normale (bannière avec le jeton local, une ligne par demande) jetée : ce fichier n'était jamais vidé ; le journal
+    // de la passerelle est ~/.fs-cli/gateway/gateway.log (tourné), les erreurs restent ici
+    StandardOutPath: '/dev/null',
     StandardErrorPath: logFile,
-    EnvironmentVariables: { PATH: '/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin' },
+    EnvironmentVariables: { PATH: servicePath(node, { home, platform: 'darwin' }) },
   });
 }
 
 /** service utilisateur systemd (~/.config/systemd/user/fs-cli-gateway.service) */
-export function systemdUnit({ node, cliJs, port, workDir }) {
+export function systemdUnit({ node, cliJs, port, workDir, home = os.homedir() }) {
   return `[Unit]
 Description=Passerelle France Student pour l'app Claude (FS-CLI)
 After=network-online.target
@@ -153,6 +173,7 @@ After=network-online.target
 Type=simple
 ExecStart=${sh(node)} ${sh(cliJs)} gateway --fs-port ${port}
 WorkingDirectory=${workDir}
+Environment="PATH=${servicePath(node, { home, platform: 'linux' })}"
 Restart=on-failure
 RestartSec=5
 
@@ -264,6 +285,15 @@ export function appControl(platform, { home = os.homedir(), env = process.env } 
         if (!(await anyRunning())) return true;
         await run('osascript', ['-e', `tell application id "${BUNDLE_ID}" to quit`]);
         for (let i = 0; i < 40 && (await anyRunning()); i++) await new Promise(r => setTimeout(r, 250));
+        // « quit » par AppleScript demande l'autorisation « Automatisation » (Terminal souhaite contrôler Claude) : refusée ou
+        // laissée sans réponse, l'app restait ouverte et ne relisait jamais ses réglages. Repli : fin demandée au processus
+        // (SIGTERM : Electron se ferme proprement), comme sous Linux.
+        if (await anyRunning()) {
+          const pids = new Set(runningPids([tp, path.join(home, 'Library', 'Application Support', 'Claude')]));
+          for (const l of (await run('pgrep', ['-x', 'Claude'])).stdout.split('\n')) { const n = Number(l.trim()); if (Number.isInteger(n) && n > 0) pids.add(n); }
+          for (const pid of pids) { try { process.kill(pid, 'SIGTERM'); } catch {} }
+          for (let i = 0; i < 40 && (await anyRunning()); i++) await new Promise(r => setTimeout(r, 250));
+        }
         return !(await anyRunning());
       },
       async start({ hidden = false } = {}) {

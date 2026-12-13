@@ -7,7 +7,7 @@
 // Leurs comptes rendus reviennent ensuite au modèle de la conversation principale, qui relit et finalise.
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectTeam } from '../intent.js';
+import { detectTeam, isOneSubAgent } from '../intent.js';
 import { buildPlan } from '../team.js';
 import { synthId } from './ids.js';
 
@@ -83,6 +83,19 @@ export function planTeam({ text, env, tools = [], provider = 'anthropic', quota 
   const cap = Math.max(0, Math.min(8, Number(maxAgents) || 0) - Math.max(0, active));
   const left = quota.limitHit ? 0 : Math.max(0, (Number(quota.remaining) || 0) - MIN_LEFT - 1);
   const allowed = Math.min(cap, left);
+  const gptModel = () => { const en = agentTool.input_schema?.properties?.model?.enum; return provider === 'openai' && (!Array.isArray(en) || en.includes('sonnet')) ? 'sonnet' : null; };
+  // UN sous-agent demandé (« lance un sous-agent pour… ») : un vrai sous-agent de l'app, comme avec Claude Desktop (avant : « Rien à
+  // répartir entre plusieurs agents… », vu au banc le 12/12). Le modèle FS ne le lance pas lui-même : il refuse les agents (voir plus haut).
+  if (!team.agents && isOneSubAgent(text)) {
+    if (allowed < 1) {
+      const why = cap < 1 ? 'trop de sous-agents déjà en cours (réglage --fs-sous-agents)' : `il reste ${quota.remaining ?? 0} conversation${(quota.remaining ?? 0) > 1 ? 's' : ''} France Student aujourd'hui`;
+      return { fallback: `(Pas de sous-agent cette fois : ${why}. La demande est traitée dans cette conversation.)`, task: team.task };
+    }
+    const model = gptModel();
+    const clipT = team.task.length > 70 ? team.task.slice(0, 69).trimEnd() + '…' : team.task;
+    return { task: team.task, parts: [{ titre: 'sous-agent', files: [], consigne: team.task }], n: 1, model, mode: 'un seul agent', note: '', single: true, review: false, dir,
+      header: `Sous-agent lancé : ${clipT}\n(1 conversation France Student${model ? ' ; GPT refusant les tâches d\'agent, il travaille avec Claude Sonnet, ta conversation garde GPT' : ''}.)` };
+  }
   if (allowed < 2) {
     const why = cap < 2 ? `${maxAgents} sous-agent${maxAgents > 1 ? 's' : ''} au plus par session (réglage --fs-sous-agents)` : `il reste ${quota.remaining ?? 0} conversation${(quota.remaining ?? 0) > 1 ? 's' : ''} France Student aujourd'hui`;
     return { fallback: `(Pas d'agents en parallèle cette fois : ${why}. La demande est traitée en une seule conversation.)`, task: team.task };
@@ -105,10 +118,9 @@ export function planTeam({ text, env, tools = [], provider = 'anthropic', quota 
   if (plan.length < 2) {
     return { fallback: '(Rien à répartir entre plusieurs agents : la demande ne cite qu\'un fichier et le dossier n\'a pas de projet à partager. Cite les fichiers (« avec index.html, style.css et script.js ») ou « | fichier : consigne ». La demande est traitée en une seule conversation.)', task };
   }
-  const modelEnum = agentTool.input_schema?.properties?.model?.enum;
   // GPT refuse les tâches d'une équipe (« ne peut pas servir de moteur à un agent externe », 2 refus sur 2 le 19/11) :
   // ses agents travaillent avec Claude Sonnet ; la conversation principale garde GPT
-  const model = provider === 'openai' && (!Array.isArray(modelEnum) || modelEnum.includes('sonnet')) ? 'sonnet' : null;
+  const model = gptModel();
   const header = [
     `Équipe : ${plan.length} agents en parallèle · ${plan.map(p => p.titre).join(' · ')}`,
     `(${plan.length} conversations France Student${model ? ' ; GPT refusant les tâches d\'une équipe, les agents travaillent avec Claude Sonnet, ta conversation garde GPT' : ''}${note ? ' ; ' + note : ''}.)`,
@@ -121,6 +133,11 @@ export function planTeam({ text, env, tools = [], provider = 'anthropic', quota 
  * court compte rendu pour la conversation principale.
  */
 export function partPrompt(task, part, parts, dir) {
+  if (parts.length === 1 && !part.files.length) {                          // sous-agent unique : la demande telle quelle
+    // « …, puis donne-moi sa réponse » s'adresse à la conversation principale, pas au sous-agent (vu au banc le 13/12)
+    const s = String(task).trim().replace(/[,;]?\s*(?:puis|et|ensuite)\s+(?:donne|montre|dis|rapporte|résume)[- ]moi\s+(?:sa|ses|son|leur|leurs|la|le|les)\s+[^.!?]{0,40}[.!]?$/i, '').replace(/[,;\s]+$/, '') || String(task).trim();
+    return `${s[0].toUpperCase()}${s.slice(1)} (dossier : ${dir}).\nFais le travail complet, avec tes outils si besoin, puis termine par un court compte rendu de ce que tu as fait ou trouvé.`;
+  }
   const others = parts.flatMap(p => p.files).filter(f => !part.files.includes(f));
   const c = String(part.consigne || task).trim();
   return `${c[0].toUpperCase()}${c.slice(1)} (dossier : ${dir}).\n`
@@ -144,13 +161,13 @@ export function teamUses(tp, tools = []) {
     id: synthId(TEAM_PURPOSE, i + 1),
     name: AGENT_TOOL,
     input: fit({
-      description: `Agent ${i + 1}/${tp.parts.length} : ${p.titre}`.slice(0, 80),
+      description: (tp.single ? `Sous-agent : ${tp.task}` : `Agent ${i + 1}/${tp.parts.length} : ${p.titre}`).slice(0, 80),
       prompt: partPrompt(tp.task, p, tp.parts, tp.dir),
       run_in_background: false,                                             // le compte rendu revient avec la requête suivante
       ...(tp.model ? { model: tp.model } : {}),
     }, tool),
   }));
-  return { uses, team: { ids: uses.map(u => u.id), parts: tp.parts.map(p => ({ titre: p.titre, files: p.files })), task: tp.task, dir: tp.dir, model: tp.model, at: Date.now() } };
+  return { uses, team: { ids: uses.map(u => u.id), parts: tp.parts.map(p => ({ titre: p.titre, files: p.files })), task: tp.task, dir: tp.dir, model: tp.model, single: !!tp.single, at: Date.now() } };
 }
 
 const textOf = c => typeof c === 'string' ? c : Array.isArray(c) ? c.map(b => (typeof b === 'string' ? b : b?.type === 'text' ? b.text : '')).filter(Boolean).join('\n') : c == null ? '' : String(c);
@@ -176,6 +193,12 @@ export function teamReport(team, byId = {}) {
   });
   const files = [...new Set(team.parts.flatMap(p => p.files))];
   const body = clip(blocks.join('\n\n'), REPORT_CAP);
+  if (team.single) {
+    const t1 = clip(textOf(byId[team.ids[0]]?.content).trim(), PART_CAP);
+    return { done, failed, note: failed
+      ? `(Le sous-agent chargé de « ${team.task} » s'est interrompu${t1 ? ` : ${clip(t1, 600)}` : ''}.)\n\nFais toi-même ce travail dans ${team.dir}, puis réponds.`
+      : `(Ta demande « ${team.task} » a été confiée à un sous-agent, dans une conversation séparée, dans ${team.dir}. Son compte rendu :\n\n${t1 || '(aucun compte rendu)'}\n)\n\nRéponds-moi à partir de ce compte rendu.` };
+  }
   const note = `(Ta demande « ${team.task} » a été traitée en ${team.ids.length} parties en parallèle, chacune dans une conversation séparée, dans ${team.dir}. Comptes rendus :\n\n${body}\n)\n\n`
     + `Relis ${files.length ? files.join(', ') : 'les fichiers concernés'}${files.length ? ` dans ${team.dir}` : ''} : ${files.length > 1 ? 'ils forment un seul projet, vérifie la cohérence entre eux (ids, classes, chemins, liens, noms de fonctions) et ' : ''}corrige directement avec tes outils ce qui ne va pas`
     + `${failed ? `, et termine ce qui manque (${failed} partie${failed > 1 ? 's' : ''} sans compte rendu)` : ''}. Puis fais un court bilan de ce qui a été fait.`;

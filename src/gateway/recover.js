@@ -18,7 +18,9 @@ export const MESSAGES = Object.freeze({
   newTask: '[Nouvelle tâche, sans rapport avec ce qui précède.]',
   busy: 'France Student est occupé, nouvel essai…',
   upstreamLimit: UPSTREAM_LIMIT,
-  upstreamLimitCut: `\n\n[FS-CLI] Réponse interrompue : ${UPSTREAM_LIMIT[0].toLowerCase()}${UPSTREAM_LIMIT.slice(1)}`,
+  upstreamLimitCut: `\n\n[FS-CLI] Réponse interrompue. ${UPSTREAM_LIMIT}`,
+  continueLimit: 'Continue : réponds à mon message précédent, resté sans réponse parce que le fournisseur du modèle était saturé.',
+  upstreamGiveUp: (who, where) => `${who} reste saturé chez ${where} (trop de demandes en même temps, tous comptes confondus ; ce n'est pas ton quota). Ton message n'a pas été envoyé : renvoie-le dans une minute, ou choisis un modèle d'une autre famille en attendant (Claude si c'est GPT, GPT si c'est Claude).`,
   expired: 'Session France Student expirée : lance « fs-cli --login » dans un autre terminal, puis renvoie ton message.',
   nativeOff: '(Ce modèle ne peut pas agir sur tes fichiers avec France Student : réponse en texte seul. Choisis un modèle Claude ou GPT avec /model.)',
   chatGone: '(La conversation France Student n\'est plus disponible : reprise dans une nouvelle conversation.)',
@@ -155,6 +157,7 @@ export function recentTurnsText(turns, { maxTurns = 10, maxChars = 7000 } = {}) 
  * Récapitulatif texte d'une transcription canonique (UserTurn | AssistantTurn), ≤ maxChars caractères.
  * La première demande est toujours gardée ; ensuite les échanges les plus récents, le milieu est omis si besoin.
  */
+const PLACEHOLDER = /^\s*(?:No response requested\.?|\(no content\))\s*$/i;
 export function recapOf(turns, maxChars = 12000, { dropRefusals = false } = {}) {
   const list = Array.isArray(turns) ? turns : [];
   const ko = failedIds(list);
@@ -163,9 +166,16 @@ export function recapOf(turns, maxChars = 12000, { dropRefusals = false } = {}) 
   // en vrai le 30/11) ; les demandes de l'utilisateur et les actions réelles restent
   let refusing = false;
   const rows = list.filter(t => {
+    // réponse de remplissage de l'app pour un tour sans réponse (« No response requested. », vu le 13/12 : recopiée 3 fois)
+    if (t?.role === 'assistant' && !(t.toolUses || []).length && PLACEHOLDER.test(String(t.text || ''))) return false;
     if (!dropRefusals || t?.role !== 'assistant' || (t.toolUses || []).length) return true;
     if (!refusing && isRefusalLoose(t.text)) refusing = true;
     return !refusing;
+  }).filter((t, i, all) => {
+    // même demande renvoyée plusieurs fois (essais après une saturation) : une seule fois dans le récapitulatif
+    const prev = all.slice(0, i).reverse().find(x => x?.role === 'user');
+    return !(t?.role === 'user' && prev && !(t.results || []).length && String(t.text || '').trim() && String(prev.text || '').trim() === String(t.text || '').trim()
+      && all.slice(all.indexOf(prev) + 1, i).every(x => x?.role !== 'assistant' || (!(x.toolUses || []).length && (!String(x.text || '').trim() || PLACEHOLDER.test(String(x.text || ''))))));
   });
   const blocks = rows.map(t => turnBlock(t, ko)).filter(Boolean);
   const head = 'Récapitulatif de notre conversation précédente (reprise dans une nouvelle conversation) :';

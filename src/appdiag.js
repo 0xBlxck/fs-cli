@@ -3,9 +3,43 @@
 // automatique qui pointe vers un Node ou un FS-CLI déplacé. Le jeton de la passerelle n'est jamais lu ni affiché.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /** découpe une ligne de commande (guillemets doubles ou simples) en arguments */
+/**
+ * Journal de l'app Claude en mode France Student (« 3P ») : preuve qu'elle a VRAIMENT pris la passerelle à son lancement.
+ * L'app n'écrit dans le journal de Claude-3p qu'en mode 3P (sur un compte claude.ai, elle écrit ailleurs) :
+ *   « [custom-3p] 3P mode active { provider: 'gateway' } », puis « ConfigHealth recomputed { state: 'healthy' } ».
+ */
+export function appLogFile(platform = process.platform, env = process.env, home = os.homedir()) {
+  if (platform === 'win32') return path.join(env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), 'Claude-3p', 'logs', 'main.log');
+  if (platform === 'darwin') return path.join(home, 'Library', 'Logs', 'Claude-3p', 'main.log');
+  return path.join(env.XDG_CONFIG_HOME || path.join(home, '.config'), 'Claude-3p', 'logs', 'main.log');
+}
+const LOG_TIME = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})/;
+/** Dernier lancement en mode 3P dans le texte du journal (heure locale) → { at, health } | null ; since : ms, plus ancien ignoré */
+export function lastAppLaunch(text, since = 0) {
+  let launch = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = LOG_TIME.exec(line);
+    if (!m) continue;
+    const at = new Date(`${m[1]}T${m[2]}`).getTime();
+    if (!(at >= since)) continue;
+    if (/\[custom-3p\] 3P mode active/.test(line)) launch = { at, health: null };
+    else if (launch) { const h = /ConfigHealth recomputed \{ state: '([a-z_]+)'/.exec(line); if (h) launch.health = h[1]; }
+  }
+  return launch;
+}
+/** fin du journal de l'app (400 Ko) ; '' s'il n'existe pas */
+export function readAppLogTail(file, { fsImpl = fs, max = 400 * 1024 } = {}) {
+  try {
+    const size = fsImpl.statSync(file).size, fd = fsImpl.openSync(file, 'r');
+    try { const len = Math.min(size, max), buf = Buffer.alloc(len); fsImpl.readSync(fd, buf, 0, len, size - len); return buf.toString('utf8'); }
+    finally { fsImpl.closeSync(fd); }
+  } catch { return ''; }
+}
+
 export function splitArgs(text) {
   return [...String(text || '').matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map(m => (m[1] !== undefined ? m[1].replace(/\\"/g, '"') : m[2] ?? m[3]));
 }
@@ -67,6 +101,10 @@ export function ownerKind(chain, { port, fsCli = false } = {}) {
   if (!gw && !fsCli) return 'autre';
   // ligne de commande illisible (processus d'un autre compte) mais signature FS-CLI : arguments inconnus, on juge par le parent
   if (gw && !new RegExp(`--fs-port[ =]["']?${port}(?!\\d)`).test(owner.cmd)) return 'manuel';
+  // lancée cachée par « conhost --headless » (démarrage automatique, --reparer, relance depuis un terminal) : détachée de
+  // tout terminal, elle survit à sa fermeture. Avant : relancée depuis PowerShell, elle passait pour « lancée à la main »
+  // tant que ce PowerShell restait ouvert, et le diagnostic conseillait d'arrêter la bonne passerelle (vu le 13/12)
+  if (c.slice(1).some(p => /^conhost(\.exe)?$/i.test(base(p)) && /--headless/i.test(String(p.cmd || '')))) return 'app';
   const up = c.slice(1).find(p => !isGatewayCmd(p.cmd));                  // au-dessus de la passerelle et de son gardien
   if (up && SHELLS.test(base(up))) return 'manuel';
   return 'app';
@@ -138,6 +176,15 @@ export function diagnose(f, { now = Date.now() } = {}) {
   if (!f.settings) add('bad', 'Réglages de l\'app', 'absents : l\'app Claude n\'est pas branchée sur France Student', 'fs-cli app-install');
   else if (f.settings.url !== url) add('warn', 'Réglages de l\'app', `l'app parle à ${f.settings.url || '?'} au lieu de ${url}`, 'fs-cli app-install');
   else add('ok', 'Réglages de l\'app', `branchée sur ${url}${f.settings.version ? ` (posés par FS-CLI ${f.settings.version})` : ''}`);
+  // mode France Student forcé ? Sinon l'app suit le compte claude.ai déjà connecté et n'envoie rien à la passerelle (vu chez un utilisateur, 09/12)
+  // l'app tourne, mais son journal ne montre aucun lancement en mode France Student depuis : elle est sur un compte claude.ai
+  const started = f.app?.started ? Date.parse(f.app.started) : NaN;
+  if (f.settings && f.settings.url === url && f.app?.running && Number.isFinite(started) && now - started > 90_000 && !(f.appLog?.at >= started - 60_000)) {
+    add('bad', 'App lancée', 'pas en mode France Student : son journal ne montre aucun démarrage branché sur la passerelle depuis son ouverture (compte claude.ai ?)', 'fs-cli app-install, puis ferme complètement l\'app Claude et rouvre-la');
+  } else if (f.appLog?.health && f.appLog.health !== 'healthy' && f.settings) {
+    add('warn', 'App lancée', f.appLog.health === 'unreachable' ? 'en mode France Student, mais elle n\'a pas pu joindre la passerelle à son démarrage' : `en mode France Student, état signalé par l'app : ${f.appLog.health}`);
+  }
+  if (f.settings && f.settings.url === url && f.settings.mode !== '3p') add('bad', 'Mode de l\'app', 'pas forcé sur France Student : si tu es connecté à ton compte claude.ai (« Forfait Free »), l\'app l\'utilise et ignore la passerelle', 'fs-cli app-install, puis ferme complètement l\'app Claude et rouvre-la');
 
   // 1 bis. l'app les a-t-elle lus ? (elle ne les lit qu'à son démarrage ; vu sur Discord : tout vert, zéro demande)
   if (f.settings && staleApp(f)) {
@@ -208,7 +255,7 @@ export function diagnose(f, { now = Date.now() } = {}) {
     const bad = reqs.filter(x => /perdu|erreur|annulé/.test(String(x.outcome)));
     const slow = reqs.filter(x => Number(x.ms) > 120_000);
     const last = reqs.at(-1);
-    add(bad.length || slow.length ? 'warn' : 'ok', 'Dernières demandes', `${reqs.length} récentes, ${bad.length} sans réponse, ${slow.length} de plus de 2 min ; la dernière ${when(last.t, now)} : ${last.outcome} en ${Math.round(Number(last.ms) / 1000)} s`);
+    add(bad.length || slow.length ? 'warn' : 'ok', 'Dernières demandes', `${reqs.length} récentes, ${bad.length} sans réponse, ${slow.length} de plus de 2 min ; la dernière ${when(last.t, now)} : ${last.outcome}${Number.isFinite(Number(last.ms)) && last.ms != null ? ` en ${Math.round(Number(last.ms) / 1000)} s` : ' (réponse locale, immédiate)'}`);   // sonde ou titre : pas de durée (« NaN s » vu le 13/12)
   } else if (f.requests) add('warn', 'Dernières demandes', `aucune demande de l'app n'est arrivée à la passerelle depuis une semaine : l'app parle-t-elle bien à 127.0.0.1:${f.port} ?`);
 
   // 7. l'app
@@ -334,17 +381,17 @@ export function windowsFactsScript({ lnk, appId, approvedRead }) {
   const q = s => `'${String(s).replace(/'/g, "''")}'`;
   return `[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $o = @{}
-try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop; $o.settings = @{ url = [string]$p.inferenceGatewayBaseUrl; announcement = [string]$p.organizationAnnouncement; models = [string]$p.inferenceModels; egress = $(if ($p.PSObject.Properties.Name -contains 'coworkEgressAllowedHosts') { [string]$p.coworkEgressAllowedHosts } else { $null }) } } catch { $o.settings = $null }
+try { $p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Claude' -ErrorAction Stop; $o.settings = @{ url = [string]$p.inferenceGatewayBaseUrl; mode = [string]$p.deploymentMode; announcement = [string]$p.organizationAnnouncement; models = [string]$p.inferenceModels; egress = $(if ($p.PSObject.Properties.Name -contains 'coworkEgressAllowedHosts') { [string]$p.coworkEgressAllowedHosts } else { $null }) } } catch { $o.settings = $null }
 if (Test-Path -LiteralPath ${q(lnk)}) { $s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(lnk)}); $o.startup = @{ target = [string]$s.TargetPath; args = [string]$s.Arguments } } else { $o.startup = $null }
 $o.approved = $(${approvedRead})
-try { $o.app = @{ installed = ((Get-StartApps | Where-Object { $_.AppID -eq ${q(appId)} } | Measure-Object).Count -gt 0); running = (@(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*\\WindowsApps\\Claude_*' }).Count -gt 0) } } catch { $o.app = $null }
+try { $o.app = @{ installed = (((Get-StartApps | Where-Object { $_.AppID -eq ${q(appId)} } | Measure-Object).Count -gt 0) -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'AnthropicClaude\\claude.exe'))); running = (@(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { ($_.Path -like '*\\WindowsApps\\Claude_*' -or $_.Path -like '*\\AnthropicClaude\\*') }).Count -gt 0) } } catch { $o.app = $null }
 $o | ConvertTo-Json -Depth 5 -Compress`;
 }
 
 /** Windows : heure de démarrage de l'app (la plus ancienne), en ISO UTC ; vide si elle est fermée (lecture seule) */
 export function windowsAppStartScript() {
   return `[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$p = @(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*' })
+$p = @(Get-Process -Name claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*WindowsApps*' -or $_.Path -like '*\\AnthropicClaude\\*' })
 if ($p.Count -eq 0) { '' } else { try { ($p | Sort-Object StartTime | Select-Object -First 1).StartTime.ToUniversalTime().ToString('o') } catch { '' } }`;
 }
 
@@ -354,13 +401,14 @@ export async function collectFacts({ platform = process.platform } = {}) {
   const { HOME_DIR, VERSION, TOKEN } = await import('./config.js');
   const run = defaultRun;
   const port = A.appPort();
-  const f = { version: VERSION, platform, port, settings: null, expected: null, session: 'inconnue', startup: null, gateway: {}, stops: [], crashes: [], app: null };
+  const f = { version: VERSION, platform, port, settings: null, expected: null, session: 'inconnue', startup: null, gateway: {}, stops: [], crashes: [], app: null, appLog: null };
+  { const file = appLogFile(platform); const tail = readAppLogTail(file); if (tail) f.appLog = lastAppLaunch(tail); }   // dernier lancement de l'app en mode France Student
 
   if (platform === 'win32') {
     const { APP_ID } = await import('./apprefresh.js');
     const j = lastJson((await psRun(run, windowsFactsScript({ lnk: path.join(A.shortcutDirs().startupDir, A.STARTUP_NAME), appId: APP_ID, approvedRead: A.startupApprovedReadScript() }))).stdout);
     const stamp = A.readSettingsStamp();
-    if (j.settings) f.settings = { url: j.settings.url, version: announcedVersion(j.settings.announcement), models: policyModels(j.settings.models), egress: j.settings.egress == null ? null : policyModels(j.settings.egress), t: stamp?.t ?? null };
+    if (j.settings) f.settings = { url: j.settings.url, mode: j.settings.mode || null, version: announcedVersion(j.settings.announcement), models: policyModels(j.settings.models), egress: j.settings.egress == null ? null : policyModels(j.settings.egress), t: stamp?.t ?? null };
     if (j.startup) {
       const t = startupTargets(j.startup.target, j.startup.args) || {};
       f.startup = { kind: 'raccourci du dossier Démarrage', node: t.node, cliJs: t.cliJs, nodeExists: exists(t.node), cliExists: exists(t.cliJs), supervised: false,
@@ -377,7 +425,8 @@ export async function collectFacts({ platform = process.platform } = {}) {
     try {
       if (file && fs.existsSync(file)) p = platform === 'darwin' ? JSON.parse((await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file])).stdout) : JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {}
-    if (p) f.settings = { url: p.inferenceGatewayBaseUrl, version: announcedVersion(p.organizationAnnouncement), models: policyModels(p.inferenceModels), egress: p.coworkEgressAllowedHosts === undefined ? null : policyModels(p.coworkEgressAllowedHosts) };
+    // t : heure d'écriture des réglages (comme sous Windows) : sans elle, « l'app tourne depuis avant les réglages » n'était jamais vu
+    if (p) f.settings = { url: p.inferenceGatewayBaseUrl, mode: p.deploymentMode || null, version: announcedVersion(p.organizationAnnouncement), models: policyModels(p.inferenceModels), egress: p.coworkEgressAllowedHosts === undefined ? null : policyModels(p.coworkEgressAllowedHosts), t: A.readSettingsStamp()?.t ?? null };
     const up = X.userPaths(platform);
     const unit = exists(up.startup), auto = !!up.autostart && exists(up.autostart);
     if (unit || auto) {
@@ -388,7 +437,18 @@ export async function collectFacts({ platform = process.platform } = {}) {
       f.startup = { kind: platform === 'darwin' ? 'service launchd' : unit ? 'service systemd' : 'démarrage automatique du bureau', node: t?.node, cliJs: t?.cliJs, nodeExists: exists(t?.node), cliExists: exists(t?.cliJs), supervised: platform === 'darwin' || unit };
     }
     const ctl = X.appControl(platform);
-    try { f.app = { installed: await ctl.present(), running: false }; } catch {}
+    // ouverte ? depuis quand ? (avant : « fermée » écrit en dur, l'app ouverte depuis avant les réglages n'était jamais relancée
+    // par --reparer ; audit macOS du 13/12). Instance France Student d'après son verrou, heure de départ par ps (BSD et GNU).
+    try {
+      const { appDirs } = await import('./claudeapp.js');
+      const tp = appDirs({ platform }).thirdParty;
+      const pid = X.runningPids([tp])[0] || null;
+      f.app = { installed: await ctl.present(), running: !!pid };
+      if (pid) {
+        const d = new Date((await run('ps', ['-o', 'lstart=', '-p', String(pid)])).stdout.trim());
+        if (!Number.isNaN(d.getTime())) f.app.started = d.toISOString();
+      }
+    } catch {}
   }
 
   // fichiers de FS-CLI tous de la même version ? (celui que lance le démarrage automatique, sinon celui-ci)
@@ -403,7 +463,11 @@ export async function collectFacts({ platform = process.platform } = {}) {
   f.stops = tailJson(path.join(HOME_DIR, 'gateway', 'garde.log'), o => o.event === 'garde' && !!o['arrêt'], 6);
   f.crashes = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'plantage', 3);
   f.fsErrors = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'fs_error' && o.kind !== 'aborted', 6);
-  f.requests = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => o.event === 'request' && (o.kind === 'main' || o.kind === 'subagent'), 30);
+  // demandes de l'app : celles de SA passerelle (port noté depuis la 3.64.7 ; lignes plus anciennes sans port acceptées), titres et
+  // sondes compris (une app branchée mais pas encore utilisée en envoie dès son ouverture)
+  f.requests = tailJson(path.join(HOME_DIR, 'gateway', 'gateway.log'), o => (o.port == null || Number(o.port) === Number(port))
+    && ((o.event === 'request' && (o.kind === 'main' || o.kind === 'subagent')) || (o.event === 'local' && /^(probe|title|session_title|name)$/.test(String(o.kind)))), 30)
+    .map(o => (o.event === 'local' ? { ...o, outcome: o.outcome || 'ok' } : o));
 
   const api = await import('./api.js');
   if (!TOKEN) f.session = 'absente';

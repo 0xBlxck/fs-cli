@@ -19,7 +19,7 @@ const { LOCAL } = await import('../src/gateway/toolmap.js');
 
 const BASE = loadFixture('req-03');
 const FIRST = BASE.body.messages[0];                                     // 1er message réel (rappel de contexte + demande)
-const FAST = { pingMs: 30, headerWaitMs: 5000, idleMs: 60, reattachDelays: [0, 0, 0], busyDelays: [0, 0, 0] };
+const FAST = { pingMs: 30, headerWaitMs: 5000, idleMs: 60, reattachDelays: [0, 0, 0], busyDelays: [0, 0, 0], upstreamDelays: [0, 0], maxToolWait: 20 };
 const HELLO = 'C:\\proj\\hello.txt';
 
 // ── Aides ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1490,7 +1490,7 @@ test('(vu en vrai, Discord 29/11) GPT et connecteur MCP nommé : rien n\'est joi
   const r1 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
   assert.equal(fake.sent[0].agentId, -1004);
   assert.doesNotMatch(fake.sent[0].content, /Info de FS-CLI|fs-mcp|serveur MCP/, 'rien sur le connecteur pour GPT');
-  assert.match(r1.sse.text, /^\(Le connecteur blender est bien activé, mais les modèles GPT de France Student n'ont pas le droit de s'en servir\. Pour Blender, choisis un modèle Claude en bas à droite\.\)/);
+  assert.match(r1.sse.text, /^\(Le connecteur blender est sur ton PC : les modèles GPT ne peuvent s'en servir qu'une fois inscrit sur France Student\. Lance « fs-cli connecteurs-gpt on blender » dans un terminal, ou choisis un modèle Claude en bas à droite\.\)/);
   assert.match(r1.sse.text, /Oui\.$/);
   m.push(asst(r1), user('et avec blender maintenant ?'));
   const r2 = await call(gw, ccReq(m, { model: 'claude-fs-sol-6-2', body: { tools } }));
@@ -1902,22 +1902,30 @@ test('(pare-feu) renvoi sans les lignes refusées bloqué lui aussi → note « 
   assert.ok(!r2.sse.text.includes(MESSAGES.firewallTrimmed), 'le message « une partie » est retiré : rien n\'est passé');
 });
 
-test('(vu sur Discord) 429 « claude upstream rate limit reached » dans le flux → erreur « surcharge » que l\'app réessaie seule, message clair (pas le texte brut)', async t => {
-  const { fake, gw } = await setup(t, {
+test('(13/12, vu en vrai) fournisseur saturé AVANT acceptation → dit tout de suite dans la réflexion de l\'app, nouvel essai ici (pas d\'erreur que l\'app réessaierait en silence)', async t => {
+  const { fake, gw, lines } = await setup(t, {
     turns: [{ sseError: { after: 0, code: 'STREAM_FAILED', status: 429, message: '429 TOO_MANY_REQUESTS "Claude request failed: {type=error, error={type=rate_limit_error, message=claude upstream rate limit reached}}"' } }, 'Réponse.'],
   });
-  const m1 = user('bonjour');
-  const r1 = await call(gw, ccReq([m1]));
-  // le flux est déjà ouvert (pings) : l'erreur arrive en « event: error » de surcharge, que Claude Code et l'app réessaient seuls
+  const r1 = await call(gw, ccReq([user('bonjour')]));
   assert.equal(r1.status, 200);
-  assert.equal(r1.sse.error.type, 'overloaded_error');
-  assert.match(r1.sse.error.message, /ce n'est pas ton quota/);
-  assert.doesNotMatch(r1.sse.error.message, /TOO_MANY_REQUESTS|type=error/);
-  assert.equal(r1.sse.text, '', 'aucun texte brut du serveur dans la réponse');
-  const r2 = await call(gw, ccReq([m1]));                               // le nouvel essai de l'app
-  assert.equal(r2.status, 200);
-  assert.equal(r2.sse.text, 'Réponse.');
+  assert.equal(r1.sse.error, null, 'aucune erreur « surcharge » : l\'app ne réessaie plus en silence');
+  assert.match(r1.sse.thinking, /est saturé chez Anthropic en ce moment \(ce n'est pas ton quota\) : nouvel essai dans \d+ s/);
+  assert.doesNotMatch(r1.sse.text + r1.sse.thinking, /TOO_MANY_REQUESTS|type=error/, 'jamais le texte brut du serveur');
+  assert.equal(r1.sse.text, 'Réponse.');
   assert.equal(fake.sent.length, 2);
+  assert.deepEqual(lines.filter(l => l.event === 'fs_saturé').map(l => l.phase), ['avant']);
+});
+
+test('(13/12) toujours saturé après 2 essais → réponse claire (message non envoyé, quoi faire), fin normale ; jamais d\'avalanche de conversations', async t => {
+  const SAT = { sseError: { after: 0, code: 'STREAM_FAILED', status: 429, message: '429 TOO_MANY_REQUESTS "Claude request failed: {type=error, error={type=rate_limit_error, message=claude upstream rate limit reached}}"' } };
+  const { fake, gw } = await setup(t, { turns: [SAT, SAT, SAT] });
+  const r1 = await call(gw, ccReq([user('bonjour')]));
+  assert.equal(r1.sse.error, null);
+  assert.equal(r1.sse.message.stop_reason, 'end_turn');
+  assert.match(r1.sse.text, /reste saturé chez Anthropic .*Ton message n'a pas été envoyé : renvoie-le dans une minute, ou choisis un modèle d'une autre famille/);
+  assert.equal(fake.sent.length, 3, '1 envoi + 2 essais, pas plus');
+  assert.equal(fake.created, 1, 'une seule conversation créée : les essais y repartent (avant : une par essai)');
+  assert.deepEqual(fake.sent.map(s => s.chatId), [null, 'chat-1', 'chat-1']);
 });
 
 // ── France Student occupé ou injoignable avant acceptation (vu sur Discord : « France Student est occupé » en boucle) ──
@@ -2209,4 +2217,162 @@ test('(issue #5) OpenCode branché sur la passerelle (OmniRoute) avec GPT : ses 
   const r2 = await call(gw, { body: { model: 'claude-fs-sol-6-2', max_tokens: 4096, stream: true, system, tools, messages: m }, headers: {} });
   assert.match(r2.sse.text, /Fini\./);
   assert.equal(fake.sent.at(-1).toolResults?.length, 3, 'les résultats des 3 outils reviennent à GPT');
+});
+
+test('(13/12) liste « - [ ] » du modèle → VRAI panneau des tâches de l\'app (TodoWrite synthétique) ; son résultat ne repart jamais vers France Student', async t => {
+  const { fake, gw } = await setup(t, {
+    files: { [HELLO]: 'contenu de test\n' },
+    turns: [
+      { text: 'Plan :\n- [ ] Lire hello.txt\n- [ ] Résumer le contenu\n', toolCalls: [readCall('call_1')] },
+      'C\'est lu.\n- [x] Lire hello.txt\n- [x] Résumer le contenu\n\nLe fichier contient « contenu de test ».',
+    ],
+  });
+  const r1 = await call(gw, ccReq([FIRST]));
+  assert.deepEqual(r1.sse.toolUses.map(u => u.name), ['TodoWrite', 'Read'], 'le plan avant les actions');
+  const [todo1, read1] = r1.sse.toolUses;
+  assert.deepEqual(todo1.input.todos.map(x => [x.content, x.status]), [['Lire hello.txt', 'pending'], ['Résumer le contenu', 'pending']]);
+  assert.ok(todo1.input.todos.every(x => x.activeForm), 'activeForm présent (exigé par l\'app)');
+  assert.match(fake.sent[0].content, /écris d'abord ta liste de tâches en Markdown/, 'préférence de forme au préambule');
+  assert.doesNotMatch(fake.sent[0].content, /TodoWrite/, 'jamais le nom de l\'outil');
+
+  const r2 = await call(gw, ccReq([FIRST, asst(r1), results([todo1.id, 'Todos have been modified successfully.'], [read1.id, '1\tcontenu de test\n2\t'])]));
+  assert.deepEqual(fake.sent[1].toolResults, [{ callId: 'call_1', output: '1: contenu de test\n2: ', isError: false }], 'résultat de TodoWrite jamais envoyé');
+  assert.ok(!fake.sent[1].content, 'aucune note sur la liste');
+  assert.deepEqual(r2.sse.toolUses.map(u => u.name), ['TodoWrite'], 'liste cochée → panneau mis à jour');
+  assert.deepEqual(r2.sse.toolUses[0].input.todos.map(x => x.status), ['completed', 'completed']);
+
+  const r3 = await call(gw, ccReq([FIRST, asst(r1), results([todo1.id, 'ok'], [read1.id, '1\tcontenu de test\n2\t']), asst(r2), results([r2.sse.toolUses[0].id, 'Todos have been modified successfully.'])]));
+  assert.equal(r3.sse.text, 'Tâches : 2/2 faites.');
+  assert.equal(r3.sse.message.stop_reason, 'end_turn');
+  assert.equal(fake.sent.length, 2, 'fin locale : rien de plus vers France Student');
+  checkInvariants(fake);
+});
+
+test('(13/12) panneau des tâches : pas de préférence ni d\'appel pour GPT, ni quand l\'app n\'a pas l\'outil', async t => {
+  const noTodo = structuredClone(BASE.body.tools).filter(x => x.name !== 'TodoWrite');
+  const { fake, gw } = await setup(t, { turns: ['Plan :\n- [ ] Un\n- [ ] Deux\n'] });
+  const r = await call(gw, ccReq([FIRST], { body: { tools: noTodo } }));
+  assert.equal(r.sse.toolUses.length, 0);
+  assert.doesNotMatch(fake.sent[0].content, /liste de tâches en Markdown/);
+});
+
+// outil de l'app (schéma de Claude Code) : absent de la fixture req-03, relevée sans menu à choix
+const ASKQ = { name: 'AskUserQuestion', description: 'Asks the user multiple choice questions.', input_schema: { type: 'object', required: ['questions'], properties: { questions: { type: 'array', items: { type: 'object', required: ['question', 'header', 'options', 'multiSelect'], properties: { question: { type: 'string' }, header: { type: 'string' }, multiSelect: { type: 'boolean' }, options: { type: 'array', items: { type: 'object', required: ['label', 'description'], properties: { label: { type: 'string' }, description: { type: 'string' } } } } } } } } } };
+const withAsk = { body: { tools: [...structuredClone(BASE.body.tools), ASKQ] } };
+const askReq = msgs => ccReq(msgs, withAsk);
+
+test('(13/12) réponse finale « question ? » + options → VRAI menu à choix de l\'app ; le choix part comme message de l\'utilisateur', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Dans quel format veux-tu le rapport ?\n\n1. **PDF** : mise en page figée\n2. **Word** : modifiable\n3. **Excel** : tableur\n\nDis-moi ton choix.', 'Parfait, je le fais en PDF.'] });
+  const r1 = await call(gw, askReq([FIRST]));
+  assert.match(fake.sent[0].content, /termine ta réponse par la question sur une ligne/, 'préférence de forme (Claude)');
+  assert.doesNotMatch(fake.sent[0].content, /AskUserQuestion/);
+  assert.equal(r1.sse.message.stop_reason, 'tool_use');
+  assert.match(r1.sse.text, /Dans quel format/, 'la question reste lisible dans le texte');
+  assert.deepEqual(r1.sse.toolUses.map(u => u.name), ['AskUserQuestion']);
+  const q = r1.sse.toolUses[0].input.questions[0];
+  assert.equal(q.question, 'Dans quel format veux-tu le rapport ?');
+  assert.deepEqual(q.options.map(o => o.label), ['PDF', 'Word', 'Excel']);
+  assert.equal(q.options[0].description, 'mise en page figée');
+  const answer = 'User has answered your questions: "Dans quel format veux-tu le rapport ?"="Word". You can now continue with the user\'s answers in mind.';
+  const r2 = await call(gw, askReq([FIRST, asst(r1), results([r1.sse.toolUses[0].id, answer])]));
+  assert.equal(fake.sent.length, 2);
+  assert.equal(fake.sent[1].chatId, 'chat-1', 'même conversation');
+  assert.equal(fake.sent[1].content, 'Word', 'le choix, comme si l\'utilisateur l\'avait écrit');
+  assert.equal(r2.sse.text, 'Parfait, je le fais en PDF.');
+  checkInvariants(fake);
+});
+
+test('(13/12) menu à choix laissé sans réponse → fin locale claire, rien vers France Student ; pas de menu pour une simple liste', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Tu préfères quoi ?\n- Rouge\n- Bleu', 'Voici trois pistes :\n1. A\n2. B'] });
+  const r1 = await call(gw, askReq([FIRST]));
+  const r2 = await call(gw, askReq([FIRST, asst(r1), results([r1.sse.toolUses[0].id, 'User declined to answer questions', true])]));
+  assert.match(r2.sse.text, /Question laissée sans réponse/);
+  assert.equal(fake.sent.length, 1);
+  const r3 = await call(gw, askReq([FIRST, asst(r1), results([r1.sse.toolUses[0].id, 'x', true]), asst(r2), user('donne des pistes')]));
+  assert.equal(r3.sse.toolUses.length, 0, 'liste sans question : pas de menu');
+});
+
+test('(13/12, vérifié en vrai) GPT dans l\'app et connecteur INSCRIT sur France Student (fs-cli connecteurs-gpt) : rien ne bloque ; tunnel coupé → dit clairement', async t => {
+  const fsm = await import('node:fs');
+  const home = process.env.FS_CLI_HOME;
+  const f = path.join(home, 'claude-app', 'model-aliases.json'), st = path.join(home, 'connecteurs-gpt.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => { fsm.rmSync(f, { force: true }); fsm.rmSync(st, { force: true }); });
+  const tools = [...structuredClone(BASE.body.tools || []),
+    { name: 'mcp__blender__get_objects_summary', description: 'Liste les objets de la scène Blender.', input_schema: { type: 'object', properties: {} } }];
+  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { blender: 'mcp_srv_1' }, pid: process.pid }));
+  const a = await setup(t, { turns: ['Camera, Cube, Light.'] });
+  const r1 = await call(a.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.equal(r1.sse.text, 'Camera, Cube, Light.', 'aucun avertissement : France Student branche Blender pour GPT');
+  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { blender: 'mcp_srv_1' }, pid: 999999 }));
+  const b = await setup(t, { turns: ['Je ne peux pas joindre Blender.'] });
+  const r2 = await call(b.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools }, session: 'sess-b' }));
+  assert.match(r2.sse.text, /^\(Le connecteur blender est inscrit pour GPT sur France Student, mais le tunnel de FS-CLI est coupé : lance « fs-cli connecteurs-gpt on »/);
+  // tunnel en marche mais adresse pas encore acceptée par France Student (il garde l'ancienne, morte : GPT attendait 2 min, vu le 13/12)
+  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { blender: 'mcp_srv_1' }, pid: process.pid, failed: ['blender'] }));
+  const c = await setup(t, { turns: ['…'] });
+  const r3 = await call(c.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools }, session: 'sess-c' }));
+  assert.match(r3.sse.text, /^\(Le connecteur blender n'est pas encore joignable par France Student \(adresse du tunnel en cours d'inscription, nouvel essai chaque minute\)/);
+});
+
+test('(13/12, vu en vrai) app avec outils différés : « avec canva… » → ToolSearch lancé par la passerelle, puis la demande part avec les outils Canva chargés', async t => {
+  const REM = '<system-reminder>\nThe following deferred tools are now available via ToolSearch. Their schemas are NOT loaded — use ToolSearch:\nmcp__Canva__generate-design\n\n</system-reminder>';
+  const SEARCH = { name: 'ToolSearch', description: 'Fetches deferred tools.', input_schema: { type: 'object', properties: { query: { type: 'string' }, max_results: { type: 'number' } }, required: ['query'] } };
+  const CANVA = { name: 'mcp__Canva__generate-design', description: 'Crée un design Canva.', input_schema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } };
+  const base = structuredClone(BASE.body.tools);
+  const { fake, gw } = await setup(t, { turns: ['Voici ton affiche.'] });
+  const ask = user('fais une affiche avec canva');
+  const r1 = await call(gw, ccReq([ask, { role: 'system', content: REM }], { body: { tools: [...base, SEARCH] } }));
+  assert.deepEqual(r1.sse.toolUses.map(u => [u.name, u.input.query]), [['ToolSearch', 'select:mcp__Canva__generate-design']]);
+  assert.equal(fake.sent.length, 0, 'rien vers France Student avant le chargement');
+  // l'app exécute ToolSearch : résultat « tool_reference » + « Tool loaded. », et les outils Canva sont désormais dans la requête
+  const res = { role: 'user', content: [{ type: 'tool_result', tool_use_id: r1.sse.toolUses[0].id, content: [{ type: 'tool_reference', tool_name: CANVA.name }] }, { type: 'text', text: 'Tool loaded.' }] };
+  const r2 = await call(gw, ccReq([ask, { role: 'system', content: REM }, asst(r1), res], { body: { tools: [...base, SEARCH, CANVA] } }));
+  assert.equal(fake.sent.length, 1);
+  assert.match(fake.sent[0].content, /fais une affiche avec canva/, 'la vraie demande, jamais « Tool loaded. »');
+  assert.doesNotMatch(fake.sent[0].content, /Tool loaded|ToolSearch/);
+  assert.match(fake.sent[0].content, /serveur MCP « Canva »/, 'outils Canva présentés au modèle');
+  assert.equal(r2.sse.text, 'Voici ton affiche.');
+});
+
+test('(13/12, vu en vrai) « sleep 16; fs-mcp call Canva … » : pause faite par la passerelle puis vrai appel Canva (plus « command not found »)', async t => {
+  const JOB = { name: 'mcp__Canva__get-create-design-async-job', description: 'Statut d\'un design.', input_schema: { type: 'object', properties: { job_id: { type: 'string' } }, required: ['job_id'] } };
+  const { gw } = await setup(t, { turns: [{ text: 'J\'attends la fin du design. ', toolCalls: [{ callId: 'call_9', name: 'run_command', arguments: { command: "cd '/sessions/x/mnt/outputs' && sleep 2; fs-mcp call Canva get-create-design-async-job job_id=9d06" } }] }] });
+  const t0 = Date.now();
+  const r = await call(gw, ccReq([user('avec canva, fais une affiche')], { body: { tools: [...structuredClone(BASE.body.tools), JOB] } }));
+  assert.deepEqual(r.sse.toolUses.map(u => [u.name, u.input]), [[JOB.name, { job_id: '9d06' }]], 'appel Canva, pas de Bash');
+  assert.match(r.sse.thinking, /Pause de \d+ s demandée par le modèle/);
+  assert.ok(Date.now() - t0 < 1500, 'pause plafonnée en test (timing.maxToolWait)');
+});
+
+test('(13/12, vu en vrai) nouvelle conversation France Student : titrée d\'après la demande (plus « Contexte :... » sur le site), une seule fois', async t => {
+  const { fake, gw } = await setup(t, { turns: ['Voici ton affiche.', 'Fait.'] });
+  const renamed = [];
+  fake.deps.renameChat = async (id, title) => { renamed.push([id, title]); return true; };
+  const ask = user('Avec Canva, fais une affiche simple');
+  const r1 = await call(gw, ccReq([ask]));
+  assert.match(fake.sent[0].content, /^[\s\S]*Contexte/, 'le 1er message commence bien par le préambule');
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(renamed.length, 1);
+  assert.equal(renamed[0][1], 'Avec Canva, fais une affiche simple');
+  await call(gw, ccReq([ask, asst(r1), user('merci')]));
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(renamed.length, 1, 'pas renommée à chaque message');
+});
+
+test('(13/12) dans l\'app : « ajoute le connecteur https://… » → ajouté par FS-CLI, réponse locale, rien vers France Student', async t => {
+  const calls = [];
+  const { fake, gw } = await setup(t, { turns: ['jamais'] });
+  fake.deps.addConnector = async (name, url, { out }) => { calls.push([name, url]); out?.('Connecté.'); return { ok: true, tools: [{ name: 'ask_wiki_question' }, { name: 'read_wiki_structure' }, { name: 'read_wiki_contents' }], app: 'ajouté' }; };
+  const r = await call(gw, ccReq([user('ajoute le connecteur https://mcp.deepwiki.com/mcp')]));
+  assert.deepEqual(calls, [['deepwiki', 'https://mcp.deepwiki.com/mcp']]);
+  assert.match(r.sse.text, /^Connecteur « deepwiki » ajouté : 3 outils \(ask_wiki_question, read_wiki_structure, read_wiki_contents\)/);
+  assert.match(r.sse.text, /\*\*Plug-ins › Connecteurs\*\* après la relance de l'app \(Ctrl\+Alt\+R\)/);
+  assert.match(r.sse.thinking, /test de connexion/);
+  assert.equal(fake.sent.length, 0, 'aucune conversation France Student');
+  const bad = await setup(t, { turns: ['jamais'] });
+  bad.fake.deps.addConnector = async () => ({ ok: false, error: 'le service ne répond pas comme un serveur MCP : HTTP 404' });
+  const r2 = await call(bad.gw, ccReq([user('ajoute le connecteur https://exemple.com/mcp')], { session: 'sess-x' }));
+  assert.match(r2.sse.text, /^Connecteur « exemple » non ajouté : le service ne répond pas comme un serveur MCP : HTTP 404\./);
 });

@@ -3,6 +3,7 @@
 // sans qu'il ait à connaître les commandes. Fonction pure : aucune action ici, seulement une décision.
 
 import fs from 'node:fs';
+import { connectorRequest } from './connectors.js';
 
 /** Chemins du message (entre guillemets, ou non : « C:\…\test multi agent » est prolongé mot par mot tant que le dossier existe sur le disque),
  *  remplacés par `mark(chemin)` : un nom de dossier n'est jamais lu comme une demande (« multi agent » ≠ équipe d'agents). */
@@ -31,6 +32,11 @@ const AGENT_RE = '(?:sous[- ]?agents?|subagents?|agents?|ia|bots?|workers?)';
 // « agents » suivi d'un complément = des personnes du sujet (agents immobiliers, agents de sécurité…), pas des agents qui travaillent
 const NOT_WORKERS = `(?!\\s+(?:immobili\\w*|commerci\\w*|secrets?|sp[ée]ciaux|de\\s+(?:s[ée]curit[ée]|voyages?|nettoyage|police|joueurs?|ma[iî]trise|change|service|accueil|entretien|terrain|circulation|la\\s|l['’])|d['’](?!ia\\b)|du\\s|des\\s))`;
 // « avec plusieurs agents », « utilise 3 agents », « des sous-agents », « en équipe », « multi-agents »
+const SUB_AGENTS = /\bsous[- ]?agents?\b/i;
+// UN seul sous-agent (« lance un sous-agent pour… », « avec l'outil Agent ») : la passerelle de l'app en lance un vrai (vu le 12/12 au
+// banc : « Rien à répartir entre plusieurs agents… » au lieu du sous-agent demandé). Le terminal, lui, le traite en /team à un agent.
+const ONE_SUB_AGENT = /\b(?:un|1|le|ce|ton|mon|a|one)\s+sous[- ]?agent\b(?!s)|\boutil\s+agent\b/i;
+export const isOneSubAgent = text => { const s = String(text || '').slice(0, 600); return ONE_SUB_AGENT.test(s) && !/\bsous[- ]?agents\b|\bagents\b/i.test(s); };
 const TEAM_PATTERNS = [
   // pas « un agent » (souvent ce qu'on veut coder), ni « pour des agents immobiliers » : les agents doivent être l'outil du travail
   new RegExp(`\\b(?:avec|utilis\\w*|lance[rz]?|via|par|en|prends?|emploie[rz]?|gr[âa]ce\\s+[àa]|mets?)\\s+(plusieurs|des|quelques|\\d+|deux|trois|quatre|cinq|six|sept|huit)\\s+${AGENT_RE}\\b${NOT_WORKERS}`, 'i'),
@@ -39,7 +45,7 @@ const TEAM_PATTERNS = [
   new RegExp(`\\b(?:d[ée]l[èeé]gu\\w*|r[ée]parti\\w*|confie[rz]?|distribu\\w*)\\b[^.?!\\n]{0,80}?\\s(?:[àa]|aux|entre)\\s+(?:plusieurs|des|quelques|\\d+|deux|trois|quatre|cinq|six|sept|huit)\\s+${AGENT_RE}\\b${NOT_WORKERS}`, 'i'),
   // « en équipe », « avec une équipe (d'agents) », « une équipe d'agents » ; pas « ajoute une équipe dans le modèle de données »
   new RegExp(`\\ben\\s+équipe\\b|\\bavec\\s+(?:une|ton|ta|mon|ma)\\s+équipe(?:\\s+d['e]\\s*${AGENT_RE})?\\s*(?:[.!,;]|$)|\\b(?:une|ton|ta)\\s+équipe\\s+d['e]\\s*${AGENT_RE}\\b`, 'i'),
-  /\bsous[- ]?agents?\b/i,
+  SUB_AGENTS,
 ];
 const NO_TEAM = /\b(sans|pas d['e]|aucun)\s*(sous[- ]?)?agents?\b|\bseul\b/i;
 const PARALLEL = /\ben\s+parall[eè]le\b|\ben\s+même\s+temps\b|\bsimultan[ée]ment\b|\ble\s+plus\s+vite\b|\brapidement\b/i;
@@ -82,6 +88,10 @@ export function detectIntent(raw) {
   // l'intention est dans la demande, pas dans un long collage ni dans un chemin (« C:\…\test multi agent » n'est pas une demande d'équipe)
   const head = shieldPaths(text.slice(0, 600), () => ' ');
   const isQuestion = /\?\s*$/.test(head.split('\n')[0]);
+
+  // ── connecteur : « ajoute le connecteur https://mcp.notion.com/mcp » (même phrase que dans l'app Claude, src/connectors.js)
+  const con = connectorRequest(text);
+  if (con) return { cmd: '/connecteur', arg: `ajouter ${con.name} ${con.url}`, label: `ajouter le connecteur « ${con.name} » (terminal, VS Code et app Claude)` };
 
   // ── mémoire : « retiens que… », « souviens-toi que… », « n'oublie pas que… »
   const mem = head.match(/^(?:s['’]il te pla[iî]t,?\s*)?(?:retiens|m[ée]morise|souviens[- ]toi|rappelle[- ]toi|n['’]oublie\s+pas|note\s+bien)\s*(?:bien\s*)?(?:que|qu['’]|:|de|d['’])?\s*([\s\S]+)/i);
@@ -168,7 +178,7 @@ export function detectTeam(raw, { head = null } = {}) {
   if (/\?\s*$/.test(head.split('\n')[0]) || NO_TEAM.test(head) || !TEAM_PATTERNS.some(r => r.test(head))) return null;
   const kept = [];                                                      // chemins mis de côté : « multi agent » dans un nom de dossier n'est pas retiré
   const shield = shieldPaths(text, m => `\u0000${kept.push(m) - 1}\u0000`);
-  const task = shield.replace(CLAUSE, ' ').replace(/\s{2,}/g, ' ').replace(/\s+([,.;!])/g, '$1').replace(/^[\s,;.]+|[\s,;]+$/g, '').trim()
+  const task = shield.replace(/\(\s*(?:avec\s+)?(?:l['’]\s*)?outil\s+(?:agent|task)\s*\)/gi, ' ').replace(CLAUSE, ' ').replace(/\s{2,}/g, ' ').replace(/\s+([,.;!])/g, '$1').replace(/^[\s,;.]+|[\s,;]+$/g, '').trim()
     // « délègue ça à 3 agents : refais le README » → « refais le README » ; « délègue la relecture du site à des agents » → « la relecture du site »
     .replace(/^(?:d[ée]l[èeé]gu\w*|r[ée]parti\w*|confie[rz]?|distribu\w*)\s+(?:(?:ça|cela|ce\s+travail|cette\s+t[âa]che|le\s+travail|la\s+t[âa]che)(?=[\s:,]|$)\s*)?[:,]?\s*/i, '')
     .replace(/^(?:pour|afin\s+d['’]?e?)\s+/i, '')                           // « lance 3 agents pour améliorer mon site » → « améliorer mon site »

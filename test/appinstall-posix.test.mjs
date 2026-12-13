@@ -41,7 +41,7 @@ test('script administrateur (macOS) : sauvegarde une fois, fichier écrit root:w
     files: [{ from: '/Users/bob/.fs-cli/claude-app/programme/statusline.sh', to: '/usr/local/lib/fs-cli/statusline.sh' }], programDir: '/usr/local/lib/fs-cli', resultFile: '/Users/bob/.fs-cli/claude-app/resultat.txt', owner: 'bob' });
   assert.match(s, /^#!\/bin\/bash\n/);
   assert.match(s, /POLICY='\/Library\/Managed Preferences\/com\.anthropic\.claudefordesktop\.plist'/);
-  assert.match(s, /if \[ -f "\$POLICY" \] && \[ ! -f "\$BACKUP" \] && ! grep -Eq 'fs-cli-\|http:\/\/\(127[^']*' "\$POLICY"; then cp -p "\$POLICY" "\$BACKUP"; chown 'bob' '\$BACKUP'/,
+  assert.match(s, /if \[ -f "\$POLICY" \] && \[ ! -f "\$BACKUP" \] && ! grep -Eq 'fs-cli-\|http:\/\/\(127[^']*' "\$POLICY"; then cp -p "\$POLICY" "\$BACKUP"; chown 'bob' "\$BACKUP"/,
     'réglages déjà posés par FS-CLI : jamais sauvegardés comme ceux d\'avant');
   assert.match(s, /cat > "\$TMP" <<'FS_CLI_POLICY_EOF'\n<\?xml version="1\.0"[\s\S]*<\/plist>\nFS_CLI_POLICY_EOF\n/);
   assert.match(s, /plutil -lint -s "\$TMP"/);
@@ -50,7 +50,7 @@ test('script administrateur (macOS) : sauvegarde une fois, fichier écrit root:w
   assert.match(s, /mkdir -p '\/usr\/local\/lib\/fs-cli'\n\s*cp -f '\/Users\/bob\/\.fs-cli\/claude-app\/programme\/statusline\.sh' '\/usr\/local\/lib\/fs-cli\/statusline\.sh'\n\s*chmod 755 '\/usr\/local\/lib\/fs-cli\/statusline\.sh'/);
   assert.match(s, /printf 'ok\\n' > "\$RESULT"/);
   assert.match(s, /printf 'erreur : %s\\n'/, 'échec : la cause est écrite dans le fichier de résultat');
-  assert.match(s, /chown 'bob' '\$RESULT' 2>\/dev\/null \|\| true\n$/);
+  assert.match(s, /chown 'bob' "\$RESULT" 2>\/dev\/null \|\| true\n$/, 'variable remplacée par le shell (entre apostrophes, chown visait « $RESULT » lui-même)');
 });
 
 test('script administrateur (Linux) : /etc/claude-desktop/managed-settings.json, root:root, ni plutil ni cfprefsd ; retour arrière : fichier retiré ou sauvegarde remise, programme supprimé', () => {
@@ -79,14 +79,17 @@ test('droits administrateur : macOS → fenêtre de mot de passe (osascript) ; L
 });
 
 test('passerelle au démarrage : LaunchAgent macOS (relancée si elle tombe), service utilisateur systemd, démarrage automatique XDG ; chemins par système', () => {
-  const la = X.launchAgentPlist({ node: '/usr/local/bin/node', cliJs: '/usr/local/lib/node_modules/fs-cli/cli.js', port: 8787, workDir: '/Users/bob', logFile: '/Users/bob/Library/Logs/fs-cli-gateway.log' });
+  const la = X.launchAgentPlist({ node: '/usr/local/bin/node', cliJs: '/usr/local/lib/node_modules/fs-cli/cli.js', port: 8787, workDir: '/Users/bob', logFile: '/Users/bob/Library/Logs/fs-cli-gateway.log', home: '/Users/bob' });
   assert.match(la, /<key>Label<\/key>\n\s*<string>org\.fs-cli\.gateway<\/string>/);
   assert.match(la, /<key>ProgramArguments<\/key>\n\s*<array>\n\s*<string>\/usr\/local\/bin\/node<\/string>\n\s*<string>\/usr\/local\/lib\/node_modules\/fs-cli\/cli\.js<\/string>\n\s*<string>gateway<\/string>\n\s*<string>--fs-port<\/string>\n\s*<string>8787<\/string>/);
   assert.match(la, /<key>RunAtLoad<\/key>\n\s*<true\/>/);
   assert.match(la, /<key>KeepAlive<\/key>\n\s*<dict>\n\s*<key>SuccessfulExit<\/key>\n\s*<false\/>/);
-  assert.match(la, /opt\/homebrew\/bin/, 'PATH avec Homebrew (Apple Silicon) et /usr/local (Intel)');
-  const unit = X.systemdUnit({ node: '/usr/bin/node', cliJs: '/usr/lib/node_modules/fs-cli/cli.js', port: 8787, workDir: '/home/bob' });
-  assert.match(unit, /\[Service\]\nType=simple\nExecStart='\/usr\/bin\/node' '\/usr\/lib\/node_modules\/fs-cli\/cli\.js' gateway --fs-port 8787\nWorkingDirectory=\/home\/bob\nRestart=on-failure/);
+  assert.match(la, /<key>PATH<\/key>\n\s*<string>\/usr\/local\/bin:\/Users\/bob\/\.local\/bin:\/opt\/homebrew\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/, 'PATH : dossier du Node lancé en premier, puis uvx, Homebrew (Apple Silicon) et /usr/local (Intel)');
+  // Node de nvm : son dossier (npm, npx) en tête, sinon la mise à jour automatique et les connecteurs npx échouaient sous launchd
+  assert.match(X.launchAgentPlist({ node: '/Users/bob/.nvm/versions/node/v24.1.0/bin/node', cliJs: '/c.js', port: 8787, workDir: '/Users/bob', logFile: '/l', home: '/Users/bob' }), /<string>\/Users\/bob\/\.nvm\/versions\/node\/v24\.1\.0\/bin:\/Users\/bob\/\.local\/bin:\/opt\/homebrew\/bin/);
+  assert.match(la, /<key>StandardOutPath<\/key>\n\s*<string>\/dev\/null<\/string>\n\s*<key>StandardErrorPath<\/key>\n\s*<string>\/Users\/bob\/Library\/Logs\/fs-cli-gateway\.log<\/string>/, 'sortie normale jetée (jamais vidée), erreurs gardées');
+  const unit = X.systemdUnit({ node: '/usr/bin/node', cliJs: '/usr/lib/node_modules/fs-cli/cli.js', port: 8787, workDir: '/home/bob', home: '/home/bob' });
+  assert.match(unit, /\[Service\]\nType=simple\nExecStart='\/usr\/bin\/node' '\/usr\/lib\/node_modules\/fs-cli\/cli\.js' gateway --fs-port 8787\nWorkingDirectory=\/home\/bob\nEnvironment="PATH=\/usr\/bin:\/home\/bob\/\.local\/bin:\/usr\/local\/bin:\/bin:\/usr\/sbin:\/sbin"\nRestart=on-failure/);
   assert.match(unit, /\[Install\]\nWantedBy=default\.target/);
   assert.match(X.autostartDesktop({ node: '/usr/bin/node', cliJs: '/x/cli.js', port: 8787 }), /^\[Desktop Entry\]\nType=Application\n[\s\S]*Exec='\/usr\/bin\/node' '\/x\/cli\.js' gateway --fs-port 8787\nTerminal=false/);
   const mac = X.userPaths('darwin', { home: '/Users/bob' });
@@ -141,4 +144,12 @@ test('plan d\'installation macOS et Linux : programme de ligne d\'état sous /us
     assert.equal(p.values.inferenceProvider, 'gateway');
     assert.equal(p.platform, platform);
   }
+});
+
+test('profil macOS / fichier Linux : réglages booléens et numériques écrits avec leur vrai type (<true/>, <integer>), le reste en texte', () => {
+  const o = X.policyObject({ disableDeploymentModeChooser: 'true', isDesktopExtensionEnabled: 'false', mcpToolTimeoutSec: '600', inferenceGatewayApiKey: '12345', deploymentMode: '3p' });
+  assert.deepEqual(o, { disableDeploymentModeChooser: true, isDesktopExtensionEnabled: false, mcpToolTimeoutSec: 600, inferenceGatewayApiKey: '12345', deploymentMode: '3p' }, 'un jeton qui ressemble à un nombre reste du texte');
+  const p = X.policyText('darwin', { disableDeploymentModeChooser: 'true', mcpToolTimeoutSec: '600' });
+  assert.match(p, /<key>disableDeploymentModeChooser<\/key>\n\s*<true\/>\n\s*<key>mcpToolTimeoutSec<\/key>\n\s*<integer>600<\/integer>/);
+  assert.deepEqual(X.policyObject({ mcpToolTimeoutSec: '600' }, { native: false }), { mcpToolTimeoutSec: '600' }, 'registre Windows : texte, inchangé');
 });

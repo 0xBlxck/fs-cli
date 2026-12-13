@@ -653,7 +653,29 @@ test('fs-mcp dans fs-cli claude : « fs-mcp call <serveur> <outil> cle=valeur »
   assert.deepEqual(T.mcpNamed('avec le mcp leboncoin trouve Lyon', tools), ['leboncoin']);
   assert.deepEqual(T.mcpNamed('ouvre roblox studio et ajoute un bouton', tools), ['Roblox_Studio']);
   assert.deepEqual(T.mcpNamed('fais un site', tools), []);
+  const app = [...tools, { name: 'mcp__cowork__present_files' }, { name: 'mcp__workspace__bash' }];
+  assert.deepEqual(T.mcpNamed('lis C:/Users/x/AppData/cowork/outputs/note.md et le workspace', app), [], 'serveurs de l\'app (cowork, workspace) jamais pris pour des connecteurs');
   assert.match(T.mcpBrief('leboncoin', tools), /^\[Info : l'utilisateur veut que tu utilises le serveur MCP « leboncoin »[\s\S]*fs-mcp call leboncoin <outil>/);
+});
+
+test('fs-mcp précédé de « cd … && » ou « sleep N; » : vrai appel MCP (plus « command not found » dans Cowork), pause rendue', () => {
+  const tools = [{ name: 'mcp__Canva__get-create-design-async-job', description: 'x', input_schema: { type: 'object', properties: { job_id: { type: 'string' } }, required: ['job_id'] } }];
+  // commande vue le 13/12 dans l'app (Cowork) : partait dans le shell du Linux isolé
+  const seen = "cd '/sessions/friendly-stoic-newton/mnt/outputs' && sleep 16; fs-mcp call Canva get-create-design-async-job job_id=9d06 user_intent=\"Récupérer l'affiche\"";
+  const f = T.parseFsMcp(seen);
+  assert.equal(f.sub, 'call');
+  assert.equal(f.waitMs, 16000);
+  assert.deepEqual(f.args.slice(0, 3), ['Canva', 'get-create-design-async-job', 'job_id=9d06']);
+  assert.equal(T.parseFsMcp('cd /d "C:\\mes docs" && fs-mcp list').sub, 'list', 'cd /d de cmd, chemin entre guillemets');
+  assert.equal(T.parseFsMcp('Start-Sleep -Seconds 5; fs-mcp list').waitMs, 5000, 'PowerShell');
+  assert.equal(T.parseFsMcp('fs-mcp list').waitMs, undefined, 'pas de pause sans sleep');
+  assert.equal(T.parseFsMcp('cd x && echo fs-mcp call y'), null, 'fs-mcp au milieu d\'une autre commande : pas un appel');
+  assert.equal(T.parseFsMcp('echo a; fs-mcp list'), null, 'seuls cd et sleep sont sautés');
+  assert.deepEqual(T.parseClaudeTool('cd /tmp && claude-tool WebFetch {"url":"u"}'), { name: 'WebFetch', arg: '{"url":"u"}' });
+  const p = T.planToolUses([{ callId: 'c', name: 'run_command', arguments: { command: seen } }], { env: { cwd: '/sessions/x/mnt/outputs', platform: 'linux' }, tools, readSet: { paths: {} }, chatId: 'chat-1', fsExists: () => false });
+  assert.equal(p.uses[0].name, 'mcp__Canva__get-create-design-async-job');
+  assert.equal(p.uses[0].input.job_id, '9d06');
+  assert.equal(p.waitMs, 16000);
 });
 
 // ── fs-mcp cle=@fichier / --json-file : lu par la passerelle elle-même → dossiers de la session seulement, 1 Mo au plus ──

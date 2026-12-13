@@ -190,7 +190,11 @@ export function textCleaner() {
       out += ch;
     }
     let t = (hold + out).replace(/([^\n\s])(- \[[ x~]\] )/g, '$1\n$2');
-    hold = t.slice(-6); return t.slice(0, -6);                         // les 6 derniers caractères attendent la suite (« u.- [x] » coupé n'importe où)
+    // les 6 derniers caractères attendent la suite (« u.- [x] » coupé n'importe où) ; jamais au milieu d'un emoji (issue #6 :
+    // une moitié d'emoji envoyée seule devient « � » dans l'app)
+    let cut = Math.max(0, t.length - 6);
+    if (cut && t.charCodeAt(cut - 1) >= 0xD800 && t.charCodeAt(cut - 1) <= 0xDBFF) cut--;
+    hold = t.slice(cut); return t.slice(0, cut);
   };
   const flush = () => { const t = hold.replace(/([^\n\s])(- \[[ x~]\] )/g, '$1\n$2'); hold = ''; return t; };
   return { push, flush };
@@ -234,6 +238,8 @@ export const isOpenAiModel = (S, id = S.agentId) => {
 
 /** barre d'état (terminal et panneau) mise à jour pendant la réponse ; S.onLive est posé par cli.js */
 const liveStatus = S => { try { S.onLive?.(); } catch {} };
+
+const CONTINUE_AFTER_LIMIT = 'Continue : réponds à mon message précédent, resté sans réponse parce que le fournisseur du modèle était saturé.';
 
 export async function runNative(S, userText, opts) {
   const { signal, ask, stream = streamChat, ctxPct = contextPercent } = opts;
@@ -359,9 +365,13 @@ export async function runNative(S, userText, opts) {
         try { return await sendPastFirewall(web); }
         catch (e) {
           if (!isUpstreamLimit(e) || signal.aborted) throw e;
-          if (e.accepted || i >= waits.length) { e.message = UPSTREAM_LIMIT; throw e; }
+          // message déjà accepté (la conversation existe) puis fournisseur saturé : le renvoyer le doublerait. Avant, abandon,
+          // et la conversation neuve était perdue (audit du 12/12). Maintenant : même conversation, « continue » après l'attente.
+          const chat = e.accepted ? (S.chatId || e.chatId) : null;
+          if ((e.accepted && !chat) || i >= waits.length) { e.message = UPSTREAM_LIMIT; throw e; }
+          if (e.accepted) { S.chatId = chat; content = CONTINUE_AFTER_LIMIT; results = null; msgFiles = []; }
           ui.spinner.stop();
-          ui.println(c.yellow(`  ⚠ France Student est limité par le fournisseur du modèle en ce moment (ce n'est pas ton quota) : nouvel essai dans ${Math.round(waits[i] / 1000)} s`));
+          ui.println(c.yellow(`  ⚠ France Student est limité par le fournisseur du modèle en ce moment (ce n'est pas ton quota) : nouvel essai dans ${Math.round(waits[i] / 1000)} s${e.accepted ? ', dans la même conversation' : ''}`));
           await sleep(waits[i], signal);                                  // 20 s / 40 s : Ctrl+C les interrompt tout de suite
           if (signal.aborted) throw e;
           ui.spinner.start('réflexion…');

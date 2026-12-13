@@ -422,3 +422,28 @@ test('compactage : celui de France Student d\'abord (même conversation, aucune 
   assert.ok(!r.official);
   assert.match(sent[0].content, /garde les chemins/);
 });
+
+test('/importer : conversations .md de FS-CLI, ChatGPT, Claude ; titres et blocs de code ne coupent pas un message', async () => {
+  const { parseMarkdownConversation: p, exportMarkdown } = await import('../src/extra-commands.js');
+  const ours = exportMarkdown('T', 'm', [{ role: 'user', text: 'salut' }, { role: 'assistant', text: 'Bonjour.\n\n## Assistant de recherche\n\n```\n## Toi\n```' }]);
+  assert.deepEqual(p(ours).map(m => m.role), ['user', 'assistant']);
+  assert.match(p(ours)[1].text, /## Toi/);
+  assert.deepEqual(p('**You:** corrige\n\n**ChatGPT:** Voilà.\n\n**You:**\nmerci'), [{ role: 'user', text: 'corrige' }, { role: 'assistant', text: 'Voilà.' }, { role: 'user', text: 'merci' }]);
+  assert.deepEqual(p('## 🧑 Human\nhello\n## 🤖 Claude\nhi').map(m => m.role), ['user', 'assistant']);
+  assert.deepEqual(p('texte libre\nsans rôles'), []);
+});
+
+test('(issue #6) flux de texte : jamais un demi-emoji dans un morceau, texte final identique', async () => {
+  const { textCleaner } = await import('../src/native.js');
+  const text = 'Salut 😀 bravo 👍🏽 dev 👨‍💻 coeur ❤️ France 🇫🇷 fin. '.repeat(3);
+  for (let run = 0; run < 200; run++) {
+    const c = textCleaner(), cps = [...text], out = [];
+    for (let i = 0; i < cps.length;) { const n = 1 + (run + i) % 4; out.push(c.push(cps.slice(i, i + n).join(''))); i += n; }
+    out.push(c.flush());
+    for (const piece of out.filter(Boolean)) {
+      const a = piece.charCodeAt(piece.length - 1), z = piece.charCodeAt(0);
+      assert.ok(!(a >= 0xD800 && a <= 0xDBFF) && !(z >= 0xDC00 && z <= 0xDFFF), 'demi-emoji');
+    }
+    assert.equal(out.join(''), text);
+  }
+});

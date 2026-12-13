@@ -239,7 +239,8 @@ export function parseSse(text, { partial = false } = {}) {
   if (st.stopped && (st.message.stop_reason === 'tool_use') !== (toolUses.length > 0))
     throw new Error(`SSE invalide : stop_reason « ${st.message.stop_reason} » avec ${toolUses.length} bloc(s) tool_use`);
   const textOut = content.filter(b => b.type === 'text').map(b => b.text).join('');
-  return { events, message: st.message, text: textOut, toolUses, pings: st.pings, error: st.error };
+  const thinking = content.filter(b => b.type === 'thinking').map(b => b.thinking || '').join('');   // réflexion affichée par l'app
+  return { events, message: st.message, text: textOut, thinking, toolUses, pings: st.pings, error: st.error };
 }
 
 // ── Faux France Student ───────────────────────────────────────────────────────────────────────────────────────────────

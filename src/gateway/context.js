@@ -5,6 +5,8 @@ import crypto from 'node:crypto';
 import { systemText } from './classify.js';
 import { tag } from '../chats.js';
 import { goalStartFromClaudeCode } from '../goal.js';
+import { TODO_PREF } from './todos.js';
+import { ASK_PREF } from './askuser.js';
 
 // ── Environnement (prompt système de Claude Code) ──
 
@@ -244,6 +246,11 @@ export function cleanUserContent(content) {
       out.images.push({ media_type: b.source.media_type || 'image/png', data: b.source.data });
       continue;
     }
+    // PDF joint au message : envoyé avec les images (Files v2), le modèle le lit
+    if (b?.type === 'document' && b.source?.type === 'base64' && b.source.data) {
+      out.images.push({ media_type: b.source.media_type || 'application/pdf', data: b.source.data, name: b.title || null });
+      continue;
+    }
     if (b?.type === 'document') { texts.push('[document PDF non transmis]'); continue; }
     if (b?.type !== 'text' || typeof b.text !== 'string') continue;
     const { clean, reminders } = splitReminders(b.text);
@@ -342,7 +349,7 @@ export function shellLine(env, shellTool) {
  * Aucun mot propre à Claude Code (vérifié par assertClean). CLAUDE.md : seulement pour un modèle Anthropic, ou forceClaudeMd.
  * opts : { sid, claudeMd, provider, shellTool, date, forceClaudeMd, bare } ; bare → étiquette seule (« [ab12·cc] »).
  */
-export function preamble(env, { sid, claudeMd = null, provider = 'anthropic', shellTool = 'Bash', date = null, forceClaudeMd = false, bare = false, claudeTools = '', memory = '' } = {}) {
+export function preamble(env, { sid, claudeMd = null, provider = 'anthropic', shellTool = 'Bash', date = null, forceClaudeMd = false, bare = false, claudeTools = '', memory = '', todos = false, ask = false } = {}) {
   const head = tag(sid || '0000', 'cc');
   if (bare) return head;
   const e = env || {};
@@ -356,6 +363,8 @@ export function preamble(env, { sid, claudeMd = null, provider = 'anthropic', sh
   const md = (provider === 'anthropic' || forceClaudeMd) ? claudeMdExcerpt(claudeMd) : '';
   if (md) lines.push(`[Consignes du projet (CLAUDE.md, extrait) :\n${md}]`);
   if (memory) lines.push(memory);                                    // notes de mémoire (--fs-memoire, gateway/memory.js), déjà mises en forme
+  if (todos) lines.push(TODO_PREF);
+  if (ask) lines.push(ASK_PREF);                                      // question + options → menu à choix de l'app (gateway/askuser.js)                                  // liste « - [ ] » → panneau des tâches de l'app (gateway/todos.js)
   if (claudeTools) lines.push(claudeTools);                          // claude-tool : MCP, Agent, WebFetch… (toolmap.js)
   // Ligne vide (pas de « --- » : collé sous le texte, le site l'affichait comme un TITRE géant, vu en vrai)
   return lines.join('\n') + '\n\n';

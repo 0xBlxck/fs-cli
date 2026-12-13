@@ -202,3 +202,26 @@ test('économie : aucune réponse d\'arrière-plan n\'utilise le faux France Stu
   for (const f of bodies) assert.ok(answerLocally(classify(f.body, f.headers), f.body, { deps: fake.deps }));
   for (const [name, list] of Object.entries(fake.calls)) assert.equal(list.length, 0, name);
 });
+
+test('(vu le 10/12) titre sans balises de fichiers joints : le nom du fichier, ou le texte qui suit', async () => {
+  const { localTitle, localSlug } = await import('../src/gateway/background.js');
+  assert.equal(localTitle('<uploaded_files>\n<file><file_path>TD brief influenceur.pdf</file_path></file>\n</uploaded_files>'), 'TD brief influenceur');
+  assert.equal(localTitle('<uploaded_files><file><file_path>/x/a.pdf</file_path></file></uploaded_files>\nfais le TD'), 'Fais le TD');
+  assert.equal(localSlug('<uploaded_files><file><file_path>TD brief.pdf</file_path></file></uploaded_files>'), 'td-brief');
+});
+
+test('(audit 12/12) titre coupé à 6 mots sans mot outil pendant ; WebFetch d\'une page longue → début + passages liés à la demande', async () => {
+  const { localTitle, webPage } = await import('../src/gateway/background.js');
+  assert.equal(localTitle('Fais-moi un site web pour le restaurant'), 'Fais-moi un site web');
+  assert.equal(localTitle('Corrige le bug de la page'), 'Corrige le bug de la page', 'titre complet inchangé');
+  assert.ok(localTitle('de la').length > 0, 'jamais vidé');
+  const filler = Array.from({ length: 60 }, (_, i) => `Paragraphe ${i} sur la météo et le jardinage. `.repeat(4)).join('\n\n');
+  const page = `Intro du site.\n\n${filler}\n\n## Tarifs\nLe forfait Pro coûte 29 euros par mois.\n\n${filler}`;
+  const out = webPage(`Web page content:\n---\n${page}\n---\n\nQuel est le tarif du forfait Pro ?`);
+  assert.ok(out.startsWith('Intro du site.'));
+  assert.match(out, /forfait Pro coûte 29 euros/, 'information du milieu de la page gardée');
+  assert.ok(out.length <= 8000 + 200);
+  assert.match(webPage('Web page content:\n---\ncourt\n---\n\nquoi ?'), /^court\n\n\(Résumé non disponible/);
+  const sans = webPage(`Web page content:\n---\n${page}\n---\n\nzzzz qqqq ?`);
+  assert.match(sans, /\[…\]\n\n\(Résumé non disponible : contenu brut/, 'rien de lié : début de la page, comme avant');
+});

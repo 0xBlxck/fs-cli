@@ -125,7 +125,14 @@ export async function realApp(platform) {
       async restart() {
         try { (await import('./appinstall-run.js')).markSkillsPending(); } catch {}
         const uid = typeof process.getuid === 'function' ? process.getuid() : 501;
-        if (platform === 'darwin') return spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${X.AGENT_LABEL}`], { encoding: 'utf8', timeout: 60_000 }).status === 0;
+        if (platform === 'darwin') {
+          if (spawnSync('launchctl', ['kickstart', '-k', `gui/${uid}/${X.AGENT_LABEL}`], { encoding: 'utf8', timeout: 60_000 }).status === 0) return true;
+          // service déchargé (bootout à la main, « Autoriser en arrière-plan » coupé puis remis…) : kickstart échoue toujours ;
+          // il est rechargé depuis son fichier (audit macOS du 13/12)
+          const { launchdReload } = await import('./appinstall-run.js');
+          const run = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: 'utf8', timeout: 60_000 }); return { ok: r.status === 0, stdout: r.stdout || '', stderr: r.stderr || '' }; };
+          return (await launchdReload({ run, domain: `gui/${uid}`, label: X.AGENT_LABEL, plist: up.startup })).ok;
+        }
         if (unit) return spawnSync('systemctl', ['--user', 'restart', `${X.UNIT_NAME}.service`], { encoding: 'utf8', timeout: 60_000 }).status === 0;
         // démarrage automatique XDG : la passerelle est arrêtée puis relancée détachée, d'après l'entrée de démarrage
         spawnSync('pkill', ['-f', `gateway --fs-port ${A.appPort()}( |$)`], { encoding: 'utf8', timeout: 20_000 });

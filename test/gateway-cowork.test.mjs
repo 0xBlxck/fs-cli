@@ -282,3 +282,64 @@ test('image générée par France Student : rangée dans le dossier des livrable
   assert.deepEqual(outside.uses, []);
   assert.ok(outside.text.includes('C:\\Users\\bob\\.fs-cli\\images\\image.png'));
 });
+
+test('(vu le 10/12 sur Mac) fichiers créés par une commande dans le dossier des livrables → carte « fichier » à la réponse finale, une fois', () => {
+  const b = body();
+  const env = extractEnv(b.system, 'C:\\ailleurs', b.messages);
+  const outputs = `${BASE}\\outputs`;
+  const files = { [`${outputs}\\TD.docx`]: 2000, [`${outputs}\\TD.pdf`]: 2000, [`${outputs}\\ancien.txt`]: 500, [`${outputs}\\~$TD.docx`]: 2000, [`${outputs}\\sous\\fig.png`]: 2000 };
+  const fsImpl = {
+    readdirSync: (dir) => {
+      const names = new Map();
+      for (const f of Object.keys(files)) if (f.startsWith(dir + '\\')) { const rest = f.slice(dir.length + 1); const [n, ...more] = rest.split('\\'); names.set(n, more.length > 0); }
+      return [...names].map(([name, isDir]) => ({ name, isDirectory: () => isDir, isFile: () => !isDir }));
+    },
+    statSync: f => ({ mtimeMs: files[f] }),
+  };
+  const ctx = { env, tools: TOOLS, fsImpl };
+  const seen = { [`${outputs}\\TD.pdf`]: true };                         // déjà montré en carte (write_file)
+  const r = T.presentNewOutputs(ctx, 1000, seen);
+  assert.equal(r.uses.length, 1);
+  assert.equal(r.uses[0].name, 'mcp__cowork__present_files');
+  assert.deepEqual(r.uses[0].input.files.map(f => f.file_path).sort(), [`${outputs}\\TD.docx`, `${outputs}\\sous\\fig.png`].sort(), 'nouveaux seulement, sans fichier temporaire ni déjà montré');
+  assert.deepEqual(r.synthetic[0].names.sort(), ['TD.docx', 'fig.png']);
+  for (const f of r.files) seen[f.full] = f.mtime;
+  assert.equal(T.presentNewOutputs(ctx, 1000, seen).uses.length, 0, 'pas deux fois');
+  assert.equal(T.presentNewOutputs({ ...ctx, env: { ...env, sandbox: undefined } }, 1000, {}).uses.length, 0, 'hors Cowork : rien');
+});
+
+test('(vu le 10/12 sur Mac) PDF lu par un outil : joint à France Student (Files v2) au lieu de « non transmis »', async () => {
+  const b = body();
+  const env = extractEnv(b.system, 'C:\\ailleurs', b.messages);
+  const pdf = Buffer.from('%PDF-1.4 test').toString('base64');
+  const block = { type: 'tool_result', tool_use_id: 'cc1', content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: pdf } }] };
+  const uploaded = [];
+  const pending = [{ callId: 'c1', ccId: 'cc1', ccName: 'Read', path: `${BASE}\\uploads\\TD brief.pdf` }];
+  const r = await T.collectResults(pending, { cc1: block }, { env, uploadFile: async (buf, name, type) => (uploaded.push({ name, type, size: buf.length }), 'file-pdf-1') });
+  assert.deepEqual(uploaded, [{ name: 'TD brief.pdf', type: 'application/pdf', size: Buffer.from(pdf, 'base64').length }]);
+  assert.deepEqual(r.files, ['file-pdf-1']);
+  assert.match(r.toolResults[0].output, /document joint : TD brief\.pdf/);
+  const failed = await T.collectResults(pending, { cc1: block }, { env, uploadFile: async () => null });
+  assert.match(failed.toolResults[0].output, /document non transmis : TD brief\.pdf/);
+});
+
+test('document Word lu par le modèle : son texte extrait par la passerelle (France Student refuse ces fichiers aux modèles Claude) ; vieux .doc → message ; hors des dossiers de la session → refusé', async () => {
+  const { zipFiles } = await import('../src/fsexport.js');
+  const b = body();
+  const env = extractEnv(b.system, 'C:\\ailleurs', b.messages);
+  const docx = `${BASE}\\uploads\\rapport.docx`, old = `${BASE}\\uploads\\vieux.doc`, outside = 'C:\\Users\\bob\\Secret\\budget.docx';
+  const word = zipFiles({ 'word/document.xml': '<w:document><w:body><w:p><w:r><w:t>Budget : 8 312 €</w:t></w:r></w:p><w:p><w:r><w:t>Livraison le 22 avril</w:t></w:r></w:p></w:body></w:document>' });
+  const data = { [docx]: word, [old]: Buffer.from('ancien'), [outside]: word };
+  const fsImpl = { realpathSync: Object.assign(x => x, { native: x => x }), statSync: x => ({ isFile: () => true, size: data[x].length }), readFileSync: x => data[x] };
+  const ctx = { env, tools: TOOLS, fsExists: x => !!data[x], fsImpl, uploadFile: async () => { throw new Error('jamais téléversé'); } };
+  const plan = T.planToolUses([docx, old, outside].map((p, i) => ({ callId: `c${i}`, name: 'read_file', arguments: { path: p } })), ctx);
+  assert.equal(plan.uses.length, 0, 'aucun Read : l\'outil ne sait pas lire un docx');
+  const r = await T.collectResults(plan.pending, {}, ctx);
+  assert.deepEqual(r.files, [], 'rien de téléversé');
+  assert.equal(r.toolResults[0].isError, false);
+  assert.match(r.toolResults[0].output, /Contenu texte de rapport\.docx[\s\S]*Budget : 8 312 €\nLivraison le 22 avril/);
+  assert.equal(r.toolResults[1].isError, true);
+  assert.match(r.toolResults[1].output, /avant 2007.*\.docx ou en PDF/);
+  assert.equal(r.toolResults[2].isError, true);
+  assert.match(r.toolResults[2].output, /hors des dossiers de travail/);
+});

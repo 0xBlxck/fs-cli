@@ -364,3 +364,38 @@ test('vrai processus : le garde-fou note une promesse rejetée (et continue), pu
 test('probePort : port fermé → false, sans exception', async () => {
   assert.equal(await K.probePort(1, { timeoutMs: 1500 }), false);
 });
+
+test('gardien : port pris par une passerelle FS-CLI qui répond déjà → sortie calme (code 0), sans essais ni échec noté ; sinon essais comme avant', async () => {
+  const flush = () => new Promise(r => setImmediate(r));
+  const yes = rig({ otherGateway: async () => true });
+  yes.keeper.start();
+  yes.last().tail = 'Le port 8787 est déjà utilisé (une autre passerelle ?).';
+  yes.last().emit('exit', 1, null);
+  yes.last().emit('exit', 1, null);                                      // 2e signal du même enfant pendant l'examen : ignoré
+  await flush(); await flush();
+  assert.deepEqual(yes.exits, [0]);
+  assert.match(yes.logs.at(-1)['arrêt'], /répond déjà/);
+  assert.equal(yes.children.length, 1, 'aucune relance');
+  const no = rig({ otherGateway: async () => false });
+  no.keeper.start();
+  no.last().tail = 'listen EADDRINUSE';
+  no.last().emit('exit', 1, null);
+  await flush(); await flush();
+  assert.deepEqual(no.exits, []);
+  assert.equal(no.logs.at(-1)['arrêt'], 'port indisponible au démarrage', 'pas une passerelle FS-CLI : essais habituels');
+});
+
+test('runKeeper : la session venue de l\'environnement est transmise à la passerelle (vraie, sous Linux : « pas de session ») ; sinon rien', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-keeper-session-'));
+  const fake = path.join(dir, 'cli.js');
+  // fausse passerelle : note si elle a reçu une session, puis s'arrête sans démarrer (le gardien n'insiste pas)
+  fs.writeFileSync(fake, "require('fs').writeFileSync(process.argv[3] || require('path').join(__dirname, 'vu.txt'), String(!!process.env.FS_SESSION_TOKEN)); process.exit(3);\n");
+  fs.writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}');
+  const out = path.join(dir, 'vu.txt');
+  const env = { ...process.env }; delete env.FS_SESSION_TOKEN;
+  assert.equal(await K.runKeeper([], { cliJs: fake, env, session: 'jeton-de-test' }), 3);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'true', 'session transmise');
+  assert.equal(await K.runKeeper([], { cliJs: fake, env, session: null }), 3);
+  assert.equal(fs.readFileSync(out, 'utf8'), 'false', 'rien sans session d\'environnement (le .env est relu par la passerelle)');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

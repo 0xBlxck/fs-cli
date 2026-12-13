@@ -309,11 +309,33 @@ export function installAppSkills(pluginDir, skillsDir, { now = new Date(), fsSki
 // ── Réglages officiels de l'app (configuration gérée, mode fournisseur tiers) ───────────────────────────────────────
 
 /**
- * connecteurs distants que l'app connecte elle-même, avec sa propre fenêtre de connexion OAuth (comme son préréglage Notion).
- * Par défaut Notion seulement ; ceux que l'utilisateur a déjà dans sa configuration gérée sont gardés (appinstall.keepConnectors).
+ * connecteurs que l'app connecte elle-même, sans compte claude.ai : les préréglages officiels de sa configuration gérée
+ * (schéma de l'app 19.9903.1 : « dcr » = sa propre fenêtre de connexion OAuth ; « server » = connecteur intégré à l'app).
+ * L'annuaire complet de claude.ai (Canva, Slack, Figma…) exige un compte Anthropic : impossible en mode France Student.
+ * Ceux que l'utilisateur a déjà dans sa configuration gérée sont gardés (appinstall.keepConnectors).
  */
+// Annuaire officiel de claude.ai : ces connecteurs ont une adresse MCP publique dont le serveur de connexion accepte
+// l'inscription automatique d'une app (« registration_endpoint », vérifié le 12/12/2026) : l'app peut donc les connecter
+// seule. Slack, Supabase, HubSpot, Stripe, Monday, Airtable ne l'acceptent pas ; Google demande un identifiant à soi.
+const dcr = (name, url) => ({ name, url, transport: 'http', oauth: { mode: 'dcr' } });
 export const REMOTE_CONNECTORS = [
-  { name: 'Notion', url: 'https://mcp.notion.com/mcp', transport: 'http', oauth: { mode: 'dcr' } },
+  dcr('Notion', 'https://mcp.notion.com/mcp'),
+  dcr('Linear', 'https://mcp.linear.app/mcp'),
+  dcr('Sentry', 'https://mcp.sentry.dev/mcp'),
+  // GitHub et Microsoft 365 (connecteurs intégrés « server ») exigent l'identifiant d'une application OAuth créée par
+  // l'utilisateur (clientId, + tenantId pour Microsoft 365) : sans lui l'app les écarte au démarrage (« managedMcpServers
+  // entry "GitHub" dropped — clientId… », journal de l'app, 13/12). Plus posés par défaut (appinstall.keepConnectors).
+  dcr('Canva', 'https://mcp.canva.com/mcp'),
+  dcr('Atlassian', 'https://mcp.atlassian.com/v1/mcp'),
+  dcr('Figma', 'https://mcp.figma.com/mcp'),
+  dcr('Vercel', 'https://mcp.vercel.com'),
+  dcr('PayPal', 'https://mcp.paypal.com/mcp'),
+  dcr('Wix', 'https://mcp.wix.com/mcp'),
+  dcr('Intercom', 'https://mcp.intercom.com/mcp'),
+  dcr('Hugging Face', 'https://huggingface.co/mcp'),
+  dcr('Netlify', 'https://netlify-mcp.netlify.app/mcp'),
+  dcr('Cloudflare', 'https://bindings.mcp.cloudflare.com/mcp'),
+  dcr('ClickUp', 'https://mcp.clickup.com/mcp'),
 ];
 
 /** message affiché une fois au lancement de l'app (boîte de dialogue native) */
@@ -356,6 +378,11 @@ export function managedSettings({ version, statusLauncher, connectors = REMOTE_C
     organizationAnnouncement: JSON.stringify(announcement(version)),
     sessionStatusLine: JSON.stringify({ command: statusLauncher }),
     managedMcpServers: JSON.stringify([...(webSearch ? [webSearch] : []), ...connectors]),
+    // outils des connecteurs : 10 min au lieu de 60 s (l'app coupait Blender, Roblox Studio, un rendu ou un script long ;
+    // réglage officiel du mode tiers, 60 à 3600 s)
+    mcpToolTimeoutSec: JSON.stringify(600),
+    // extensions de bureau (.mcpb) : ajouter soi-même un connecteur local en un clic, comme dans l'app officielle
+    isDesktopExtensionEnabled: JSON.stringify(true),
     ...(claudeModels.length ? { inferenceModels: JSON.stringify(claudeModels) } : {}),
   };
 }

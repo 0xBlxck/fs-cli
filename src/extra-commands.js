@@ -486,13 +486,14 @@ export async function extraCommand(cmd, arg, env) {
       const title = String(S.title || chat.title || 'Conversation').replace(/^\[[0-9a-f]{4}(?:·[^\]]*)?\]\s*/i, '');
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '').replace(/^(\d{8})(\d{4})$/, '$1-$2');
       const slug = title.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'conversation';
-      let file = String(arg || '').trim() || `conversation-${slug}-${stamp}.md`;
+      let file = String(arg || '').trim().replace(/^(["'])(.*)\1$/, '$2') || `conversation-${slug}-${stamp}.md`;   // « /export "mon fichier.md" » : sans les guillemets
       if (!/\.(md|markdown|html?)$/i.test(file)) file += '.md';
       file = path.resolve(cwd, file);
       for (let k = 2; fs.existsSync(file) && k < 100; k++) file = file.replace(/(-\d+)?(\.[a-z]+)$/i, `-${k}$2`);   // jamais d'écrasement
       const meta = `${modelName()} · ${new Date().toLocaleString('fr-FR')} · ${msgs.length} messages`;
       const text = /\.html?$/i.test(file) ? exportHtml(title, meta, msgs) : exportMarkdown(title, meta, msgs);
-      fs.writeFileSync(file, text);
+      try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); }
+      catch (e) { println(c.red(`  export impossible : ${e.code === 'EACCES' || e.code === 'EPERM' ? 'pas le droit d\'écrire dans ce dossier' : e.message}`)); return true; }
       println(c.green('  ✓ ') + `conversation exportée : ${file}`);
       return true;
     }
@@ -936,6 +937,38 @@ export async function extraCommand(cmd, arg, env) {
 
     // ── MCP ──
     case '/mcp': { await mcpCommand(arg, env); return true; }
+    // connecteur distant (adresse https) partagé par le terminal, le panneau VS Code et l'app Claude (src/connectors.js)
+    case '/connecteur': case '/connector': {
+      const C = await import('./connectors.js');
+      const os = await import('node:os');
+      const home = os.default.homedir();
+      const { appDirs } = await import('./claudeapp.js');
+      const { fileURLToPath } = await import('node:url');
+      const appConfig = path.join(appDirs().thirdParty, 'claude_desktop_config.json');
+      const [action = 'liste', name, url] = String(arg || '').trim().split(/\s+/);
+      if (/^(liste|list|ls)$/i.test(action)) {
+        const list = C.listConnectors(home);
+        println(list.length ? list.map(x => `  ${x.name} · ${x.url}${x.disabled ? ' (désactivé)' : ''}`).join('\n') : c.dim('  aucun connecteur ajouté — ex. « ajoute le connecteur https://mcp.notion.com/mcp »'));
+        return true;
+      }
+      if (/^(retirer|remove|rm|supprimer)$/i.test(action) && name) {
+        const r = C.removeConnector(name, { home, appConfig });
+        println(r.removed || r.app ? c.green(`  ✓ « ${name} » retiré`) : c.dim(`  aucun connecteur « ${name} »`));
+        return true;
+      }
+      if (!/^(ajouter|add)$/i.test(action) || !name || !url) { println(c.dim('  /connecteur ajouter <nom> <adresse https> · /connecteur retirer <nom> · /connecteur liste')); return true; }
+      const { McpManager } = await import('./mcp.js');
+      const { login } = await import('./mcp-oauth.js');
+      const mgr = new McpManager({ cwd: home });
+      println(c.dim(`  connecteur « ${name} » : ${url}…`));
+      let r;
+      try { r = await C.addConnector(name, url, { home, manager: () => mgr, login, appConfig, node: process.execPath, cliJs: fileURLToPath(new URL('../cli.js', import.meta.url)), out: m => println(c.dim('  ' + m)) }); }
+      finally { await mgr.closeAll().catch(() => {}); }
+      if (!r.ok) { println(c.red(`  ✗ non ajouté : ${r.error}`)); return true; }
+      const n = r.tools.length;
+      println(c.green(`  ✓ « ${name} » ajouté : ${n} outil${n > 1 ? 's' : ''}`) + c.dim(r.app === 'app absente' ? '' : ' · app Claude : Plug-ins › Connecteurs après relance (Ctrl+Alt+R)'));
+      return true;
+    }
 
     // ── commandes en arrière-plan ──
     case '/jobs': {
@@ -1022,6 +1055,35 @@ export function exportMarkdown(title, meta, msgs) {
   const body = msgs.map(m => `## ${m.role === 'user' ? 'Toi' : 'Assistant'}\n\n${m.text}\n`).join('\n');
   return `# ${title}\n\n_${meta}_\n\n${body}`;
 }
+
+// rôles reconnus dans les exports .md d'autres apps (ChatGPT, Claude, extensions d'export…) et dans celui de FS-CLI
+const MD_USER = 'toi|moi|you|user|utilisateur|human|humain|me';
+const MD_ASSISTANT = 'assistant|claude|chatgpt|gpt|ai|ia|bot|model|modèle|gemini|copilot|mistral';
+const ROLES = `${MD_USER}|${MD_ASSISTANT}`;
+// « ## Toi », « ### 🧑 You », « **User:** texte », « __ChatGPT__ : texte » (un titre ne contient que le rôle)
+const MD_HEADING = new RegExp(`^#{1,4}\\s*(?:[^\\p{L}\\s]+\\s*)?(${ROLES})\\s*[:：]?\\s*$`, 'iu');
+const MD_BOLD = new RegExp(`^(?:\\*\\*|__)(${ROLES})\\s*[:：]?(?:\\*\\*|__)\\s*[:：]?\\s*(.*)$`, 'iu');
+const MD_IS_USER = new RegExp(`^(${MD_USER})$`, 'i');
+
+/** Conversation exportée en Markdown → [{ role:'user'|'assistant', text }] ; [] si aucun rôle reconnu (texte libre) */
+export function parseMarkdownConversation(md) {
+  const out = [];
+  let cur = null, inFence = false;
+  for (const line of String(md || '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (/^\s*(```|~~~)/.test(line)) inFence = !inFence;
+    const t = line.trim();
+    const m = inFence ? null : (MD_HEADING.exec(t) || MD_BOLD.exec(t));
+    if (m) {
+      if (cur) out.push(cur);
+      cur = { role: MD_IS_USER.test(m[1]) ? 'user' : 'assistant', lines: m[2] ? [m[2]] : [] };
+      continue;
+    }
+    if (cur) cur.lines.push(line);
+  }
+  if (cur) out.push(cur);
+  return out.map(x => ({ role: x.role, text: x.lines.join('\n').trim() })).filter(x => x.text);
+}
+
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 /** Markdown simple → HTML (blocs de code, code en ligne, gras, titres, listes, paragraphes) */
 function mdToHtml(md) {

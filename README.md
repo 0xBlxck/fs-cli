@@ -298,7 +298,39 @@ Ce que tu obtiens :
 4. **L'app ne relit ses conversations qu'à son démarrage** : une conversation créée ailleurs apparaît à la prochaine ouverture (ou `Ctrl+Alt+R`).
 5. **Les commandes de l'app sont des skills** : tape `/fs-modele`, pas `/fs:modele`.
 6. **Mode « Auto » de l'app : les commandes sont bloquées** (sa vérification de sécurité ne passe pas par France Student). Choisis « Demander les autorisations » ; pour un outil qui revient souvent, autorise-le une fois pour toutes.
-7. **Les modèles GPT de France Student refusent les connecteurs MCP** (Blender, Roblox Studio…) : c'est une règle du site. Pour eux, prends un modèle Claude. Une conversation France Student n'a qu'un seul historique, quel que soit le modèle, et le modèle relit les refus passés à chaque message (Claude s'aligne alors sur ceux de GPT). Quand une conversation contient un refus des outils et que tu redemandes, elle continue dans l'app mais son fil France Student repart à neuf (résumé en tête, sans les refus ; sur le site, c'est une nouvelle conversation). Deux fois au plus par conversation.
+7. **Les modèles GPT de France Student refusent les connecteurs MCP de l'app** (Blender, Roblox Studio…) : c'est une règle du site. Pour eux, prends un modèle Claude, ou utilise `fs-cli connecteurs-gpt` (ci-dessous). Une conversation France Student n'a qu'un seul historique, quel que soit le modèle, et le modèle relit les refus passés à chaque message (Claude s'aligne alors sur ceux de GPT). Quand une conversation contient un refus des outils et que tu redemandes, elle continue dans l'app mais son fil France Student repart à neuf (résumé en tête, sans les refus ; sur le site, c'est une nouvelle conversation). Deux fois au plus par conversation.
+
+8. **Connecteurs de l'app** : ceux de l'annuaire officiel que l'app sait connecter sans compte claude.ai, prêts à brancher dans Plug-ins › Connecteurs : Notion, Linear, Sentry, Canva, Atlassian, Figma, Vercel, PayPal, Wix, Intercom, Hugging Face, Netlify, Cloudflare, ClickUp. La page de l'annuaire elle-même (« Les plus utilisés », « En vogue »…) n'est montrée par l'app qu'avec un compte claude.ai ; Slack, Supabase, HubSpot, Stripe ou les comptes Google n'acceptent pas la connexion automatique.
+
+### Tes propres connecteurs
+
+Le plus simple : écris **« ajoute le connecteur https://mcp.notion.com/mcp »**, dans l'app Claude, Claude Code, le terminal ou le panneau VS Code. FS-CLI teste le service, ouvre la connexion à ton compte dans le navigateur si besoin, et l'ajoute partout. Dans l'app, il apparaît dans **Plug-ins › Connecteurs** après la relance (Ctrl+Alt+R). En mode France Student, l'app n'a pas de champ pour ajouter un connecteur : c'est voulu par l'app, pas une limite de FS-CLI.
+
+Ou en commande :
+
+```
+fs-cli connecteur ajouter canva https://mcp.canva.com/mcp
+fs-cli connecteur liste
+fs-cli connecteur retirer canva
+```
+
+N'importe quel serveur MCP distant (adresse https). S'il demande une connexion à ton compte, la page s'ouvre dans ton navigateur. Le connecteur marche ensuite dans le terminal, le panneau VS Code et l'app Claude : en mode France Student, l'app n'a pas de bouton « connecteur personnalisé », FS-CLI l'y ajoute comme serveur local (« Dev local ») qui relaie vers le service, sans droits administrateur. Relance l'app pour le voir.
+
+### Tes connecteurs MCP pour tous les modèles, GPT compris
+
+```
+fs-cli connecteurs-gpt on                      # tous tes connecteurs actifs et approuvés
+fs-cli connecteurs-gpt on blender robloxstudio # seulement ceux-là
+fs-cli connecteurs-gpt statut
+fs-cli connecteurs-gpt off                     # les retire de France Student
+```
+
+France Student sait inscrire des serveurs MCP : ce sont alors des outils officiels de la plateforme, et GPT s'en sert sans refuser. FS-CLI expose tes connecteurs du PC par un tunnel Cloudflare protégé par un jeton secret, les inscrit sur ton compte (noms en `fscli-…`), et tient tout à jour : un connecteur activé plus tard est inscrit tout seul, la nouvelle adresse du tunnel est reportée à chaque démarrage. Avec l'app Claude, sa passerelle s'en occupe en arrière-plan ; sinon, laisse la fenêtre ouverte.
+
+- Il faut que France Student ait ouvert les serveurs MCP à ton compte (fonction en test : sinon la commande le dit, sans rien inscrire).
+- `cloudflared` (gratuit, sans compte) est installé par FS-CLI s'il manque : version officielle de Cloudflare sur GitHub, empreinte SHA-256 et (Windows) signature vérifiées avant tout lancement. Tu peux aussi l'installer toi-même : `winget install Cloudflare.cloudflared`, `brew install cloudflared`.
+- Chaque action qui exécute du code ou modifie quelque chose (`execute_blender_code`, `execute_luau`…) te demande ton accord dans une fenêtre, sur Windows et Mac ; sous Linux elle est refusée. `--sans-confirmation` l'enlève, à tes risques : un modèle pourrait alors exécuter du code sur ton PC sans te demander.
+- Ton PC doit être allumé, et les appels passent par Cloudflare et par le fournisseur du modèle.
 
 ---
 
@@ -404,7 +436,7 @@ Le moteur **natif** fonctionne avec les modèles Claude et GPT (pas Gemini). Si 
 | Thème | Commandes |
 |---|---|
 | Éditeur | `/vscode` (panneau de chat dans VS Code, Cursor, Windsurf, Antigravity) |
-| Conversation | `/usage` · `/goal <condition>` · `/plus-tard [heure] <demande>` · `/bug` · `/changes` · `/messages` · `/plan <demande>` · `/rewind` · `/doctor` · `/new` · `/resume` · `/rename <titre>` · `/export [fichier.md\|.html]` · `/btw <question>` · `/model` · `/effort <niveau>` · `/compact` · `/context` · `/quota` · `/chats` · `/clean` · `/undo` |
+| Conversation | `/usage` · `/goal <condition>` · `/plus-tard [heure] <demande>` · `/bug` · `/changes` · `/messages [off\|on]` · `/plan <demande>` · `/rewind` · `/doctor` · `/new` · `/resume` · `/rename <titre>` · `/export [fichier.md\|.html]` · `/importer <fichier.md>` · `/btw <question>` · `/model` · `/effort <niveau>` · `/compact` · `/context` · `/quota` · `/chats` · `/clean` · `/undo` |
 | Automatisation | `fs-cli -p "<demande>" --max-turns N` · `/webhook <url>` (POST JSON à la fin de chaque demande) |
 | Agents | `/team [-n N] [--pool] [--review] <tâche>` · `/teammode same\|pool` · `/parallel N` · `/workers <modèle>` · `/compare <question>` |
 | Projet | `/init` · `/cd` · `/target` · `/tree` · `/index` · `/project` · `/fr-project` |
