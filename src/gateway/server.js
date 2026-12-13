@@ -41,6 +41,7 @@ export function route(req) {
   if (p === '/v1/messages' && m === 'POST') return 'messages';
   if (p === '/v1/messages/count_tokens' && m === 'POST') return 'count_tokens';
   if (p === '/v1/models' && m === 'GET') return 'models';
+  if (p === '/fs-cli/pont' && m === 'POST') return 'pont';             // appel d'un connecteur de GPT transmis par l'hôte du tunnel
   return 'notfound';
 }
 
@@ -135,6 +136,7 @@ export async function handleHttp(req, res, { token, port = null, handlers = {}, 
     try { body = parseJsonBody(await readBody(req, maxBytes)); }
     catch (e) { return sendError(res, e.status || 400, e.type || 'invalid_request_error', e.message); }
     if (r === 'count_tokens') return handlers.count_tokens ? await handlers.count_tokens(req, res, body) : sendJson(res, 200, { input_tokens: estimateTokens(body) });
+    if (r === 'pont') return handlers.pont ? await handlers.pont(req, res, body) : sendJson(res, 404, { relayé: false });
     if (!handlers.messages) return sendError(res, 404, 'not_found_error', 'Route /v1/messages indisponible.');
     return await handlers.messages(req, res, body);
   } catch (e) {

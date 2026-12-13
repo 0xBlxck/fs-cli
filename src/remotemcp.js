@@ -66,12 +66,25 @@ export async function handleMcp(msg, d) {
     }
     if (msg.method === 'tools/call') {
       const tool = String(msg.params?.name || ''), args = msg.params?.arguments || {};
+      // une réponse de GPT est lue dans l'app : l'appel y part comme un vrai appel d'outil (carte, autorisation et exécution par
+      // l'app, gateway/mcpbridge.js) ; ni fenêtre de FS-CLI ni exécution ici
+      // d.bridge → Promise<résultat | null> (null : aucune app ne peut le montrer, repli ci-dessous)
+      const relayed = d.bridge ? await Promise.resolve(d.bridge(name, tool, args)).catch(() => null) : null;
+      if (relayed) {
+        d.log?.({ event: 'connecteurs-gpt', server: name, tool, relayé: 'app' });
+        return ok({ content: relayed.content, isError: !!relayed.isError });
+      }
       const info = d.confirm ? (await d.manager().listTools(name).catch(() => [])).find(t => t.name === tool) : null;
-      if (d.confirm && needsConfirm(tool, info?.annotations)) {
+      // « Toujours pour ce connecteur (1 h) » cliqué plus tôt : plus de fenêtre pour lui jusqu'à l'heure dite (d.trust : par tunnel,
+      // oublié à son arrêt). Vu le 13/12 : un humain dans Blender = plusieurs execute_blender_code, une fenêtre à chaque étape.
+      const now = (d.now || Date.now)();
+      const trusted = (d.trust?.get(name) || 0) > now;
+      if (d.confirm && !trusted && needsConfirm(tool, info?.annotations)) {
         const yes = await d.confirm({ server: name, tool, args }).catch(() => false);
         d.log?.({ event: 'connecteurs-gpt', server: name, tool, confirmé: yes });
+        if (yes === 'always') d.trust?.set(name, now + TRUST_MS);
         if (!yes) return ok({ content: [{ type: 'text', text: `Refusé sur le PC : l'utilisateur n'a pas autorisé ${tool}.` }], isError: true });
-      } else d.log?.({ event: 'connecteurs-gpt', server: name, tool });
+      } else d.log?.({ event: 'connecteurs-gpt', server: name, tool, ...(trusted ? { confirmé: 'toujours (1 h)' } : {}) });
       const r = await d.manager().callTool(name, tool, args, { timeoutMs: 600000 });
       const content = r.content?.length ? r.content : [{ type: 'text', text: r.text || r.error || '' }];
       return ok({ content, isError: !r.ok || !!r.isError, ...(r.structuredContent !== undefined ? { structuredContent: r.structuredContent } : {}) });
@@ -81,6 +94,8 @@ export async function handleMcp(msg, d) {
 }
 
 const LOGIN_NEEDED = /401|connexion à ton compte|unauthori[sz]ed|oauth/i;
+/** durée de « Toujours pour ce connecteur » dans la fenêtre de confirmation */
+export const TRUST_MS = 60 * 60_000;
 
 /**
  * Plusieurs connecteurs derrière un seul serveur MCP (extension « Mes connecteurs MCP » de l'app) : outils préfixés « nom__outil »
@@ -165,6 +180,7 @@ export function runMcpRelay(name, { manager, input = process.stdin, output = pro
  * → Promise<{ server, port, close() }>
  */
 export function startRemoteServer(d) {
+  const trust = new Map();                         // connecteur → autorisé sans fenêtre jusqu'à (« Toujours… ») ; oublié avec ce serveur
   const server = http.createServer((req, res) => {
     const send = (code, obj, headers = {}) => {
       res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'X-FS-CLI': 'connecteurs', ...headers });   // reconnu par waitReachable
@@ -184,7 +200,7 @@ export function startRemoteServer(d) {
       if (tooBig) return;
       let msg; try { msg = JSON.parse(body); } catch { return send(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON invalide' } }); }
       if (Array.isArray(msg)) return send(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'lots non pris en charge' } });
-      const out = await handleMcp(msg, { name, manager: d.manager, confirm: d.confirm, log: d.log });
+      const out = await handleMcp(msg, { name, manager: d.manager, confirm: d.confirm, log: d.log, trust, bridge: d.bridge });
       return out ? send(200, out) : send(202);                        // notification (initialized…) : rien à répondre
     });
   });
@@ -362,8 +378,9 @@ export const stateFile = home => path.join(home, 'connecteurs-gpt.json');
 export function readState(home) {
   // pid : l'hôte en marche (terminal ou passerelle de l'app). Il manquait (13/12) : « déjà en marche ? » ne voyait jamais rien et deux
   // hôtes inscrivaient chacun leur adresse pour le même connecteur
-  try { const j = JSON.parse(fs.readFileSync(stateFile(home), 'utf8')); return { enabled: !!j.enabled, token: String(j.token || ''), ids: j.ids || {}, url: j.url || null, noConfirm: j.noConfirm === true, only: Array.isArray(j.only) ? j.only : null, pid: Number(j.pid) || null, tunnelPid: Number(j.tunnelPid) || null, failed: Array.isArray(j.failed) ? j.failed : [] }; }
-  catch { return { enabled: false, token: '', ids: {}, url: null, noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [] }; }
+  // userOff : « fs-cli connecteurs-gpt off » tapé par l'utilisateur ; rien ne les rallume alors tout seul (gptconnect.js)
+  try { const j = JSON.parse(fs.readFileSync(stateFile(home), 'utf8')); return { enabled: !!j.enabled, token: String(j.token || ''), ids: j.ids || {}, url: j.url || null, noConfirm: j.noConfirm === true, only: Array.isArray(j.only) ? j.only : null, pid: Number(j.pid) || null, tunnelPid: Number(j.tunnelPid) || null, failed: Array.isArray(j.failed) ? j.failed : [], userOff: j.userOff === true }; }
+  catch { return { enabled: false, token: '', ids: {}, url: null, noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [], userOff: false }; }
 }
 export function writeState(home, st) {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -375,26 +392,65 @@ export const newToken = () => crypto.randomBytes(32).toString('base64url');
  * Confirmation sur le PC avant un outil qui agit : fenêtre Windows Oui/Non au premier plan (fermée seule = refus).
  * Mac : boîte de dialogue « Refuser / Autoriser ». Linux (pas de fenêtre fiable) : refus, l'outil n'est pas lancé.
  */
+/**
+ * Paramètres d'un outil lisibles dans la fenêtre de confirmation : le code (texte sur plusieurs lignes) sur de vraies lignes,
+ * pas en « \n » collés (vu le 13/12 avec execute_blender_code : illisible) ; long → coupé avec le nombre de lignes.
+ */
+export function previewArgs(args, { maxLines = 18, width = 90, max = 1100 } = {}) {
+  const parts = [];
+  for (const [k, v] of Object.entries(args && typeof args === 'object' ? args : {})) {
+    if (typeof v === 'string' && v.includes('\n')) {
+      const lines = v.replace(/\r\n/g, '\n').split('\n');
+      const shown = lines.slice(0, maxLines).map(l => (l.length > width ? l.slice(0, width - 1) + '…' : l));
+      parts.push(`${k} :\n${shown.join('\n')}${lines.length > maxLines ? `\n… (${lines.length} lignes en tout)` : ''}`);
+    } else parts.push(`${k} = ${(typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 200)}`);
+  }
+  const text = parts.join('\n') || '(sans paramètre)';
+  return text.length > max ? text.slice(0, max - 1) + '…' : text;
+}
+
+/**
+ * Fenêtre Windows de confirmation : le code dans une zone qui défile (police à chasse fixe), trois boutons. Refuser est le choix
+ * par défaut (Entrée, Échap, fenêtre fermée, délai dépassé). Codes de sortie : 6 autoriser, 10 toujours pour ce connecteur, 7 refus.
+ */
+export const WIN_CONFIRM_SCRIPT = [
+  'Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing',
+  '$f = New-Object Windows.Forms.Form; $f.Text = $env:FSCLI_TITRE; $f.TopMost = $true; $f.StartPosition = \'CenterScreen\'',
+  '$f.ClientSize = New-Object Drawing.Size(640, 420); $f.FormBorderStyle = \'FixedDialog\'; $f.MaximizeBox = $false; $f.MinimizeBox = $false',
+  '$t = New-Object Windows.Forms.TextBox; $t.Multiline = $true; $t.ReadOnly = $true; $t.ScrollBars = \'Both\'; $t.WordWrap = $false',
+  '$t.Font = New-Object Drawing.Font(\'Consolas\', 9); $t.Text = $env:FSCLI_TEXTE; $t.SetBounds(12, 12, 616, 350)',
+  '$a = New-Object Windows.Forms.Button; $a.Text = \'Autoriser\'; $a.SetBounds(12, 374, 150, 34); $a.DialogResult = \'Yes\'',
+  '$b = New-Object Windows.Forms.Button; $b.Text = $env:FSCLI_TOUJOURS; $b.SetBounds(170, 374, 300, 34); $b.DialogResult = \'Retry\'',
+  '$c = New-Object Windows.Forms.Button; $c.Text = \'Refuser\'; $c.SetBounds(478, 374, 150, 34); $c.DialogResult = \'No\'',
+  '$f.Controls.AddRange(@($t, $a, $b, $c)); $f.AcceptButton = $c; $f.CancelButton = $c; $f.Add_Shown({ $f.Activate(); $c.Focus() })',
+  '$k = New-Object Windows.Forms.Timer; $k.Interval = [int]$env:FSCLI_DELAI * 1000; $k.Add_Tick({ $f.DialogResult = \'No\'; $f.Close() }); $k.Start()',
+  '$r = $f.ShowDialog(); if ($r -eq \'Yes\') { exit 6 } elseif ($r -eq \'Retry\') { exit 10 } else { exit 7 }',
+].join('\n');
+
+/** → true (cette fois), 'always' (ce connecteur, 1 h), false (refus, fenêtre fermée, délai dépassé) */
 export function confirmOnPc({ server, tool, args }, { platform = process.platform, run = spawn, timeoutSec = 120 } = {}) {
-  const preview = JSON.stringify(args ?? {}).slice(0, 600);
+  const preview = previewArgs(args);
   const texte = `Un modèle France Student veut utiliser le connecteur « ${server} » de ton PC :\n\n${tool}\n${preview}\n\nAutoriser cette action ?`;
-  const env = { ...process.env, FSCLI_TEXTE: texte, FSCLI_TITRE: 'FS-CLI : action d\'un connecteur' };
+  const toujours = `Toujours pour ${String(server).slice(0, 24)} (1 h)`;
+  const delay = Number(timeoutSec) || 120;
   if (platform === 'darwin') {
+    const env = { ...process.env, FSCLI_TEXTE: texte, FSCLI_TITRE: 'FS-CLI : action d\'un connecteur', FSCLI_TOUJOURS: toujours };
     return new Promise(resolve => {
-      const child = run('osascript', ['-e', `display dialog (system attribute "FSCLI_TEXTE") with title (system attribute "FSCLI_TITRE") buttons {"Refuser", "Autoriser"} default button "Refuser" giving up after ${Number(timeoutSec) || 120}`],
+      const child = run('osascript', ['-e', `display dialog (system attribute "FSCLI_TEXTE") with title (system attribute "FSCLI_TITRE") buttons {"Refuser", (system attribute "FSCLI_TOUJOURS"), "Autoriser"} default button "Refuser" giving up after ${delay}`],
         { stdio: ['ignore', 'pipe', 'ignore'], env });
       let out = '';
       child.stdout?.on('data', b => { out += b; });
       child.on('error', () => resolve(false));
-      child.on('exit', () => resolve(/button returned:Autoriser/.test(out) && !/gave up:true/.test(out)));
+      child.on('exit', () => resolve(/gave up:true/.test(out) ? false : /button returned:Autoriser/.test(out) ? true : /button returned:Toujours/.test(out) ? 'always' : false));
     });
   }
   if (platform !== 'win32') return Promise.resolve(false);
+  // retours à la ligne Windows dans la zone de texte (sinon tout le code sur une ligne)
+  const env = { ...process.env, FSCLI_TEXTE: texte.replace(/\r?\n/g, '\r\n'), FSCLI_TITRE: 'FS-CLI : action d\'un connecteur', FSCLI_TOUJOURS: toujours, FSCLI_DELAI: String(delay) };
   return new Promise(resolve => {
-    const child = run('powershell.exe', ['-NoProfile', '-Command', `exit (New-Object -ComObject WScript.Shell).Popup($env:FSCLI_TEXTE, ${Number(timeoutSec) || 120}, $env:FSCLI_TITRE, 4 + 48 + 4096)`],
-      { windowsHide: true, stdio: 'ignore', env });
+    const child = run('powershell.exe', ['-NoProfile', '-STA', '-Command', WIN_CONFIRM_SCRIPT], { windowsHide: true, stdio: 'ignore', env });
     child.on('error', () => resolve(false));
-    child.on('exit', code => resolve(code === 6));                    // 6 = Oui ; Non, fermée ou délai dépassé = refus
+    child.on('exit', code => resolve(code === 6 ? true : code === 10 ? 'always' : false));   // fermée ou délai dépassé = refus
   });
 }
 
@@ -415,12 +471,13 @@ export async function runConnecteursGpt(d) {
   // jeton NEUF à chaque démarrage (France Student reçoit le nouveau à l'inscription) : un jeton qui aurait fuité ne sert plus
   const token = d.keepToken && st.token ? st.token : newToken();
   writeState(d.home, { ...readState(d.home), token });
-  // « fs-cli connecteurs-gpt on blender robloxstudio » : ceux-là seulement (sinon tous les connecteurs actifs et approuvés)
-  const pick = () => exposableServers(d.cwd).filter(n => !st.only?.length || st.only.some(o => o.toLowerCase() === n.toLowerCase()));
+  // « fs-cli connecteurs-gpt on blender robloxstudio » : ceux-là seulement (sinon tous les connecteurs actifs et approuvés).
+  // Liste relue à chaque fois : un connecteur demandé à GPT en cours de route s'y ajoute (gptconnect.js)
+  const pick = () => { const only = readState(d.home).only; return exposableServers(d.cwd).filter(n => !only?.length || only.some(o => o.toLowerCase() === n.toLowerCase())); };
   let servers = pick();
   const log = d.log || (() => {});
   const confirm = st.noConfirm ? async () => true : (d.confirm || confirmOnPc);
-  const srv = await startRemoteServer({ token, servers: () => servers, manager: d.manager, confirm, log });
+  const srv = await startRemoteServer({ token, servers: () => servers, manager: d.manager, confirm, log, bridge: d.bridge });
   let url = null, child = null, stopped = false, ids = st.ids || {}, lastFailed = 0;
   const sync = async () => {
     const r = await syncFsServers({ request: d.request, baseUrl: url, token, servers, state: { ids } });
@@ -474,5 +531,8 @@ export async function runConnecteursGpt(d) {
   return {
     url, servers, sync: first,
     stop: stopAll,
+    /** liste relue et inscriptions faites tout de suite (connecteur ajouté à la demande, sans attendre la minute) */
+    refresh: async () => { if (stopped) throw new Error('tunnel arrêté'); servers = pick(); return sync(); },
+    get stopped() { return stopped; },
   };
 }

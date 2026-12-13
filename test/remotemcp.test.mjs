@@ -92,7 +92,7 @@ test('inscriptions : créées, mises à jour (nouvelle adresse), coupées quand 
 test('état : jeton gardé en 0600 ; confirmation sur le PC : Windows Oui → oui, Linux → refus', async () => {
   const home = process.env.FS_CLI_HOME;
   R.writeState(home, { enabled: true, token: TOKEN, ids: { a: 'b' }, url: 'u', noConfirm: false });
-  assert.deepEqual(R.readState(home), { enabled: true, token: TOKEN, ids: { a: 'b' }, url: 'u', noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [] });
+  assert.deepEqual(R.readState(home), { enabled: true, token: TOKEN, ids: { a: 'b' }, url: 'u', noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [], userOff: false });
   if (process.platform !== 'win32') assert.equal(fs.statSync(R.stateFile(home)).mode & 0o777, 0o600);
   assert.ok(R.newToken().length >= 40);
   const yes = (cmd, args, opts) => { const c = new EventEmitter(); assert.match(opts.env.FSCLI_TEXTE, /execute_luau/); setImmediate(() => c.emit('exit', 6)); return c; };
@@ -227,4 +227,38 @@ test('(13/12) accord sur le PC selon ce que le connecteur DÉCLARE (annotations 
     await run.stop();
   }
   assert.ok(tokens[0] && tokens[1] && tokens[0] !== tokens[1], 'jeton différent à chaque démarrage');
+});
+
+test('fenêtre de confirmation : code sur de vraies lignes (plus de « \\n » collés), coupé s\'il est long, autres paramètres sur une ligne', async () => {
+  const R = await import('../src/remotemcp.js');
+  const code = ['import bpy', 'bpy.ops.object.select_all(action="SELECT")', 'bpy.ops.object.delete()', ...Array.from({ length: 30 }, (_, i) => `x${i} = ${i}`)].join('\n');
+  const p = R.previewArgs({ code, user_intent: 'générer un humain' });
+  assert.match(p, /^code :\nimport bpy\nbpy\.ops\.object\.select_all\(action="SELECT"\)\nbpy\.ops\.object\.delete\(\)\n/);
+  assert.doesNotMatch(p, /\\n/);
+  assert.match(p, /… \(33 lignes en tout\)\nuser_intent = générer un humain$/);
+  assert.equal(R.previewArgs({}), '(sans paramètre)');
+  assert.equal(R.previewArgs({ n: 3, o: { a: 1 } }), 'n = 3\no = {"a":1}');
+});
+
+test('confirmation : « Toujours pour <connecteur> (1 h) » → plus de fenêtre pour lui pendant 1 h, puis de nouveau ; refus et délai dépassé = refus', async () => {
+  const R = await import('../src/remotemcp.js');
+  const { EventEmitter } = await import('node:events');
+  const win = code => (cmd, args, opts) => { const c = new EventEmitter(); assert.match(opts.env.FSCLI_TOUJOURS, /^Toujours pour blender \(1 h\)$/); assert.match(opts.env.FSCLI_TEXTE, /\r\n/); setImmediate(() => c.emit('exit', code)); return c; };
+  assert.equal(await R.confirmOnPc({ server: 'blender', tool: 'execute_blender_code', args: { code: 'a\nb' } }, { platform: 'win32', run: win(10) }), 'always');
+  assert.equal(await R.confirmOnPc({ server: 'blender', tool: 'execute_blender_code', args: {} }, { platform: 'win32', run: win(7) }), false);
+  const mac = out => () => { const c = new EventEmitter(); c.stdout = new EventEmitter(); setImmediate(() => { c.stdout.emit('data', out); c.emit('exit', 0); }); return c; };
+  assert.equal(await R.confirmOnPc({ server: 'blender', tool: 't', args: {} }, { platform: 'darwin', run: mac('button returned:Toujours pour blender (1 h), gave up:false') }), 'always');
+  assert.equal(await R.confirmOnPc({ server: 'blender', tool: 't', args: {} }, { platform: 'darwin', run: mac('button returned:, gave up:true') }), false);
+  // le serveur MCP : une seule fenêtre, puis plus rien pour ce connecteur jusqu'à l'expiration
+  let asked = 0, t = 1_000_000;
+  const trust = new Map();
+  const manager = () => ({ listTools: async () => [{ name: 'execute_blender_code' }], callTool: async () => ({ ok: true, content: [{ type: 'text', text: 'fait' }] }) });
+  const d = { name: 'blender', manager, trust, now: () => t, confirm: async () => { asked++; return 'always'; } };
+  const call = () => R.handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'execute_blender_code', arguments: { code: 'x' } } }, d);
+  assert.equal((await call()).result.isError, false);
+  assert.equal((await call()).result.isError, false);
+  assert.equal(asked, 1, 'une seule fenêtre pendant l\'heure');
+  t += R.TRUST_MS + 1;
+  await call();
+  assert.equal(asked, 2, 'une heure plus tard : de nouveau demandé');
 });

@@ -298,7 +298,7 @@ Ce que tu obtiens :
 4. **L'app ne relit ses conversations qu'à son démarrage** : une conversation créée ailleurs apparaît à la prochaine ouverture (ou `Ctrl+Alt+R`).
 5. **Les commandes de l'app sont des skills** : tape `/fs-modele`, pas `/fs:modele`.
 6. **Mode « Auto » de l'app : les commandes sont bloquées** (sa vérification de sécurité ne passe pas par France Student). Choisis « Demander les autorisations » ; pour un outil qui revient souvent, autorise-le une fois pour toutes.
-7. **Les modèles GPT de France Student refusent les connecteurs MCP de l'app** (Blender, Roblox Studio…) : c'est une règle du site. Pour eux, prends un modèle Claude, ou utilise `fs-cli connecteurs-gpt` (ci-dessous). Une conversation France Student n'a qu'un seul historique, quel que soit le modèle, et le modèle relit les refus passés à chaque message (Claude s'aligne alors sur ceux de GPT). Quand une conversation contient un refus des outils et que tu redemandes, elle continue dans l'app mais son fil France Student repart à neuf (résumé en tête, sans les refus ; sur le site, c'est une nouvelle conversation). Deux fois au plus par conversation.
+7. **Les modèles GPT de France Student refusent les connecteurs MCP de l'app** (Blender, Roblox Studio…) : c'est une règle du site. FS-CLI les leur branche tout seul par la voie officielle de France Student (ci-dessous) : demande simplement « avec blender… », rien à taper. Une conversation France Student n'a qu'un seul historique, quel que soit le modèle, et le modèle relit les refus passés à chaque message (Claude s'aligne alors sur ceux de GPT). Quand une conversation contient un refus des outils et que tu redemandes, elle continue dans l'app mais son fil France Student repart à neuf (résumé en tête, sans les refus ; sur le site, c'est une nouvelle conversation). Deux fois au plus par conversation.
 
 8. **Connecteurs de l'app** : ceux de l'annuaire officiel que l'app sait connecter sans compte claude.ai, prêts à brancher dans Plug-ins › Connecteurs : Notion, Linear, Sentry, Canva, Atlassian, Figma, Vercel, PayPal, Wix, Intercom, Hugging Face, Netlify, Cloudflare, ClickUp. La page de l'annuaire elle-même (« Les plus utilisés », « En vogue »…) n'est montrée par l'app qu'avec un compte claude.ai ; Slack, Supabase, HubSpot, Stripe ou les comptes Google n'acceptent pas la connexion automatique.
 
@@ -318,6 +318,8 @@ N'importe quel serveur MCP distant (adresse https). S'il demande une connexion �
 
 ### Tes connecteurs MCP pour tous les modèles, GPT compris
 
+Rien à faire : quand tu nommes un connecteur de ton PC (« avec blender, crée un cube rouge ») avec un modèle GPT, FS-CLI le lui branche tout seul, dans l'app Claude, Claude Code ou le terminal. Les commandes servent seulement à régler ou couper :
+
 ```
 fs-cli connecteurs-gpt on                      # tous tes connecteurs actifs et approuvés
 fs-cli connecteurs-gpt on blender robloxstudio # seulement ceux-là
@@ -329,7 +331,9 @@ France Student sait inscrire des serveurs MCP : ce sont alors des outils officie
 
 - Il faut que France Student ait ouvert les serveurs MCP à ton compte (fonction en test : sinon la commande le dit, sans rien inscrire).
 - `cloudflared` (gratuit, sans compte) est installé par FS-CLI s'il manque : version officielle de Cloudflare sur GitHub, empreinte SHA-256 et (Windows) signature vérifiées avant tout lancement. Tu peux aussi l'installer toi-même : `winget install Cloudflare.cloudflared`, `brew install cloudflared`.
-- Chaque action qui exécute du code ou modifie quelque chose (`execute_blender_code`, `execute_luau`…) te demande ton accord dans une fenêtre, sur Windows et Mac ; sous Linux elle est refusée. `--sans-confirmation` l'enlève, à tes risques : un modèle pourrait alors exécuter du code sur ton PC sans te demander.
+- Dans l'app Claude et Claude Code, chaque action de GPT s'affiche en direct comme une vraie carte d'outil, avec la demande d'autorisation de l'app, exactement comme avec un modèle Claude : c'est l'app qui l'exécute.
+- Sans app ni Claude Code ouverts (terminal seul), une action qui exécute du code ou modifie quelque chose (`execute_blender_code`, `execute_luau`…) te demande ton accord dans une fenêtre qui montre le code, sur Windows et Mac (« Toujours pour ce connecteur » pendant 1 h) ; sous Linux elle est refusée. `--sans-confirmation` l'enlève, à tes risques : un modèle pourrait alors exécuter du code sur ton PC sans te demander.
+- `fs-cli connecteurs-gpt off` coupe tout, et reste coupé tant que tu ne remets pas `on`.
 - Ton PC doit être allumé, et les appels passent par Cloudflare et par le fournisseur du modèle.
 
 ---

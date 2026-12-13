@@ -2316,6 +2316,87 @@ test('(13/12, vérifié en vrai) GPT dans l\'app et connecteur INSCRIT sur Franc
   assert.match(r3.sse.text, /^\(Le connecteur blender n'est pas encore joignable par France Student \(adresse du tunnel en cours d'inscription, nouvel essai chaque minute\)/);
 });
 
+test('(13/12) GPT + connecteur du PC pas encore branché : branché tout seul (plus de « lance fs-cli connecteurs-gpt on »), où on en est dans la réflexion ; sinon raison claire', async t => {
+  const fsm = await import('node:fs');
+  const home = process.env.FS_CLI_HOME;
+  const f = path.join(home, 'claude-app', 'model-aliases.json'), st = path.join(home, 'connecteurs-gpt.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  fsm.rmSync(st, { force: true });
+  t.after(() => { fsm.rmSync(f, { force: true }); fsm.rmSync(st, { force: true }); });
+  const tools = [...structuredClone(BASE.body.tools || []),
+    { name: 'mcp__blender__get_objects_summary', description: 'Liste les objets de la scène Blender.', input_schema: { type: 'object', properties: {} } }];
+  const a = await setup(t, { turns: ['Camera, Cube, Light.'] });
+  const asked = [];
+  a.fake.deps.gptConnectors = async (names, { step }) => { asked.push(names); step('Connecteur blender : je le rends joignable par GPT…\n'); return { ok: true, servers: names }; };
+  const r1 = await call(a.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.deepEqual(asked, [['blender']]);
+  assert.equal(r1.sse.text, 'Camera, Cube, Light.', 'aucune commande à taper, la demande part vers GPT');
+  assert.match(r1.sse.thinking, /je le rends joignable par GPT[\s\S]*Connecteur blender : prêt pour GPT/);
+  assert.equal(a.fake.sent.length, 1);
+  // connecteur de l'app (en ligne) ou coupé par l'utilisateur : rien de branché, raison dite, la demande part quand même
+  for (const [reason, re] of [['absent', /n'est pas un connecteur de ton PC que FS-CLI peut ouvrir à GPT/], ['off', /Tu as coupé les connecteurs du PC pour GPT/]]) {
+    const b = await setup(t, { turns: ['…'] });
+    b.fake.deps.gptConnectors = async names => ({ ok: false, reason, servers: names });
+    const r = await call(b.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools }, session: `sess-${reason}` }));
+    assert.match(r.sse.text, re);
+    assert.doesNotMatch(r.sse.text, /lance « fs-cli connecteurs-gpt on blender »/);
+  }
+});
+
+test('(13/12) pont : GPT appelle Blender par le tunnel → VRAIE carte d\'outil dans l\'app (autorisation et exécution par l\'app), résultat rendu à GPT, suite de la réponse ; aucun nouvel envoi (I2)', async t => {
+  const fsm = await import('node:fs');
+  const MB = await import('../src/gateway/mcpbridge.js');
+  MB.reset();
+  const home = process.env.FS_CLI_HOME;
+  const f = path.join(home, 'claude-app', 'model-aliases.json');
+  fsm.mkdirSync(path.dirname(f), { recursive: true });
+  fsm.writeFileSync(f, JSON.stringify({ 'claude-fs-sol-6-2': -1004 }));
+  t.after(() => { fsm.rmSync(f, { force: true }); MB.reset(); });
+  const TOOL = { name: 'mcp__blender__execute_blender_code', description: 'Exécute du Python dans Blender.', input_schema: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] } };
+  const tools = [...structuredClone(BASE.body.tools || []), TOOL];
+  const { fake, gw } = await setup(t, { turns: ['jamais'] });
+  let tunnelCall = null, posts = 0;
+  // France Student : GPT écrit, puis appelle Blender par le tunnel et ATTEND le résultat (le flux reste ouvert)
+  fake.deps.stream = async opts => {
+    posts++;
+    opts.onAccepted?.(); opts.onChat?.('chat-pont'); opts.onUserMessageId?.('u-1');
+    opts.onEventId?.('1'); opts.onText?.('Je crée l\'humain dans Blender. ');
+    tunnelCall = MB.call('blender', 'execute_blender_code', { code: 'import bpy' });
+    assert.ok(tunnelCall, 'une réponse de GPT est lue : l\'appel part vers l\'app');
+    return new Promise((res, rej) => {
+      const cut = () => rej(Object.assign(new Error('détaché'), { name: 'DetachError', detached: true, accepted: true }));
+      if (opts.detach?.aborted) cut(); else opts.detach?.addEventListener('abort', cut, { once: true });
+    });
+  };
+  const resumed = [];
+  fake.deps.resume = async (chatId, last, h) => { resumed.push([chatId, last]); h.onEventId?.('9'); h.onText?.('Voilà ton humain réaliste.'); return { text: 'Voilà ton humain réaliste.', toolCalls: [], usage: null, documents: [] }; };
+  const ask = user('génère un humain réaliste');
+  const r1 = await call(gw, ccReq([ask], { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.equal(r1.sse.text, 'Je crée l\'humain dans Blender. ');
+  assert.deepEqual(r1.sse.toolUses.map(u => [u.name, u.input]), [[TOOL.name, { code: 'import bpy' }]], 'vraie carte d\'outil de l\'app');
+  // l'app a exécuté l'outil (après son autorisation) : résultat renvoyé dans la requête suivante
+  const res = { role: 'user', content: [{ type: 'tool_result', tool_use_id: r1.sse.toolUses[0].id, content: [{ type: 'text', text: 'Humain créé (12 objets).' }] }] };
+  const r2 = await call(gw, ccReq([ask, asst(r1), res], { model: 'claude-fs-sol-6-2', body: { tools } }));
+  assert.deepEqual(await tunnelCall, { content: [{ type: 'text', text: 'Humain créé (12 objets).' }], isError: false }, 'résultat rendu à GPT par le tunnel');
+  assert.equal(r2.sse.text, 'Voilà ton humain réaliste.');
+  assert.deepEqual(resumed, [['chat-pont', '1']], 'rattachement à la suite de la génération');
+  assert.equal(posts, 1, 'aucun nouvel envoi à France Student (I2)');
+});
+
+test('(13/12) pont : outil absent de l\'app → aucun relais (FS-CLI l\'exécute comme avant) ; interrompu dans l\'app → GPT l\'apprend', async t => {
+  const MB = await import('../src/gateway/mcpbridge.js');
+  MB.reset();
+  assert.equal(MB.appToolFor([{ name: 'mcp__Blender_MCP__execute_blender_code' }], 'blender', 'execute_blender_code'), 'mcp__Blender_MCP__execute_blender_code', 'serveur nommé autrement dans l\'app : outil unique retrouvé');
+  assert.equal(MB.appToolFor([{ name: 'Read' }], 'blender', 'execute_blender_code'), null);
+  assert.equal(MB.call('blender', 'execute_blender_code', {}), null, 'aucune réponse de GPT lue : pas de relais');
+  const p = MB.wait('id-1');
+  assert.equal(MB.answer('id-1', { content: [{ type: 'text', text: 'Interrompu' }], isError: true }), true);
+  assert.equal((await p).isError, true);
+  assert.equal(MB.answer('id-1', {}), false, 'plus personne n\'attend');
+  assert.deepEqual(MB.toMcpResult({ content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAA' } }], is_error: false }), { content: [{ type: 'image', data: 'AAA', mimeType: 'image/png' }], isError: false });
+});
+
 test('(13/12, vu en vrai) app avec outils différés : « avec canva… » → ToolSearch lancé par la passerelle, puis la demande part avec les outils Canva chargés', async t => {
   const REM = '<system-reminder>\nThe following deferred tools are now available via ToolSearch. Their schemas are NOT loaded — use ToolSearch:\nmcp__Canva__generate-design\n\n</system-reminder>';
   const SEARCH = { name: 'ToolSearch', description: 'Fetches deferred tools.', input_schema: { type: 'object', properties: { query: { type: 'string' }, max_results: { type: 'number' } }, required: ['query'] } };

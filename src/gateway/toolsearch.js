@@ -42,7 +42,8 @@ export function deferredInfo(messages) {
  * Recherches à faire avant d'envoyer la demande → [{ key, query, max }] (vide si rien) :
  * - un connecteur nommé dans la demande dont les outils sont différés (ou dont le serveur se connecte encore) ;
  * - le panneau des tâches et le menu à choix, s'ils sont différés (une fois par conversation).
- * done : clés déjà cherchées dans cette conversation. connectors : false pour GPT (il ne pilote pas les connecteurs du PC).
+ * done : clés déjà cherchées dans cette conversation. connectors : false pour ne charger que les outils de l'app (GPT aussi charge
+ * les connecteurs depuis le pont : ses appels y deviennent de vraies cartes d'outil, gateway/mcpbridge.js).
  */
 export function searchPlan({ messages, tools, text, done = [], connectors = true }) {
   const list = Array.isArray(tools) ? tools : [];

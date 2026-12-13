@@ -147,15 +147,16 @@ if (sub === 'connecteurs-gpt') {
   }
   if (action === 'off') {
     const done = await R.disableFsServers({ request: api.requestJson, state: st });
-    R.writeState(HOME_DIR, { ...st, enabled: false, pid: null });
-    say(`Coupé : ${done.length ? done.join(', ') : 'aucun connecteur'} désactivé(s) sur France Student. Les modèles n'y ont plus accès.`);
+    // userOff : coupé par toi, rien ne les rallume tout seul quand un modèle GPT demande un connecteur (« on » pour revenir)
+    R.writeState(HOME_DIR, { ...st, enabled: false, pid: null, userOff: true });
+    say(`Coupé : ${done.length ? done.join(', ') : 'aucun connecteur'} désactivé(s) sur France Student. Les modèles n'y ont plus accès, et ils ne seront plus rebranchés tout seuls (fs-cli connecteurs-gpt on pour revenir).`);
     process.exit(0);
   }
   if (action !== 'on') { process.stderr.write('Usage : fs-cli connecteurs-gpt [on [connecteur…] [--sans-confirmation] | off | statut]\n'); process.exit(1); }
   const noConfirm = process.argv.includes('--sans-confirmation');
   const only = process.argv.slice(4).filter(a => !a.startsWith('--'));   // connecteurs choisis ; rien = tous les actifs et approuvés
   if (alive(st.pid)) { say(`Déjà en marche (processus ${st.pid})${st.url ? ` · ${st.url}` : ''}. « fs-cli connecteurs-gpt statut » pour le détail.`); process.exit(0); }
-  R.writeState(HOME_DIR, { ...st, enabled: true, noConfirm, only: only.length ? only : null });   // jeton : neuf à chaque démarrage (runConnecteursGpt)
+  R.writeState(HOME_DIR, { ...st, enabled: true, noConfirm, only: only.length ? only : null, userOff: false });   // jeton : neuf à chaque démarrage (runConnecteursGpt)
   const { McpManager } = await import('./src/mcp.js');
   const os = await import('node:os');
   const mgr = new McpManager({ cwd: os.homedir() });
@@ -1643,7 +1644,19 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
       const skillsOk = !isOpenAiModel(S) || /\b(skills?|guides?)\b/i.test(own);   // own : pas le code sélectionné dans l'éditeur
       const cat = skillsOk ? skillIndex(discoverSkills(S.cwd), S.cwd) : null;
       if (cat && cat.sig !== S.skillsCatSig) { message += '\n\n' + cat.text; S.skillsCatSig = cat.sig; println(c.dim(`  ＋ ${cat.count} skills disponibles (liste ouverte par le modèle si besoin)`)); }
-      for (const name of mentionedServers(S.cwd, own)) {               // « à l'aide du mcp leboncoin » → ses outils sont joints à la demande
+      const named = mentionedServers(S.cwd, own);
+      // GPT refuse de lancer un programme du PC (fs-mcp) : ses connecteurs lui sont branchés officiellement par France Student
+      // (tunnel sécurisé + inscription, gptconnect.js), tout seuls, sans commande à taper ni outils joints au message
+      if (named.length && cfg.engine === 'native' && isOpenAiModel(S)) {
+        const G = await import('./src/gptconnect.js');
+        const { HOME_DIR } = await import('./src/config.js');
+        const api = await import('./src/api.js');
+        ui.spinner.start(`connecteur ${named.join(', ')} : branchement pour GPT…`);
+        const r = await G.enableFor(named, { home: HOME_DIR, request: api.requestJson }).catch(e => ({ ok: false, reason: 'erreur', error: e.message }));
+        ui.spinner.stop();
+        if (r.ok) println(c.dim(`  ＋ connecteur ${r.servers.join(', ')} branché pour GPT (tunnel sécurisé ; fs-cli connecteurs-gpt off pour couper)`));
+        else println(c.yellow(`  ${({ off: 'connecteurs coupés pour GPT (fs-cli connecteurs-gpt on pour les rebrancher)', absent: `${named.join(', ')} : connecteur que FS-CLI ne peut pas ouvrir à GPT`, compte: 'serveurs MCP fermés sur ton compte France Student', attente: 'connecteur pas encore joignable par France Student, réessaie dans une minute' })[r.reason] || `branchement impossible : ${r.error || 'erreur'}`} · un modèle Claude (/model) s'en sert directement`));
+      } else for (const name of named) {                                 // « à l'aide du mcp leboncoin » → ses outils sont joints à la demande
         const brief = await serverBrief(S, name, { signal: turnAbort.signal, ask });
         if (brief && !alreadySent('mcp', name + '|' + hashOf(brief))) { message = `${brief}\n\n${message}`; println(c.dim(`  ＋ outils MCP joints : ${name}`)); }   // avant la demande : plus visible
       }
@@ -2309,6 +2322,8 @@ async function shutdown(code = 0, { quiet = false } = {}) {
   saveSession();
   for (const j of listJobs()) if (j.status === 'running') stopJob(j.id);   // serveurs lancés en arrière-plan : arrêtés avec la session (sinon cachés et oubliés)
   try { await Promise.race([getMcp(S.cwd).closeAll(), new Promise(r => setTimeout(r, 2000))]); } catch {}
+  // tunnel des connecteurs pour GPT ouvert par CETTE session : fermé avec elle (la passerelle de l'app le reprend à son démarrage)
+  try { const { HOME_DIR } = await import('./src/config.js'); await (await import('./src/gptconnect.js')).release(HOME_DIR); } catch {}
   try { input.stop(); } catch {}
   if (!quiet) console.log(c.dim('  à bientôt'));
   await new Promise(r => setTimeout(r, 150));                      // laisse les connexions réseau finir de se fermer

@@ -347,7 +347,7 @@ export function announcement(version) {
     body: [
       'Cette app utilise maintenant ton abonnement France Student, grâce à FS-CLI.',
       '',
-      'Modèles : le sélecteur propose les modèles de ton compte, Claude, GPT et Ministral. Les modèles GPT refusent les connecteurs (Blender, Roblox…) : pour eux, prends un modèle Claude.',
+      'Modèles : le sélecteur propose les modèles de ton compte, Claude, GPT et Ministral. Les connecteurs de ton PC (Blender, Roblox…) marchent aussi avec GPT : FS-CLI les lui branche tout seul la première fois que tu les demandes.',
       '',
       'Tes conversations France Student restent séparées de cette app. Pour en continuer une ici, tape /fs-conversations dans une session et choisis-la.',
       '',
@@ -381,7 +381,9 @@ export function managedSettings({ version, statusLauncher, connectors = REMOTE_C
     // outils des connecteurs : 10 min au lieu de 60 s (l'app coupait Blender, Roblox Studio, un rendu ou un script long ;
     // réglage officiel du mode tiers, 60 à 3600 s)
     mcpToolTimeoutSec: JSON.stringify(600),
-    // extensions de bureau (.mcpb) : ajouter soi-même un connecteur local en un clic, comme dans l'app officielle
+    // extensions de bureau (.mcpb) : réglage posé, mais en mode tiers l'app n'en laisse PAS installer (bouton réservé aux
+    // organisations à console d'administration, hasOrgPolicyBackend, vérifié dans l'app 19.9903 le 13/12) ; gardé pour le jour
+    // où l'app l'ouvrira. Ajouter un connecteur : « ajoute le connecteur https://… » (connectors.js)
     isDesktopExtensionEnabled: JSON.stringify(true),
     ...(claudeModels.length ? { inferenceModels: JSON.stringify(claudeModels) } : {}),
   };

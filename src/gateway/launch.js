@@ -535,6 +535,8 @@ export async function realDeps() {
       conf.setToken(t);
       return true;
     },
+    /** connecteurs du PC demandés à un modèle GPT : branchés tout seuls (tunnel, inscription ; gptconnect.js) → { ok, reason?… } */
+    gptConnectors: async (names, { step, log } = {}) => (await import('../gptconnect.js')).enableFor(names, { home: HOME_DIR, request: api.requestJson, step, log }),
   };
   d.quota = () => quotaState(d);
   return d;
@@ -703,6 +705,7 @@ export async function runClaude(argv, io = {}) {
     child.once('error', e => { log.line({ event: 'spawn_error', message: String(e?.message || e) }); h.err(`Impossible de lancer Claude Code : ${e?.message || e}\n`); end(1); });
   });
   try { await gw.close(); } catch {}
+  try { await (await import('../gptconnect.js')).release(HOME_DIR); } catch {}   // tunnel des connecteurs pour GPT ouvert par cette session
   // le fichier de réglages de CE processus contient le jeton de la passerelle, désormais fermée : on ne le laisse pas traîner
   if (settings) { try { fs.unlinkSync(settings); } catch {} }
   let made = q.created;
@@ -810,12 +813,11 @@ export async function runGatewayCmd(argv, io = {}) {
           const RM = await import('../remotemcp.js');
           const rst = RM.readState(HOME_DIR);
           let other = false; try { other = !!rst.pid && rst.pid !== process.pid && process.kill(rst.pid, 0); } catch {}
-          if (rst.enabled && !other) {
-            const { McpManager } = await import('../mcp.js');
-            const os = await import('node:os');
-            const mgr = new McpManager({ cwd: os.homedir() });
-            RM.runConnecteursGpt({ home: HOME_DIR, cwd: os.homedir(), request: api.requestJson, manager: () => mgr, log: o2 => file.line(o2) })
-              .then(r => { RM.writeState(HOME_DIR, { ...RM.readState(HOME_DIR), pid: process.pid }); stopRemote = () => { r.stop().catch(() => {}); mgr.closeAll().catch(() => {}); }; })
+          // hébergement unique du processus (gptconnect.js) : aussi celui qu'utilise un connecteur demandé à GPT en cours de route
+          const G = await import('../gptconnect.js');
+          stopRemote = () => { G.stopHost().catch(() => {}); };
+          if (rst.enabled && !rst.userOff && !other) {
+            G.startHost({ home: HOME_DIR, request: api.requestJson, log: o2 => file.line(o2) })
               .catch(e => file.line({ event: 'connecteurs-gpt', erreur: e.code === 'NO_TUNNEL' ? 'cloudflared introuvable' : e.message }));
           }
         } catch (e) { file.line({ event: 'connecteurs-gpt', erreur: e.message }); }
@@ -845,6 +847,7 @@ export async function runGatewayCmd(argv, io = {}) {
       stopping = true;
       try { stopSync?.(); } catch {}
       try { await gw.close(); } catch {}
+      try { await (await import('../gptconnect.js')).release(HOME_DIR); } catch {}   // tunnel des connecteurs pour GPT (cloudflared ne survit pas)
       try { file.close(); } catch {}
       resolve(h.exit(0));
     };

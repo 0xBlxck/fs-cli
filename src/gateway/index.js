@@ -24,6 +24,7 @@ import { decodeId } from './ids.js';
 import { fsCommand, pickChats, chatLine, isChatId, pickLabel, pickAnswer, chatDetails, displayTitle } from './fschats.js';
 import { synthId } from './ids.js';
 import { searchPlan, SEARCH_TOOL } from './toolsearch.js';
+import * as MB from './mcpbridge.js';
 import { connectorRequest } from '../connectors.js';
 import { textCleaner } from '../native.js';
 import { needsWeb, webFor } from '../webneed.js';
@@ -48,9 +49,15 @@ async function addConnectorHere(name, url, { out } = {}) {
   } finally { await mgr.closeAll().catch(() => {}); }
 }
 
-export const gptMcpNote = (servers, { stopped = false } = {}) => {
+export const gptMcpNote = (servers, { stopped = false, reason = null, error = null } = {}) => {
   const list = servers.join(', '), many = servers.length > 1;
-  if (stopped === 'pending') return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'ne sont' : 'n\'est'} pas encore joignable${many ? 's' : ''} par France Student (adresse du tunnel en cours d'inscription, nouvel essai chaque minute) : GPT ne pourra pas ${many ? 'les' : 'le'} utiliser pour cette demande. Réessaie dans une minute.)`;
+  const claude = 'choisis un modèle Claude en bas à droite';
+  // branchement automatique pour GPT impossible (gptconnect.enableFor) : pourquoi, et quoi faire
+  if (reason === 'off') return `(Tu as coupé les connecteurs du PC pour GPT (fs-cli connecteurs-gpt off) : GPT ne peut pas utiliser ${list}. Lance « fs-cli connecteurs-gpt on » pour les rebrancher, ou ${claude}.)`;
+  if (reason === 'absent') return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'ne sont' : 'n\'est'} pas ${many ? 'des connecteurs' : 'un connecteur'} de ton PC que FS-CLI peut ouvrir à GPT (connecteur en ligne de l'app, ou pas encore approuvé : /mcp dans le terminal FS-CLI). Pour ${many ? 'les' : 'l\''}utiliser maintenant, ${claude}.)`;
+  if (reason === 'compte') return `(France Student n'a pas ouvert les serveurs MCP sur ton compte : GPT ne peut pas utiliser ${list}. ${claude[0].toUpperCase() + claude.slice(1)}.)`;
+  if (reason === 'erreur') return `(Impossible de rendre ${list} joignable par GPT${error ? ` : ${String(error).slice(0, 160)}` : ''}. Réessaie, ou ${claude}.)`;
+  if (stopped === 'pending' || reason === 'attente') return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'ne sont' : 'n\'est'} pas encore joignable${many ? 's' : ''} par France Student (adresse du tunnel en cours d'inscription, nouvel essai chaque minute) : GPT ne pourra pas ${many ? 'les' : 'le'} utiliser pour cette demande. Réessaie dans une minute.)`;
   if (stopped) return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'sont inscrits' : 'est inscrit'} pour GPT sur France Student, mais le tunnel de FS-CLI est coupé : lance « fs-cli connecteurs-gpt on » dans un terminal, sinon GPT ne pourra pas ${many ? 'les' : 'le'} joindre.)`;
   return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'sont' : 'est'} sur ton PC : les modèles GPT ne peuvent s'en servir qu'une fois ${many ? 'inscrits' : 'inscrit'} sur France Student. Lance « fs-cli connecteurs-gpt on ${servers.join(' ')} » dans un terminal, ou choisis un modèle Claude en bas à droite.)`;
 };
@@ -759,7 +766,8 @@ export function createGateway(deps, opts = {}) {
         if (last) last.text = text; else delta.userTurns.push({ role: 'user', text, results: [], notes: [], images: [] });
       }
     } else if (cls.kind === 'main' && u.text && !u.results.length) {
-      const plan = searchPlan({ messages: body.messages, tools, text: u.text, done: conv.searched || [], connectors: agent?.provider !== 'openai' });
+      // GPT aussi : ses appels de connecteur passent par l'app (pont, mcpbridge.js), qui doit avoir chargé l'outil pour en faire une carte
+      const plan = searchPlan({ messages: body.messages, tools, text: u.text, done: conv.searched || [], connectors: true });
       if (plan.length) {
         const uses = plan.map(p => ({ id: synthId('search'), name: SEARCH_TOOL, input: { query: p.query, max_results: p.max } }));
         conv.searched = [...(conv.searched || []), ...plan.map(p => p.key)];
@@ -837,6 +845,23 @@ export function createGateway(deps, opts = {}) {
       log: line, debug, onDisabled: () => { disabled = true; },
       toolCtx: { env, tools, sessionId: cls.sessionId, fsExists: deps.fsExists, fsStat: deps.fsStat, uploadFile: deps.uploadFile } };
 
+    // pont des connecteurs de GPT (mcpbridge.js) : l'app a exécuté l'appel relayé (carte, autorisation de l'app) → son résultat
+    // repart vers GPT par le tunnel, puis on se rattache à la suite de la génération, dans le même chat (rien n'est renvoyé, I2)
+    if (conv.fs.state === 'bridged' && conv.fs.bridge) {
+      const b = conv.fs.bridge;
+      const res = u.results.find(r => r.id === b.ccId);
+      conv.fs.bridge = null;
+      conv.fs.synthetic = [];
+      if (res) {
+        const delivered = MB.answer(b.ccId, MB.toMcpResult(res));
+        line({ event: 'pont', résultat: b.tool, rendu: delivered, ...(res.is_error ? { erreur: true } : {}) });
+        conv.fs.state = 'inflight';
+        return finishTurn(conv, await runFsTurn(conv, null, reply, ctxBase), env, u, shellTool);
+      }
+      // interrompu dans l'app (Échap, autre message) : GPT apprend que l'outil n'a pas tourné ; le chat est revérifié avant l'envoi
+      MB.answer(b.ccId, { content: [{ type: 'text', text: 'Interrompu par l\'utilisateur dans l\'app : l\'outil n\'a pas été exécuté.' }], isError: true });
+      conv.fs.state = 'uncertain';
+    }
     if (kind === 'resume') {
       conv.fs.state = 'inflight';
       return finishTurn(conv, await runFsTurn(conv, null, reply, ctxBase), env, u, shellTool);
@@ -1001,7 +1026,19 @@ export function createGateway(deps, opts = {}) {
     // Astra refusent toujours de piloter un programme du PC, « le chat France Student ne peut pas piloter l'outil externe »)
     if (agent?.provider === 'openai') {
       const named = mcpNamed(u.text, tools);
-      if (named.length && !(conv.gptMcpWarned || []).some(x => named.includes(x))) {
+      const reg0 = named.length && typeof deps.gptConnectors === 'function' ? gptConnecteurs() : null;
+      // pas encore prêts pour GPT (pas inscrits, tunnel coupé ou inscription refusée) : branchés tout seuls, sans commande à taper
+      // (gptconnect.js ; Lab MCP de France Student ouvert à tous les comptes, 13/12). Où on en est : dans la réflexion de l'app.
+      const need = reg0 ? named.filter(s => !reg0.names.has(s.toLowerCase()) || !reg0.running || reg0.failed.has(s.toLowerCase())) : [];
+      if (need.length) {
+        reply.headers();
+        const r = await deps.gptConnectors(need, { step: t => reply.thinking(t), log: obj => line(obj) }).catch(e => ({ ok: false, reason: 'erreur', error: e.message, servers: need }));
+        line({ event: 'connecteurs-gpt', demande: need, ok: !!r.ok, raison: r.reason || undefined });
+        if (r.ok) reply.thinking(`Connecteur ${r.servers.join(', ')} : prêt pour GPT.\n`);
+        // même souci déjà dit dans cette conversation : pas répété (un nouvel essai a quand même lieu à chaque demande)
+        else if (!(conv.gptMcpWarned || []).some(x => need.includes(x)) || ['attente', 'erreur'].includes(r.reason)) prefix.push(gptMcpNote(need, { reason: r.reason, error: r.error }));
+        conv.gptMcpWarned = [...new Set([...(conv.gptMcpWarned || []), ...need])];
+      } else if (named.length && !reg0 && !(conv.gptMcpWarned || []).some(x => named.includes(x))) {
         // inscrits et tunnel ouvert : France Student les branche lui-même pour GPT, rien à dire
         const reg = gptConnecteurs();
         const onFs = named.filter(s => reg.names.has(s.toLowerCase()));
@@ -1186,6 +1223,13 @@ export function createGateway(deps, opts = {}) {
     messages: onMessages,
     count_tokens: (req, res, body) => sendJson(res, 200, { input_tokens: estimateTokens(body) }),
     models: async (req, res) => sendJson(res, 200, await models.forClaudeCode()),
+    // appel d'un connecteur de GPT transmis par l'hôte du tunnel (autre processus) : montré ici si une réponse de GPT y est lue
+    pont: async (req, res, body) => {
+      const p = MB.call(String(body.server || ''), String(body.tool || ''), body.args && typeof body.args === 'object' ? body.args : {});
+      line({ event: 'pont', reçu: `${body.server}/${body.tool}`, accepté: !!p, lectures: MB.active() });
+      if (!p) return sendJson(res, 404, { relayé: false });
+      return sendJson(res, 200, await p);
+    },
   };
 
   return {
@@ -1212,8 +1256,10 @@ export async function startGateway({ host = '127.0.0.1', port = 0, token, deps, 
   const gw = createGateway(deps, { ...opts, token: tok, log: log || opts.log });
   if (opts.flows) gw.store.setFlows(opts.flows);
   const srv = await listen((req, res) => gw.handle(req, res), { host, port });
+  // annuaire du pont des connecteurs de GPT (mcpbridge.js) : l'hôte du tunnel peut transmettre un appel à cette passerelle
+  MB.setSelf({ dir: path.join(opts.storeDir || path.join(HOME_DIR, 'gateway'), 'ponts'), port: srv.port, token: tok });
   return {
     port: srv.port, token: tok, url: srv.url, store: gw.store,
-    close: async () => { await gw.close(); await srv.close(); },
+    close: async () => { MB.setSelf(null); await gw.close(); await srv.close(); },
   };
 }

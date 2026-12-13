@@ -15,6 +15,8 @@ import { planToolUses, planDocuments, planImages, imagesDir, LOCAL, presentNewOu
 import { todoUses } from './todos.js';
 import { askUses } from './askuser.js';
 import { localTitle } from './background.js';
+import { synthId } from './ids.js';
+import * as MB from './mcpbridge.js';
 import { assertClean } from './outbound.js';
 import { isRefusal, nextRefusalStep, switchAgentId, switchNote, modelKeptNote, errorKind, httpErrorFor, busyMessage, MESSAGES, CLARIFY } from './recover.js';
 
@@ -195,6 +197,7 @@ function handlersFor(conv, reply, ctx, st) {
       // connecteur inscrit sur France Student (fs-cli connecteurs-gpt) appelé par le site lui-même : visible dans la réflexion de l'app
       if (type === 'response.output_item.done' && d?.item?.type === 'mcp_call') {
         const server = String(d.item.server_label || '').replace(/^fscli-/, '') || 'connecteur';
+        if (ctx.bridging && MB.appToolFor(ctx.toolCtx?.tools, server, String(d.item.name || ''))) return;   // déjà montré en carte dans l'app (pont)
         const failed = d.item.status && d.item.status !== 'completed';
         reply.thinking(`Connecteur ${server} : ${String(d.item.name || '?').slice(0, 80)}${failed ? ' (échec)' : ''}\n`);
         return;
@@ -405,8 +408,8 @@ export async function reattach(conv, h, st, send, ctx) {
   for (const ms of ctx.timing?.reattachDelays || DEFAULT_DELAYS) {
     await sleep(ms);
     if (signal?.aborted) throw Object.assign(new Error('annulé'), { name: 'AbortError', accepted: true });
-    try { return await ctx.deps.resume(conv.chatId, conv.fs.lastEventId, { ...h, signal }); }
-    catch (e) { if (e?.name === 'AbortError') throw e; ctx.log?.({ event: 'reattach', ok: false, message: one(e?.message, 120) }); }
+    try { return await ctx.deps.resume(conv.chatId, conv.fs.lastEventId, { ...h, signal, detach: ctx.detach?.signal }); }
+    catch (e) { if (e?.name === 'AbortError' || e?.detached) throw e; ctx.log?.({ event: 'reattach', ok: false, message: one(e?.message, 120) }); }
   }
   const { last, result } = await readBack(conv, h, st, ctx);
   if (result) return result;
@@ -501,15 +504,18 @@ async function post(conv, send, reply, ctx) {
     ctx.debug?.('fs-envoi', send);
     const onceBefore = !!ctx.acceptedOnce;
     try {
-      const r = await ctx.deps.stream({ ...send, signal: conv._abort?.signal, ...h });
+      const r = await ctx.deps.stream({ ...send, signal: conv._abort?.signal, detach: ctx.detach?.signal, ...h });
       return { r: r || {}, st };
     } catch (e) {
+      // appel d'un connecteur relayé dans l'app (pont) : on a cessé de lire, la génération attend son résultat chez France Student
+      if (e?.detached && ctx.bridgeCall) return { r: { bridged: true }, st };
       // 200 puis refus dans le flux (409 / 400 « pending… », vu en vrai) : rien d'enregistré → traité comme avant acceptation
       if (e?.rejected) { st.accepted = false; ctx.acceptedOnce = onceBefore; }
       else if (st.accepted || e?.accepted) {
         let r;
         try { r = await afterAccept(conv, e, h, st, send, ctx); }
         catch (e2) {
+          if (e2?.detached && ctx.bridgeCall) return { r: { bridged: true }, st };
           if (e2?.name === 'AbortError') return { aborted: true, st };
           throw e2;
         }
@@ -538,7 +544,11 @@ async function resumeOnly(conv, reply, ctx) {
   const h = handlersFor(conv, reply, ctx, st);
   reply.headers();
   try { return { r: await reattach(conv, h, st, { agentId: conv.agentId, chatId: conv.chatId }, ctx), st }; }
-  catch (e) { if (e?.name === 'AbortError') return { aborted: true, st }; throw e; }
+  catch (e) {
+    if (e?.detached && ctx.bridgeCall) return { r: { bridged: true }, st };        // nouvel appel de connecteur relayé (pont)
+    if (e?.name === 'AbortError') return { aborted: true, st };
+    throw e;
+  }
 }
 
 // ── Refus GPT ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -601,12 +611,65 @@ export async function runFsTurn(conv, send, reply, ctx) {
     return abandoned(conv, null, reply, ctx);
   }
   conv.fs.inflightKey = ctx.key ?? null;
+  const closeBridge = openBridge(conv, ctx);
   try {
     return await turn(conv, send, reply, ctx);
   } finally {
+    closeBridge();
     conv.fs.inflightKey = null;
     release();
   }
+}
+
+/**
+ * Pont des connecteurs de GPT (mcpbridge.js) : pendant la lecture d'une réponse de GPT, un appel de connecteur reçu par le tunnel
+ * dont l'app a l'outil devient un vrai appel d'outil dans l'app. On cesse de lire (détachement, génération NON annulée), la
+ * réponse se termine par cet appel ; le tour suivant rend son résultat et se rattache à la suite. → fermeture()
+ */
+function openBridge(conv, ctx) {
+  const tools = ctx.toolCtx?.tools;
+  if (ctx.agent?.provider !== 'openai' || !(Array.isArray(tools) && tools.some(t => /^mcp__/.test(String(t?.name || ''))))) return () => {};
+  ctx.detach = new AbortController();
+  ctx.bridging = true;
+  return MB.open({
+    onCall(server, tool, args) {
+      if (ctx.bridgeCall || ctx.detach.signal.aborted) { ctx.log?.({ event: 'pont', refusé: `${server}/${tool}`, raison: 'un appel déjà relayé' }); return null; }   // les autres : exécutés par FS-CLI
+      const name = MB.appToolFor(tools, server, tool);
+      if (!name) {
+        const mcp = tools.map(t => String(t?.name || '')).filter(n => n.startsWith('mcp__'));
+        ctx.log?.({ event: 'pont', refusé: `${server}/${tool}`, raison: 'outil absent de l\'app', outils_mcp: mcp.length, du_serveur: mcp.filter(n => n.toLowerCase().includes(String(server).toLowerCase())).length });
+        return null;
+      }
+      const ccId = synthId('mcp');
+      ctx.bridgeCall = { ccId, name, input: args && typeof args === 'object' ? args : {}, server, tool };
+      const p = MB.wait(ccId, { server, tool });
+      ctx.log?.({ event: 'pont', server, tool, outil: name });
+      ctx.detach.abort();
+      return p;
+    },
+  });
+}
+
+/** Réponse terminée par l'appel de connecteur relayé (pont) : carte dans l'app, génération en attente chez France Student. */
+function bridgedFinish(conv, st, reply, ctx) {
+  const b = ctx.bridgeCall;
+  releaseText(st, reply);
+  const uses = [{ id: b.ccId, name: b.name, input: b.input }];
+  conv.refusal.toolsSeen = true;
+  conv.fs.state = 'bridged';
+  conv.fs.bridge = { ccId: b.ccId, name: b.name, server: b.server, tool: b.tool };
+  conv.fs.pending = [];
+  conv.fs.synthetic = [{ ccId: b.ccId, purpose: 'bridge' }];
+  conv.fs.partial = null;
+  conv.turn = (conv.turn || 0) + 1;
+  conv.undelivered = null;
+  conv.lastText = reply.canonicalText;
+  conv.lastFp = fpAssistant({ text: reply.canonicalText, toolUses: uses });
+  pushAnchor(conv);
+  ctx.store.save(conv);                                                    // I4 : état sur disque avant les octets du tool_use
+  for (const u of uses) reply.toolUse(u.id, u.name, u.input);
+  reply.finish('tool_use', null);
+  return { toolCalls: [], documents: [], usage: null, text: '', accepted: true, outcome: 'connecteur relayé dans l\'app' };
 }
 
 async function turn(conv, send, reply, ctx) {
@@ -614,6 +677,7 @@ async function turn(conv, send, reply, ctx) {
   if (!got) return { outcome: 'erreur', accepted: false, toolCalls: [], documents: [], usage: null, text: '' };
   if (got.aborted) return abandoned(conv, got.st, reply, ctx);
   let { r, st } = got;
+  if (r?.bridged) return bridgedFinish(conv, st, reply, ctx);
   if (send?.register && st.accepted && !conv.chatId) conv.chatId = await findByTag(conv.sid, ctx.deps);
   // titre sur le site France Student : il prend les premiers mots du 1er message, donc « Contexte :... » (le préambule) pour
   // toutes les conversations de l'app et de Claude Code (vu le 13/12) ; il devient celui de la demande. Jamais bloquant.
@@ -648,6 +712,7 @@ async function turn(conv, send, reply, ctx) {
     if (!g) return { outcome: 'erreur', accepted: true, toolCalls: [], documents: [], usage: null, text: '' };
     if (g.aborted) return abandoned(conv, g.st, reply, ctx);
     ({ r, st } = g);
+    if (r?.bridged) return bridgedFinish(conv, st, reply, ctx);
     releaseText(st, reply);
     if (r.note) reply.text((reply.emittedText ? '\n\n' : '') + r.note);
     calls = r.toolCalls || [];

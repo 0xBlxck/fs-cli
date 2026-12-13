@@ -278,6 +278,16 @@ function sseRequest({ urlPath, method, payload = null, chatId = null, h, native 
       }
       fail(e instanceof ApiError ? e : new ApiError(`Réseau: ${e?.message || e}`, { retry: !accepted }));
     };
+    // détachement (h.detach) : on arrête de LIRE sans annuler la génération (jamais de cancelStream) ; on s'y rattache plus tard
+    // par resumeStream. Sert au pont des connecteurs de GPT (gateway/mcpbridge.js) : l'appel d'outil part dans l'app pendant que
+    // France Student attend son résultat.
+    const detached = () => {
+      if (settled) return;
+      finish(reject, Object.assign(new Error('détaché'), { name: 'DetachError', detached: true, accepted, chatId: reader.chatId ?? chatId, lastEventId: reader.lastEventId ?? null }));
+      try { req?.destroy(); } catch {}
+    };
+    if (h.detach?.aborted) return detached();
+    h.detach?.addEventListener?.('abort', detached, { once: true });
     const headers = { ...baseHeaders(), 'Accept': 'text/event-stream', ...h.headers };
     if (payload !== null) Object.assign(headers, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
 
