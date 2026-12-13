@@ -263,11 +263,31 @@ export async function ensureCloudflared({ home, platform = process.platform, arc
       fsImpl.rmSync(tmp, { force: true });
       if (x.status !== 0) throw new Error('archive de cloudflared illisible');
       fsImpl.chmodSync(bin, 0o755);
+      if (platform === 'darwin') macSignature({ bin, run, log });
     } else { fsImpl.renameSync(tmp, bin); fsImpl.chmodSync(bin, 0o755); }
   } catch (e) { try { fsImpl.rmSync(tmp, { force: true }); fsImpl.rmSync(bin, { force: true }); } catch {} throw Object.assign(e, { code: 'NO_TUNNEL' }); }
   if (!runsOk(run, bin)) throw Object.assign(new Error('cloudflared téléchargé ne démarre pas'), { code: 'NO_TUNNEL' });
   log({ event: 'cloudflared', étape: 'installé', version: rel.tag_name });
   return bin;
+}
+
+/**
+ * macOS : signature du binaire extrait (codesign). Signé par un autre que Cloudflare, ou signature cassée → erreur (le fichier
+ * est jeté par l'appelant, rien n'est lancé). Pas signé du tout (ou codesign absent) → accepté : l'empreinte SHA-256 officielle
+ * est déjà vérifiée, comme avant (aucun utilisateur Mac privé du tunnel si Cloudflare publie un jour un binaire non signé).
+ */
+export function macSignature({ bin, run = spawnSync, log = () => {} }) {
+  let d = null;
+  try { d = run('codesign', ['-dv', '--verbose=2', bin], { encoding: 'utf8', timeout: 30000 }); } catch {}
+  const info = `${d?.stderr || ''}\n${d?.stdout || ''}`;
+  const authority = (/^Authority=(.+)$/m.exec(info)?.[1] || '').trim();
+  if (d?.status !== 0 || !authority) { log({ event: 'cloudflared', signature_mac: 'non signé (empreinte officielle vérifiée)' }); return 'non signé'; }
+  if (!/Cloudflare/i.test(authority)) throw new Error(`cloudflared signé par « ${authority} », pas par Cloudflare : jeté, rien n'a été lancé`);
+  let v = null;
+  try { v = run('codesign', ['--verify', '--strict', bin], { encoding: 'utf8', timeout: 30000 }); } catch {}
+  if (v?.status !== 0) throw new Error('signature Cloudflare de cloudflared cassée (fichier modifié) : jeté, rien n\'a été lancé');
+  log({ event: 'cloudflared', signature_mac: authority });
+  return authority;
 }
 
 /**
@@ -413,8 +433,14 @@ export function previewArgs(args, { maxLines = 18, width = 90, max = 1100 } = {}
  * Fenêtre Windows de confirmation : le code dans une zone qui défile (police à chasse fixe), trois boutons. Refuser est le choix
  * par défaut (Entrée, Échap, fenêtre fermée, délai dépassé). Codes de sortie : 6 autoriser, 10 toujours pour ce connecteur, 7 refus.
  */
+/** lancement d'une fenêtre Windows (WinForms) cachée de sa console : sorties en tuyaux, sinon la fenêtre reste invisible */
+export const WIN_STDIO = ['ignore', 'pipe', 'pipe'];
+
 export const WIN_CONFIRM_SCRIPT = [
   'Add-Type -AssemblyName System.Windows.Forms; Add-Type -AssemblyName System.Drawing',
+  // Windows applique l'état « caché » du lancement (console cachée) au PREMIER affichage de fenêtre du processus : un leurre
+  // transparent hors de l'écran l'absorbe, sinon la vraie fenêtre restait invisible et l'appel était refusé au bout du délai (13/12)
+  '$l = New-Object Windows.Forms.Form; $l.Opacity = 0; $l.StartPosition = \'Manual\'; $l.Location = New-Object Drawing.Point(-4000, -4000); $l.Size = New-Object Drawing.Size(1, 1); $l.Show(); $l.Close(); $l.Dispose()',
   '$f = New-Object Windows.Forms.Form; $f.Text = $env:FSCLI_TITRE; $f.TopMost = $true; $f.StartPosition = \'CenterScreen\'',
   '$f.ClientSize = New-Object Drawing.Size(640, 420); $f.FormBorderStyle = \'FixedDialog\'; $f.MaximizeBox = $false; $f.MinimizeBox = $false',
   '$t = New-Object Windows.Forms.TextBox; $t.Multiline = $true; $t.ReadOnly = $true; $t.ScrollBars = \'Both\'; $t.WordWrap = $false',
@@ -448,7 +474,10 @@ export function confirmOnPc({ server, tool, args }, { platform = process.platfor
   // retours à la ligne Windows dans la zone de texte (sinon tout le code sur une ligne)
   const env = { ...process.env, FSCLI_TEXTE: texte.replace(/\r?\n/g, '\r\n'), FSCLI_TITRE: 'FS-CLI : action d\'un connecteur', FSCLI_TOUJOURS: toujours, FSCLI_DELAI: String(delay) };
   return new Promise(resolve => {
-    const child = run('powershell.exe', ['-NoProfile', '-STA', '-Command', WIN_CONFIRM_SCRIPT], { windowsHide: true, stdio: 'ignore', env });
+    // sorties en tuyaux, pas « ignore » : avec windowsHide, une fenêtre WinForms lancée sans tuyaux ne s'affiche JAMAIS (vu le 13/12 :
+    // aucune fenêtre, l'appel refusé au bout du délai) ; les tuyaux sont vidés pour ne rien bloquer
+    const child = run('powershell.exe', ['-NoProfile', '-STA', '-Command', WIN_CONFIRM_SCRIPT], { windowsHide: true, stdio: WIN_STDIO, env });
+    child.stdout?.resume?.(); child.stderr?.resume?.();
     child.on('error', () => resolve(false));
     child.on('exit', code => resolve(code === 6 ? true : code === 10 ? 'always' : false));   // fermée ou délai dépassé = refus
   });

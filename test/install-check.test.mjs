@@ -172,6 +172,52 @@ test('askUpdate : fenêtre Windows Oui/Non (texte par l\'environnement), une foi
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 
+test('startModelsWatch : modèles absents de l’app → proposés (jamais pendant une réponse) ; Oui → app-install lancé une fois ; rien sans modèle manquant', async () => {
+  const mk = ({ missing = ['GPT-7 Sol'], busy = false, answer = true, allowed = true } = {}) => {
+    const timers = [], launched = [], asked = [], logs = [];
+    A.startModelsWatch({ allowed: () => allowed, activity: { busy: () => busy }, missing: async () => missing,
+      ask: async n => (asked.push(n), answer), launch: () => launched.push(1), log: o => logs.push(o),
+      setTimer: fn => (timers.push(fn), 0), every: fn => (timers.push(fn), 0), clear: () => {}, clearEvery: () => {} });
+    return { timers, launched, asked, logs };
+  };
+  let m = mk({ busy: true }); await m.timers[0](); assert.equal(m.asked.length, 0, 'l’app répond : pas de fenêtre');
+  m = mk({ missing: [] }); await m.timers[0](); assert.equal(m.asked.length, 0, 'rien ne manque');
+  m = mk({ answer: false }); await m.timers[0](); assert.deepEqual(m.asked, [['GPT-7 Sol']]); assert.equal(m.launched.length, 0, 'Non');
+  assert.equal(m.logs[0].réponse, 'non');
+  m = mk(); await m.timers[0](); await m.timers[1](); assert.equal(m.launched.length, 1, 'Oui : app-install une seule fois');
+  m = mk({ allowed: false }); assert.equal(m.timers.length, 0, 'désactivé : aucune vérification');
+  m = mk({ missing: null }); await m.timers[0](); assert.equal(m.asked.length, 0);
+});
+
+test('askModels : fenêtre Windows une fois par liste de modèles (« Non » respecté), de nouveau si un autre modèle arrive ; rien hors Windows', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-models-'));
+  try {
+    const { EventEmitter } = await import('node:events');
+    const calls = [];
+    const run = code => (cmd, args, opts) => { calls.push({ cmd, args, opts }); const c = new EventEmitter(); setImmediate(() => c.emit('exit', code)); return c; };
+    assert.equal(await A.askModels({ names: ['B', 'A'], home, platform: 'linux', run: run(6) }), false);
+    assert.equal(calls.length, 0, 'pas de fenêtre hors Windows');
+    assert.equal(await A.askModels({ names: ['B', 'A'], home, platform: 'win32', run: run(7) }), false, '7 = Non');
+    assert.match(calls[0].opts.env.FSCLI_TEXTE, /Nouveaux modèles France Student : B, A\./);
+    assert.match(calls[0].opts.env.FSCLI_TEXTE, /accord administrateur/);
+    assert.equal(await A.askModels({ names: ['A', 'B'], home, platform: 'win32', run: run(6) }), false, 'même liste (ordre égal) : plus redemandé');
+    assert.equal(calls.length, 1);
+    assert.equal(await A.askModels({ names: ['A', 'B', 'C'], home, platform: 'win32', run: run(6) }), true, 'nouveau modèle : redemandé, 6 = Oui');
+    assert.match(calls[1].opts.env.FSCLI_TEXTE, /A, B, C/);
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('launchAppInstall : app-install détaché, sortie dans ~/.fs-cli/app-install-auto.log', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-ai-'));
+  try {
+    const calls = [];
+    A.launchAppInstall({ cliJs: '/fs/cli.js', home, run: (cmd, args, opts) => (calls.push({ cmd, args, opts }), { on() {}, unref() {} }) });
+    assert.deepEqual(calls[0].args, ['/fs/cli.js', 'app-install']);
+    assert.equal(calls[0].opts.detached, true);
+    assert.ok(fs.existsSync(path.join(home, 'app-install-auto.log')));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
 test('updateAll : Windows, app installée → passerelle arrêtée avant npm, relancée après', async () => {
   const seq = [];
   const app = { stop: async () => { seq.push('stop'); return true; }, restart: async () => { seq.push('restart'); return true; } };

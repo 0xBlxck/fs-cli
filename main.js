@@ -124,6 +124,19 @@ if (['app-install', 'app-refresh', 'app-uninstall'].includes(sub)) {
   }
   process.exit(code);
 }
+// fs-cli installation [--json | --texte] : ce qui est installé ou pas, élément par élément ; sous Windows, une fenêtre avec un
+// bouton pour installer ou réparer chaque élément (src/setupgui.js) ; --json pour cette fenêtre, --texte pour le terminal
+if (['installation', 'etat', 'état'].includes(sub)) {
+  const S = await import('./src/setupstate.js');
+  const args = process.argv.slice(3);
+  if (args.includes('--json')) { process.stdout.write(JSON.stringify(await S.collectState())); process.exit(0); }
+  if (process.platform === 'win32' && !args.includes('--texte')) {
+    const { ROOT } = await import('./src/config.js');
+    process.exit(await (await import('./src/setupgui.js')).openSetupWindow({ cli: path.join(ROOT, 'cli.js') }));
+  }
+  process.stdout.write(S.stateText(await S.collectState()));
+  process.exit(0);
+}
 // fs-cli app-diagnostic [--reparer] : état du branchement de l'app Claude (réglages, modèles, passerelle, démarrage automatique,
 // derniers arrêts) ; --reparer relance la passerelle et répare un démarrage automatique cassé, sans droits administrateur
 if (['app-diagnostic', 'app-diag', 'app-etat'].includes(sub)) {

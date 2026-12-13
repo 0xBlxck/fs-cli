@@ -74,6 +74,8 @@ export function gptConnecteurs(home = HOME_DIR) {
 import { skillsFromSystem, bestMatches, skillFile, skillNote, mcpDocs, usefulTools, mcpHint } from './relevance.js';
 import { planTeam, teamUses, teamReport } from './team.js';
 import { MEMORY_MIN_MS, memoryDirFrom, memoryFromMessages, memoryIndexFromSystem, memoryHowTo, memoryExcerpt, memoryNote, memoryInstruction, recentExchanges, readMemoryChat, saveMemoryChat } from './memory.js';
+/** ligne de la liste de tâches du modèle (« - [x] étape ») : jamais répétée dans la réponse reprise pour fs-cli claude -p */
+const TODO_LINE = /^\s*[-*] \[[ xX~]\] /;
 
 const MAX_IMAGES = 4;
 const LOCAL_KINDS_WITH_CONV = new Set(['compact', 'away_summary']);
@@ -1009,12 +1011,17 @@ export function createGateway(deps, opts = {}) {
       const shown = (conv.fs.synthetic || []).filter(s => s.purpose === 'present' && s.names && byId[s.ccId] && !byId[s.ccId].is_error).flatMap(s => s.names);
       // liste de tâches mise à jour dans le panneau de l'app (todos.js) : la réponse du modèle est déjà affichée
       const todo = (conv.fs.synthetic || []).filter(s => s.purpose === 'todo' && byId[s.ccId] && !byId[s.ccId].is_error).at(-1);
-      const msg = [
+      // fs-cli claude -p : Claude Code n'imprime QUE ce dernier message ; la réponse du modèle (tour d'avant, avec l'appel
+      // synthétique) n'apparaissait donc jamais (vu en vrai le 13/12 : « Tâches : 3/3 faites. » seul, la réponse deepwiki perdue).
+      // Elle est reprise ici, sans les lignes de la liste de tâches. Mode interactif et app : rien de répété (déjà affichée).
+      const answer = o.printMode ? String(conv.lastText || '').split(/\r?\n/).filter(l => !TODO_LINE.test(l)).join('\n').replace(/\n{3,}/g, '\n\n').trim() : '';
+      const status = [
         names.length ? `C'est fait : ${names.join(', ')} écrit.` : '',
         shown.length && !docs.length ? `Fichier${shown.length > 1 ? 's' : ''} : ${shown.join(', ')}.` : '',
-        todo && !names.length && !shown.length && !failed.length ? `Tâches : ${todo.done}/${todo.total} faites.` : '',
+        todo && !answer && !names.length && !shown.length && !failed.length ? `Tâches : ${todo.done}/${todo.total} faites.` : '',
         failed.length ? `Fichier non écrit (écriture refusée) : ${failed.join(', ')}. Le contenu reste dans le panneau du site France Student ; autorise l'écriture puis redemande.` : '',
-      ].filter(Boolean).join('\n') || 'C\'est fait.';
+      ].filter(Boolean).join('\n');
+      const msg = [answer, status].filter(Boolean).join('\n\n') || 'C\'est fait.';
       localTurn(conv, reply, msg);
       return { outcome: 'local', chatId: conv.chatId };
     }

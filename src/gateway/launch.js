@@ -666,6 +666,9 @@ async function startOrFail(h, args, failText) {
  * « fs-cli claude [options --fs-*] [options de Claude Code] » : démarre la passerelle dans ce processus, lance le vrai Claude Code
  * branché dessus (même terminal), puis quitte avec son code de sortie. io : accès système remplaçables (tests).
  */
+/** Claude Code lancé en mode « -p / --print » (avant un éventuel « -- ») : il n'imprime que son dernier message */
+export const printMode = rest => { const end = rest.indexOf('--'); return (end < 0 ? rest : rest.slice(0, end)).some(a => a === '-p' || a === '--print'); };
+
 export async function runClaude(argv, io = {}) {
   const h = makeHost(io);
   const sv = await applySaved(h, argv, { claude: true });
@@ -693,7 +696,7 @@ export async function runClaude(argv, io = {}) {
 
   const deps = await h.deps();
   const token = crypto.randomBytes(24).toString('base64url');
-  const s = await startOrFail(h, { host: '127.0.0.1', port: 0, token, deps, opts: { ...o, attachChat: chat, listProject: proj?.id || null }, log }, e => `Impossible de démarrer la passerelle : ${e?.message || e}`);
+  const s = await startOrFail(h, { host: '127.0.0.1', port: 0, token, deps, opts: { ...o, attachChat: chat, listProject: proj?.id || null, printMode: printMode(rest) }, log }, e => `Impossible de démarrer la passerelle : ${e?.message || e}`);
   if ('done' in s) return s.done;
   const { gw } = s;
   const url = gw.url || `http://127.0.0.1:${gw.port}`;
@@ -845,6 +848,14 @@ export async function runGatewayCmd(argv, io = {}) {
           launch: () => AU.launchAutoUpdate({ cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), home: HOME_DIR }),
           ask: version => AU.askUpdate({ version, home: HOME_DIR }),
         });
+        // nouveaux modèles France Student absents du sélecteur de l'app : proposés une fois (fenêtre Windows), app-install si « Oui »
+        const stopModels = AU.startModelsWatch({
+          activity, log: o2 => file.line(o2),
+          allowed: () => process.platform === 'win32' && cfg.appModelsPrompt !== false && process.env.FS_CLI_MODELS_PROMPT !== '0',
+          missing: async () => (await import('../appinstall-run.js')).missingAppModels(),
+          ask: names => AU.askModels({ names, home: HOME_DIR }),
+          launch: () => AU.launchAppInstall({ cliJs: fileURLToPath(new URL('../../cli.js', import.meta.url)), home: HOME_DIR }),
+        });
         // fs-cli connecteurs-gpt activé : connecteurs du PC remis en marche à chaque démarrage de la passerelle (tunnel, inscriptions)
         let stopRemote = () => {};
         try {
@@ -859,7 +870,7 @@ export async function runGatewayCmd(argv, io = {}) {
               .catch(e => file.line({ event: 'connecteurs-gpt', erreur: e.code === 'NO_TUNNEL' ? 'cloudflared introuvable' : e.message }));
           }
         } catch (e) { file.line({ event: 'connecteurs-gpt', erreur: e.message }); }
-        stopSync = () => { stopLoop(); refresher.stop(); stopAuto(); stopRemote(); };
+        stopSync = () => { stopLoop(); refresher.stop(); stopAuto(); stopModels(); stopRemote(); };
         file.line({ event: 'app-sync', démarrée: true });
         // retour à l'app officielle en un clic (menu Démarrer), pour ceux qui ont installé avant ce raccourci
         pend.ensureRestoreShortcut().then(made => { if (made) file.line({ event: 'raccourci', retour: 'créé' }); }).catch(() => {});

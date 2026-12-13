@@ -81,9 +81,12 @@ else
   case "$REP" in o|O|oui|OUI|y|Y) fs-cli app-install ;; *) echo "     Plus tard : fs-cli app-install" ;; esac
 fi
 
+# Ce qui est en place, élément par élément (même liste que la fenêtre de Windows)
+echo
+$RUN fs-cli installation --texte || true
 echo
 echo "  Terminé !"
 echo "  - Dans un terminal, dans le dossier de ton projet : fs-cli"
 echo "  - Dans VS Code, Cursor ou Antigravity : le panneau FS-CLI (recharge la fenêtre si besoin)"
-echo "  - Mise à jour : fs-cli update"
+echo "  - Mise à jour : fs-cli update · état de l'installation : fs-cli installation"
 echo

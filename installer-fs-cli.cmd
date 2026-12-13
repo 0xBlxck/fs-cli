@@ -76,12 +76,16 @@ rem (seulement si aucune passerelle ne tourne deja : deux passerelles se disputa
 
 rem Raccourci "Mettre a jour FS-CLI" dans le menu Demarrer (FS-CLI, fs-cli claude, panneau et app Claude en une fois)
 %RUN% powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([IO.Path]::Combine($env:APPDATA, 'Microsoft\Windows\Start Menu\Programs', 'Mettre a jour FS-CLI.lnk')); $s.TargetPath = $env:ComSpec; $s.Arguments = '/k fs-cli update'; $s.Description = 'Met a jour FS-CLI, fs-cli claude, le panneau et l''app Claude'; $s.Save()"
+rem Raccourci "FS-CLI (installation)" : la fenetre qui montre ce qui est installe ou pas, avec un bouton pour reparer
+%RUN% powershell -NoProfile -Command "$s = (New-Object -ComObject WScript.Shell).CreateShortcut([IO.Path]::Combine($env:APPDATA, 'Microsoft\Windows\Start Menu\Programs', 'FS-CLI (installation).lnk')); $s.TargetPath = $env:ComSpec; $s.Arguments = '/c fs-cli installation'; $s.WindowStyle = 7; $s.Description = 'Ce qui est installe ou pas, et reparer'; $s.Save()"
 
 echo.
 echo  Termine !
 echo  - Dans un terminal, dans le dossier de ton projet : fs-cli
 echo  - Dans VS Code, Cursor ou Antigravity : le panneau FS-CLI (recharge la fenetre si besoin)
 echo  - Mises a jour : automatiques (passerelle de l'app au repos) ; sinon menu Demarrer, "Mettre a jour FS-CLI"
-echo  - Un souci ? Relance ce fichier : il repare tout.
+echo  - Un souci ? Relance ce fichier : il repare tout. Ou, dans le menu Demarrer, "FS-CLI (installation)".
 echo.
-if not defined RUN pause
+echo  La fenetre "FS-CLI : installation" s'ouvre : elle montre ce qui est en place et repare ce qui manque.
+if defined RUN (echo [essai] call fs-cli installation) else (call fs-cli installation)
+if errorlevel 1 if not defined RUN pause

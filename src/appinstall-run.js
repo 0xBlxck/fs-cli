@@ -566,6 +566,15 @@ export async function startGatewayIfDown(port = A.appPort()) {
  * Modèles du compte France Student absents du sélecteur de l'app (réglages posés avant leur arrivée : les réécrire demande
  * l'accord administrateur, donc fs-cli app-install). → noms affichés ([] : rien à faire, app pas branchée, ou liste illisible)
  */
+/** état de l'app pour la fenêtre d'installation (rien n'est changé) → { present, branchee, modeles } */
+export async function appState() {
+  let present = false;
+  try { present = isWin ? await appPresentWin() : await X.appControl(PLAT).present(); } catch {}
+  let models = [];
+  try { models = (await currentLists()).models; } catch {}
+  return { present, branchee: models.length > 0, modeles: models.length };
+}
+
 export async function missingAppModels({ agents = null } = {}) {
   try {
     const current = await currentLists();

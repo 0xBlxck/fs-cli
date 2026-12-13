@@ -1,6 +1,14 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.10', items: [
+    'Connecteurs, terminal seul (sans app ni Claude Code ouverts) : la fenêtre d’accord « Autoriser / Toujours / Refuser » s’affiche enfin. Depuis la 3.64.8 elle restait invisible et l’action était refusée au bout du délai',
+    'Fenêtre « FS-CLI : installation » (Windows) : ce qui est installé ou pas, élément par élément (Node.js, FS-CLI, compte France Student, panneau des éditeurs, app Claude, connecteurs pour GPT), avec un bouton pour installer ou réparer chacun et « Tout installer / réparer ». Elle s’ouvre à la fin de l’installeur et depuis le menu Démarrer (« FS-CLI (installation) ») ; `fs-cli installation` montre la même liste dans le terminal sous Mac et Linux',
+    'Modèles Claude aussi : quand ils appellent un connecteur de ton PC par France Student (ce qu’ils font maintenant, comme GPT), l’action s’affiche en vraie carte d’outil dans l’app et Claude Code (vérifié en vrai avec Sonnet et deepwiki)',
+    '`fs-cli claude -p` : la réponse du modèle s’affiche bien à la fin. Avant, quand il tenait une liste de tâches, seul « Tâches : 3/3 faites. » sortait et sa réponse était perdue (vu en vrai avec Sonnet et deepwiki)',
+    'App Claude sous Windows : quand France Student ajoute un modèle, une fenêtre te propose de l’ajouter au sélecteur de l’app (accord administrateur, l’app est relancée). Une seule fois par nouveauté, jamais pendant une réponse. Avant : il n’apparaissait qu’après un « fs-cli app-install » tapé à la main',
+    'Mac : cloudflared (le tunnel des connecteurs pour GPT) est aussi vérifié par sa signature. Un binaire signé par quelqu’un d’autre que Cloudflare, ou dont la signature est cassée, est jeté sans être lancé (avant : seulement l’empreinte officielle, comme sous Linux)',
+  ] },
   { version: '3.64.9', items: [
     'Terminal avec GPT : « avec deepwiki… » (ou tout autre connecteur de ton PC) le branche enfin dès la première demande d’une conversation neuve. En 3.64.8, ce cas-là sautait le branchement et GPT répondait de mémoire ; le terminal attend aussi le branchement au lieu de s’arrêter net (vérifié en vrai avec GPT 6 Sol et deepwiki)',
     'Un connecteur demandé à GPT depuis le terminal ou Claude Code est inscrit par la passerelle de l’app en 10 s au plus (avant : jusqu’à une minute)',

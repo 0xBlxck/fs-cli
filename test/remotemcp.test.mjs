@@ -262,3 +262,36 @@ test('confirmation : « Toujours pour <connecteur> (1 h) » → plus de fenêtre
   await call();
   assert.equal(asked, 2, 'une heure plus tard : de nouveau demandé');
 });
+
+test('cloudflared sur macOS : signé par Cloudflare → gardé ; signé par un autre ou signature cassée → jeté ; non signé → empreinte seule, comme avant', async () => {
+  const cs = ({ display, verify = 0 }) => (cmd, args) => {
+    if (cmd !== 'codesign') return { status: 1 };
+    if (args[0] === '-dv') return display;
+    return { status: verify };
+  };
+  const cf = { status: 0, stderr: 'Executable=/x/cloudflared\nAuthority=Developer ID Application: Cloudflare Inc (68WVV388M8)\nAuthority=Developer ID Certification Authority\nTeamIdentifier=68WVV388M8\n' };
+  assert.match(R.macSignature({ bin: '/x/cloudflared', run: cs({ display: cf }) }), /Cloudflare/);
+  assert.throws(() => R.macSignature({ bin: '/x', run: cs({ display: { status: 0, stderr: 'Authority=Developer ID Application: Quelqu\'un (ABC)\n' } }) }), /pas par Cloudflare/);
+  assert.throws(() => R.macSignature({ bin: '/x', run: cs({ display: cf, verify: 1 }) }), /cassée/);
+  assert.equal(R.macSignature({ bin: '/x', run: cs({ display: { status: 1, stderr: '/x: code object is not signed at all\n' } }) }), 'non signé');
+  assert.equal(R.macSignature({ bin: '/x', run: () => { throw new Error('codesign introuvable'); } }), 'non signé');
+
+  // parcours complet darwin : archive .tgz « extraite » (faux tar), puis la signature décide
+  const crypto = await import('node:crypto');
+  const tgz = Buffer.from('faux tgz');
+  const sha = crypto.createHash('sha256').update(tgz).digest('hex');
+  const rel = { tag_name: '2026.12.0', body: `cloudflared-darwin-arm64.tgz: ${sha}\n`,
+    assets: [{ name: 'cloudflared-darwin-arm64.tgz', browser_download_url: 'https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-darwin-arm64.tgz' }] };
+  const fetchImpl = async url => (/api\.github\.com/.test(url) ? { json: async () => rel } : { ok: true, status: 200, arrayBuffer: async () => tgz });
+  const runMac = display => (cmd, args) => {
+    if (cmd === 'cloudflared') return { status: 1 };
+    if (cmd === 'tar') { fs.writeFileSync(path.join(args[3], 'cloudflared'), 'binaire'); return { status: 0 }; }
+    if (cmd === 'codesign') return args[0] === '-dv' ? display : { status: 0 };
+    return { status: fs.existsSync(cmd) ? 0 : 1 };
+  };
+  const home1 = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-cfmac-'));
+  await assert.rejects(R.ensureCloudflared({ home: home1, platform: 'darwin', arch: 'arm64', fetchImpl, run: runMac({ status: 0, stderr: 'Authority=Developer ID Application: Autre (X)\n' }) }), /pas par Cloudflare/);
+  assert.deepEqual(fs.readdirSync(path.join(home1, 'bin')), [], 'signé par un autre : rien gardé');
+  const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-cfmac-'));
+  assert.equal(await R.ensureCloudflared({ home: home2, platform: 'darwin', arch: 'arm64', fetchImpl, run: runMac(cf) }), path.join(home2, 'bin', 'cloudflared'));
+});

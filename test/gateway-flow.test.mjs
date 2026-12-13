@@ -2457,3 +2457,50 @@ test('(13/12) dans l\'app : « ajoute le connecteur https://… » → ajouté p
   const r2 = await call(bad.gw, ccReq([user('ajoute le connecteur https://exemple.com/mcp')], { session: 'sess-x' }));
   assert.match(r2.sse.text, /^Connecteur « exemple » non ajouté : le service ne répond pas comme un serveur MCP : HTTP 404\./);
 });
+
+test('(13/12) fs-cli claude -p : la réponse du modèle est reprise dans le dernier message (Claude Code n’imprime que lui), sans la liste de tâches ; sinon jamais répétée', async t => {
+  const turns = [
+    { text: 'Plan :\n- [ ] Lire hello.txt\n- [ ] Résumer le contenu\n', toolCalls: [readCall('call_1')] },
+    'C\'est lu.\n- [x] Lire hello.txt\n- [x] Résumer le contenu\n\nLe fichier contient « contenu de test ».',
+  ];
+  const run = async printMode => {
+    const { gw } = await setup(t, { files: { [HELLO]: 'contenu de test\n' }, turns }, printMode ? { printMode: true } : {});
+    const r1 = await call(gw, ccReq([FIRST]));
+    const [todo1, read1] = r1.sse.toolUses;
+    const r2 = await call(gw, ccReq([FIRST, asst(r1), results([todo1.id, 'ok'], [read1.id, '1\tcontenu de test\n2\t'])]));
+    const r3 = await call(gw, ccReq([FIRST, asst(r1), results([todo1.id, 'ok'], [read1.id, '1\tcontenu de test\n2\t']), asst(r2), results([r2.sse.toolUses[0].id, 'ok'])]));
+    return r3.sse.text;
+  };
+  assert.equal(await run(true), 'C\'est lu.\n\nLe fichier contient « contenu de test ».');
+  assert.equal(await run(false), 'Tâches : 2/2 faites.', 'interactif / app : la réponse est déjà affichée, rien de répété');
+});
+
+test('(13/12) pont aussi avec un modèle Claude : connecteur appelé par France Student → vraie carte d’outil, résultat rendu, suite de la réponse', async t => {
+  const MB = await import('../src/gateway/mcpbridge.js');
+  MB.reset();
+  t.after(() => MB.reset());
+  const TOOL = { name: 'mcp__deepwiki__ask_wiki_question', description: 'Question sur un dépôt.', input_schema: { type: 'object', properties: { repoName: { type: 'string' }, question: { type: 'string' } } } };
+  const tools = [...structuredClone(BASE.body.tools || []), TOOL];
+  const { fake, gw } = await setup(t, { turns: ['jamais'] });
+  let tunnelCall = null, posts = 0;
+  fake.deps.stream = async opts => {
+    posts++;
+    opts.onAccepted?.(); opts.onChat?.('chat-pont-claude'); opts.onUserMessageId?.('u-1');
+    opts.onEventId?.('1'); opts.onText?.('Je demande à DeepWiki. ');
+    tunnelCall = MB.call('deepwiki', 'ask_wiki_question', { repoName: 'facebook/react', question: 'licence ?' });
+    assert.ok(tunnelCall, 'réponse d’un modèle Claude lue : l’appel part aussi vers l’app');
+    return new Promise((res, rej) => {
+      const cut = () => rej(Object.assign(new Error('détaché'), { name: 'DetachError', detached: true, accepted: true }));
+      if (opts.detach?.aborted) cut(); else opts.detach?.addEventListener('abort', cut, { once: true });
+    });
+  };
+  fake.deps.resume = async (chatId, last, h) => { h.onEventId?.('9'); h.onText?.('Licence MIT.'); return { text: 'Licence MIT.', toolCalls: [], usage: null, documents: [] }; };
+  const ask = user('quelle licence a react ?');
+  const r1 = await call(gw, ccReq([ask], { body: { tools } }));
+  assert.deepEqual(r1.sse.toolUses.map(u => u.name), [TOOL.name], 'vraie carte d’outil');
+  const res = { role: 'user', content: [{ type: 'tool_result', tool_use_id: r1.sse.toolUses[0].id, content: 'MIT' }] };
+  const r2 = await call(gw, ccReq([ask, asst(r1), res], { body: { tools } }));
+  assert.deepEqual(await tunnelCall, { content: [{ type: 'text', text: 'MIT' }], isError: false });
+  assert.equal(r2.sse.text, 'Licence MIT.');
+  assert.equal(posts, 1, 'aucun nouvel envoi (I2)');
+});

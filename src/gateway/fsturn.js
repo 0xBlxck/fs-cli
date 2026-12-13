@@ -622,13 +622,15 @@ export async function runFsTurn(conv, send, reply, ctx) {
 }
 
 /**
- * Pont des connecteurs de GPT (mcpbridge.js) : pendant la lecture d'une réponse de GPT, un appel de connecteur reçu par le tunnel
+ * Pont des connecteurs inscrits sur France Student (mcpbridge.js) : pendant la lecture d'une réponse, un appel de connecteur reçu par le tunnel
  * dont l'app a l'outil devient un vrai appel d'outil dans l'app. On cesse de lire (détachement, génération NON annulée), la
  * réponse se termine par cet appel ; le tour suivant rend son résultat et se rattache à la suite. → fermeture()
+ * Tous les modèles, pas seulement GPT : France Student propose aussi les connecteurs inscrits aux modèles Claude (vu le 13/12 :
+ * Sonnet a appelé deepwiki par le tunnel dans fs-cli claude, sans carte dans Claude Code tant que le pont était réservé à GPT).
  */
 function openBridge(conv, ctx) {
   const tools = ctx.toolCtx?.tools;
-  if (ctx.agent?.provider !== 'openai' || !(Array.isArray(tools) && tools.some(t => /^mcp__/.test(String(t?.name || ''))))) return () => {};
+  if (!(Array.isArray(tools) && tools.some(t => /^mcp__/.test(String(t?.name || ''))))) return () => {};
   ctx.detach = new AbortController();
   ctx.bridging = true;
   return MB.open({
