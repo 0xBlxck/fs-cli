@@ -314,7 +314,7 @@ fs-cli connecteur liste
 fs-cli connecteur retirer canva
 ```
 
-N'importe quel serveur MCP distant (adresse https). S'il demande une connexion à ton compte, la page s'ouvre dans ton navigateur. Le connecteur marche ensuite dans le terminal, le panneau VS Code et l'app Claude : en mode France Student, l'app n'a pas de bouton « connecteur personnalisé », FS-CLI l'y ajoute comme serveur local (« Dev local ») qui relaie vers le service, sans droits administrateur. Relance l'app pour le voir.
+N'importe quel serveur MCP distant (adresse https). S'il demande une connexion à ton compte, la page s'ouvre dans ton navigateur. Le connecteur marche ensuite dans le terminal, le panneau VS Code, l'app Claude et Claude Code lancé avec `fs-cli claude` (pour cette session, sans toucher à ta configuration de Claude Code) : en mode France Student, l'app n'a pas de bouton « connecteur personnalisé », FS-CLI l'y ajoute comme serveur local (« Dev local ») qui relaie vers le service, sans droits administrateur. Relance l'app pour le voir.
 
 ### Tes connecteurs MCP pour tous les modèles, GPT compris
 

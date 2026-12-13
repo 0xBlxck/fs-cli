@@ -10,6 +10,9 @@ let host = null;            // tunnel + serveur hébergés par CE processus (pas
 let starting = null;
 
 const sleep = ms => new Promise(r => { const t = setTimeout(r, ms); t.unref?.(); });
+// attente qui garde Node en vie : dans `fs-cli -p`, rien d'autre ne tient la boucle pendant que la passerelle inscrit le connecteur,
+// et une attente unref() faisait sortir le terminal en plein branchement (code 13 « unsettled top-level await », vu le 13/12)
+const wait = ms => new Promise(r => setTimeout(r, ms));
 const alive = pid => { try { return !!pid && pid !== process.pid && process.kill(Number(pid), 0); } catch { return false; } };
 
 /**
@@ -88,7 +91,7 @@ export async function enableFor(names, { home, request, log = () => {}, cwd = os
     return { ok: false, reason: e.code === 'NO_MCP_FLAG' ? 'compte' : 'erreur', error: e.message, servers: want };
   }
   const t0 = Date.now();
-  while (!ready() && Date.now() - t0 < timeoutMs) await sleep(pollMs);
+  while (!ready() && Date.now() - t0 < timeoutMs) await wait(pollMs);
   if (!ready()) return { ok: false, reason: 'attente', servers: want };
   log({ event: 'connecteurs-gpt', branchés_pour_gpt: want });
   return { ok: true, servers: want };

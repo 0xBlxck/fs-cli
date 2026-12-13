@@ -64,3 +64,36 @@ test('enableFor : serveurs MCP fermés sur le compte → « compte », et l\'ét
   assert.equal(f.state.enabled, false);
   assert.equal(f.state.only, null);
 });
+
+test('terminal : le branchement pour GPT a lieu même quand la demande part seule (première demande d’une conversation neuve)', async () => {
+  // vu en vrai le 13/12 (3.64.8) : « avec deepwiki… » à GPT dans une conversation neuve → aucun branchement, réponse de mémoire,
+  // parce que l'appel était dans le bloc sauté quand S.bareChat est vrai
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8');
+  const call = src.indexOf('G.enableFor(named');
+  const bare = src.indexOf("if (cfg.engine === 'native' && !S.bareChat) {");
+  assert.ok(call > 0 && bare > 0, 'repères introuvables dans main.js');
+  assert.ok(call < bare, 'le branchement GPT doit précéder le bloc réservé aux conversations qui ne partent pas seules');
+  const guard = /const gptConnect = ([^;]+);/.exec(src)?.[1] || '';
+  assert.match(guard, /isOpenAiModel\(S\)/);
+  assert.doesNotMatch(guard, /bareChat/);
+});
+
+test('enableFor : l’attente du branchement garde Node en vie (fs-cli -p, rien d’autre ne tient la boucle)', async () => {
+  // vu le 13/12 : sleep() en unref → le terminal sortait en plein branchement (code 13 « unsettled top-level await »)
+  const { spawnSync } = await import('node:child_process');
+  const mod = new URL('../src/gptconnect.js', import.meta.url).href;
+  const script = `
+    const G = await import(${JSON.stringify(mod)});
+    let state = { enabled: true, ids: {}, only: ['blender'], failed: [], pid: process.ppid, userOff: false }, reads = 0;
+    const RM = {
+      readState: () => { if (++reads > 4) state.ids = { ...state.ids, deepwiki: 'srv_1' }; return structuredClone(state); },
+      writeState: (_h, s) => { state = structuredClone(s); },
+      exposableServers: () => ['blender', 'deepwiki'],
+    };
+    const r = await G.enableFor(['deepwiki'], { home: '.', request: async () => ({}), pollMs: 30, timeoutMs: 5000, deps: { RM } });
+    console.log(JSON.stringify(r));`;
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout.trim()), { ok: true, servers: ['deepwiki'] });
+});

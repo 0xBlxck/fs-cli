@@ -1,6 +1,11 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.64.9', items: [
+    'Terminal avec GPT : « avec deepwiki… » (ou tout autre connecteur de ton PC) le branche enfin dès la première demande d’une conversation neuve. En 3.64.8, ce cas-là sautait le branchement et GPT répondait de mémoire ; le terminal attend aussi le branchement au lieu de s’arrêter net (vérifié en vrai avec GPT 6 Sol et deepwiki)',
+    'Un connecteur demandé à GPT depuis le terminal ou Claude Code est inscrit par la passerelle de l’app en 10 s au plus (avant : jusqu’à une minute)',
+    'Claude Code (`fs-cli claude`) : tes propres connecteurs (« ajoute le connecteur https://… », comme deepwiki ou snov) y sont enfin aussi, pour tous les modèles, par le relais de FS-CLI qui garde ta connexion au compte. Avant : seulement dans le terminal, VS Code et l’app. Ta configuration de Claude Code n’est pas touchée',
+  ] },
   { version: '3.64.8', items: [
     'App Claude et Claude Code avec GPT : les connecteurs de ton PC (Blender, Roblox Studio…) marchent comme avec Claude. Chaque action de GPT s’affiche en direct en vraie carte d’outil, avec la demande d’autorisation de l’app, et c’est l’app qui l’exécute. Plus de fenêtre FS-CLI à part (vérifié en vrai avec GPT 6 Sol et Blender)',
     'Plus de commande à taper pour GPT : demande « avec blender… » et FS-CLI lui branche le connecteur tout seul, par la voie officielle de France Student (tunnel cloudflared protégé par un jeton secret). Pareil dans le terminal. `fs-cli connecteurs-gpt off` coupe tout et reste coupé jusqu’à `on`',

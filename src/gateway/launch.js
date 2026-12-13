@@ -463,6 +463,26 @@ export function writeClaudeSettings(file, { url, token, ask = false }) {
   return file;
 }
 
+/**
+ * Tes propres connecteurs (« ajoute le connecteur https://… », fs-cli connecteur ajouter) pour CETTE session de Claude Code,
+ * passés avec --mcp-config : par le relais de FS-CLI (fs-cli mcp-relais, qui garde ta connexion au compte), comme dans l'app.
+ * Avant (vu le 13/12) : ajoutés à FS-CLI et à l'app seulement, absents de fs-cli claude. Rien n'est écrit dans la configuration
+ * de Claude Code ; un serveur qu'il a déjà sous ce nom est laissé tel quel. → chemin du fichier, ou null (aucun connecteur)
+ */
+export const claudeMcpFile = (pid = process.pid) => path.join(GW_DIR(), `claude-mcp-${pid}.json`);
+
+export function writeConnectorsMcp(file, { servers = {}, known = [], node, cliJs, relayEntry }) {
+  const skip = new Set(known.map(n => String(n).toLowerCase()));
+  const out = {};
+  for (const [name, s] of Object.entries(servers)) {
+    if (!s || s.disabled || !s.url || s._scope !== 'user' || skip.has(name.toLowerCase())) continue;
+    out[name] = relayEntry(name, { node, cliJs });
+  }
+  if (!Object.keys(out).length) return null;
+  writePrivate(file, JSON.stringify({ mcpServers: out }, null, 2) + '\n');
+  return file;
+}
+
 /** Jeton persistant de « fs-cli gateway » (HOME_DIR/gateway/token, 0600) ; renew = --fs-nouveau-jeton. */
 export function gatewayToken(file = path.join(GW_DIR(), 'token'), { renew = false } = {}) {
   if (!renew) {
@@ -603,6 +623,15 @@ function makeHost(io) {
     pick: async o => (await import('./picker.js')).pickInTerminal(o),
     projects: async () => (await import('../api.js')).listFsProjects(),
     writePlugin,
+    // tes propres connecteurs pour cette session (writeConnectorsMcp) ; ceux que Claude Code connaît déjà sous ce nom sont laissés
+    connectorsMcp: async () => {
+      const { loadMcpConfig } = await import('../mcp.js');
+      const { relayEntry } = await import('../connectors.js');
+      let known = [];
+      try { known = Object.keys(JSON.parse(fs.readFileSync(path.join(os.homedir(), '.claude.json'), 'utf8')).mcpServers || {}); } catch {}
+      return writeConnectorsMcp(claudeMcpFile(), { servers: loadMcpConfig(os.homedir()).mcpServers || {}, known, relayEntry,
+        node: process.execPath, cliJs: (await import('node:url')).fileURLToPath(new URL('../../cli.js', import.meta.url)) });
+    },
     claudeHome: (env, home) => prepareClaudeHome({ target: CLAUDE_HOME(), env, home }),
     checkUpdate: async () => (await import('../update.js')).checkUpdate(),
     openLog,
@@ -689,8 +718,16 @@ export async function runClaude(argv, io = {}) {
   }
   // Serveurs MCP gardés par défaut : le modèle FS s'en sert avec « claude-tool mcp__… » (toolmap.js). --fs-mcp=off les coupe
   // (démarrage plus rapide) ; jamais si l'utilisateur passe lui-même --mcp-config / --strict-mcp-config.
-  const noMcp = !o.mcp && claudeOption(rest, '--mcp-config') === null && !rest.includes('--strict-mcp-config');
-  const args = [...(bin.args || []), ...(settings ? ['--settings', settings] : []), ...(noMcp ? ['--strict-mcp-config'] : []), ...(plugin ? ['--plugin-dir', plugin] : []), ...rest];
+  const ownMcp = claudeOption(rest, '--mcp-config') !== null || rest.includes('--strict-mcp-config');
+  const noMcp = !o.mcp && !ownMcp;
+  // tes propres connecteurs (deepwiki, snov… ajoutés par FS-CLI) : aussi dans Claude Code, pour cette session (writeConnectorsMcp)
+  let extraMcp = null;
+  if (o.mcp && !ownMcp && h.connectorsMcp) { try { extraMcp = await h.connectorsMcp(); } catch (e) { log.line({ event: 'connecteurs', erreur: e.message }); } }
+  if (extraMcp) log.line({ event: 'connecteurs', fichier_mcp: true });
+  const tail = [...(settings ? ['--settings', settings] : []), ...(noMcp ? ['--strict-mcp-config'] : []), ...(plugin ? ['--plugin-dir', plugin] : []), ...rest];
+  // --mcp-config prend plusieurs valeurs : toujours suivi d'une option, jamais de ta demande (elle serait lue comme un 2e fichier)
+  const mcpArgs = extraMcp && String(tail[0] || '').startsWith('-') ? ['--mcp-config', extraMcp] : [];
+  const args = [...(bin.args || []), ...mcpArgs, ...tail];
   log.line({ event: 'spawn', cmd: bin.cmd, viaCmd: !!bin.isCmd, args: args.length });
   const child = bin.isCmd
     ? h.spawn([bin.cmd, ...args].map(quoteWin).join(' '), { stdio: 'inherit', env, shell: true })
@@ -708,6 +745,7 @@ export async function runClaude(argv, io = {}) {
   try { await (await import('../gptconnect.js')).release(HOME_DIR); } catch {}   // tunnel des connecteurs pour GPT ouvert par cette session
   // le fichier de réglages de CE processus contient le jeton de la passerelle, désormais fermée : on ne le laisse pas traîner
   if (settings) { try { fs.unlinkSync(settings); } catch {} }
+  if (extraMcp) { try { fs.unlinkSync(extraMcp); } catch {} }
   let made = q.created;
   try { made = Number(deps.createdToday()) || 0; } catch {}
   h.err(`Session terminée · conversations France Student créées aujourd'hui : ${made}/50\n`);

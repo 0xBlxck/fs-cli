@@ -518,7 +518,11 @@ export async function runConnecteursGpt(d) {
     if (!cur.enabled || alive(cur.pid)) {
       log({ event: 'connecteurs-gpt', arrêt: !cur.enabled ? 'coupés (off)' : `hébergés par le processus ${cur.pid}` });
       stopAll().catch(() => {});
+      return;
     }
+    // connecteur demandé à GPT par un autre processus (terminal, Claude Code) : inscrit en 10 s au plus, pas 60 (il attend)
+    const now = pick();
+    if (now.join('\n') !== servers.join('\n')) { servers = now; sync().catch(() => {}); }
   }, d.watchMs || 10000);
   watch.unref?.();
   const timer = setInterval(() => {

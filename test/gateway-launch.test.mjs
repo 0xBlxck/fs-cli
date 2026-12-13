@@ -223,6 +223,7 @@ function harness(over = {}) {
     silence: async () => { rec.silenced++; },
     onSignal: (sig, fn) => { rec.signals[sig] = fn; },
     writePlugin: () => 'PLUGIN',
+    connectorsMcp: async () => null,                                // tes connecteurs : aucun par défaut (jamais la vraie config)
     checkUpdate: async () => null,
     ...over,
   };
@@ -460,17 +461,21 @@ test('cli.js : aide (2 lignes), /claude dans l\'aide du terminal mais pas dans l
   assert.match(CLI, /case '\/claude':[^\n]*\n\s*return println\([^\n]*fs-cli claude/);
 });
 
-test('nouveautés : entrée 3.64.8 en tête, puis 3.64.7, 3.64.6, 3.64.5, 3.64.4, 3.64.3, 3.64.2, 3.64.1, 3.64.0, 3.63.4, 3.63.3, 3.63.2, 3.63.1, 3.63.0, 3.62.2, 3.62.1, 3.62.0, 3.61.3, 3.61.2, 3.61.1, 3.61.0, 3.60.0, 3.59.1, 3.59.0, 3.58.1, 3.58.0, 3.57.3, 3.57.2, 3.57.1, 3.57.0, 3.56.15, 3.56.14, 3.56.13, 3.56.12, 3.56.11, 3.56.10, 3.56.9, 3.56.8, 3.56.7, 3.56.6, 3.56.5, 3.56.4, 3.56.3, 3.56.2, 3.56.1, 3.56.0, 3.55.4, 3.55.3, 3.55.2, 3.55.1, 3.55.0, 3.54.4, 3.54.3, 3.54.2, 3.54.1, 3.54.0, 3.53.0, 3.52.2, 3.52.1, 3.52.0, 3.51.0, 3.50.0, 3.49.2, 3.49.1, 3.49.0, 3.48.2, 3.48.1 et 3.48.0', () => {
-  assert.equal(ALL_NEWS[0].version, '3.64.8');
-  assert.match(ALL_NEWS[0].items[0], /vraie carte d’outil/);
-  assert.match(ALL_NEWS[0].items[1], /Plus de commande à taper/);
-  assert.match(ALL_NEWS[0].items[2], /Toujours pour ce connecteur/);
-  assert.equal(ALL_NEWS[1].version, '3.64.7');
-  assert.match(ALL_NEWS[1].items[0], /force le mode France Student/);
-  assert.match(ALL_NEWS[1].items[1], /connecteurs-gpt/);
-  assert.match(ALL_NEWS[1].items[3], /panneau des tâches/);
-  assert.match(ALL_NEWS[1].items[7], /Emojis/);
-  const NEWS = ALL_NEWS.slice(2);                                       // la suite : à partir de la 3.64.6
+test('nouveautés : entrée 3.64.9 en tête, puis 3.64.8, 3.64.7, 3.64.6, 3.64.5, 3.64.4, 3.64.3, 3.64.2, 3.64.1, 3.64.0, 3.63.4, 3.63.3, 3.63.2, 3.63.1, 3.63.0, 3.62.2, 3.62.1, 3.62.0, 3.61.3, 3.61.2, 3.61.1, 3.61.0, 3.60.0, 3.59.1, 3.59.0, 3.58.1, 3.58.0, 3.57.3, 3.57.2, 3.57.1, 3.57.0, 3.56.15, 3.56.14, 3.56.13, 3.56.12, 3.56.11, 3.56.10, 3.56.9, 3.56.8, 3.56.7, 3.56.6, 3.56.5, 3.56.4, 3.56.3, 3.56.2, 3.56.1, 3.56.0, 3.55.4, 3.55.3, 3.55.2, 3.55.1, 3.55.0, 3.54.4, 3.54.3, 3.54.2, 3.54.1, 3.54.0, 3.53.0, 3.52.2, 3.52.1, 3.52.0, 3.51.0, 3.50.0, 3.49.2, 3.49.1, 3.49.0, 3.48.2, 3.48.1 et 3.48.0', () => {
+  assert.equal(ALL_NEWS[0].version, '3.64.9');
+  assert.match(ALL_NEWS[0].items[0], /première demande d’une conversation neuve/);
+  assert.match(ALL_NEWS[0].items[1], /10 s au plus/);
+  assert.match(ALL_NEWS[0].items[2], /fs-cli claude/);
+  assert.equal(ALL_NEWS[1].version, '3.64.8');
+  assert.match(ALL_NEWS[1].items[0], /vraie carte d’outil/);
+  assert.match(ALL_NEWS[1].items[1], /Plus de commande à taper/);
+  assert.match(ALL_NEWS[1].items[2], /Toujours pour ce connecteur/);
+  assert.equal(ALL_NEWS[2].version, '3.64.7');
+  assert.match(ALL_NEWS[2].items[0], /force le mode France Student/);
+  assert.match(ALL_NEWS[2].items[1], /connecteurs-gpt/);
+  assert.match(ALL_NEWS[2].items[3], /panneau des tâches/);
+  assert.match(ALL_NEWS[2].items[7], /Emojis/);
+  const NEWS = ALL_NEWS.slice(3);                                       // la suite : à partir de la 3.64.6
   assert.equal(NEWS[0].version, '3.64.6');
   assert.match(NEWS[0].items[0], /vérifie que l’app s’est vraiment fermée/);
   assert.match(NEWS[0].items[1], /app-diagnostic/);
@@ -865,6 +870,52 @@ test('runClaude --fs-mcp=off : serveurs MCP coupés (--strict-mcp-config)', asyn
   await h.spawned.promise;
   assert.ok(h.rec.spawns[0].args.includes('--strict-mcp-config'));
   h.child.emit('exit', 0, null); await run;
+});
+
+test('writeConnectorsMcp : seulement tes connecteurs ajoutés (adresse https, portée user), par le relais, jamais un nom déjà connu de Claude Code', () => {
+  const file = path.join(tmpHome(), 'claude-mcp-test.json');
+  const relayEntry = (name, { node, cliJs }) => ({ command: node, args: [cliJs, 'mcp-relais', name] });
+  const servers = {
+    deepwiki: { url: 'https://mcp.deepwiki.com/mcp', _scope: 'user' },
+    Snov: { url: 'https://mcp.snov.io/mcp', _scope: 'user' },
+    canva: { url: 'https://mcp.canva.com/mcp', _scope: 'user', disabled: true },
+    playwright: { command: 'npx', args: ['@playwright/mcp'], _scope: 'user' },
+    blender: { command: 'blender-mcp', _scope: 'importé' },
+    meta: { url: 'https://meta.example/mcp', _scope: 'importé' },
+  };
+  const out = L.writeConnectorsMcp(file, { servers, known: ['snov'], node: '/bin/node', cliJs: '/fs/cli.js', relayEntry });
+  assert.equal(out, file);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { mcpServers: { deepwiki: { command: '/bin/node', args: ['/fs/cli.js', 'mcp-relais', 'deepwiki'] } } });
+  if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(L.writeConnectorsMcp(path.join(tmpHome(), 'vide.json'), { servers: { blender: servers.blender }, known: [], node: 'n', cliJs: 'c', relayEntry }), null);
+});
+
+test('runClaude : tes connecteurs passés à Claude Code (--mcp-config, toujours suivi d’une option) ; jamais avec --fs-mcp=off ni ton propre --mcp-config', async () => {
+  let calls = 0;
+  let h = harness({ connectorsMcp: async () => { calls++; return 'C:\\fs\\claude-mcp.json'; } });
+  let run = L.runClaude(['-p', 'x'], h.io);
+  await h.spawned.promise;
+  let args = h.rec.spawns[0].args;
+  const i = args.indexOf('--mcp-config');
+  assert.ok(i >= 0, 'fichier des connecteurs passé');
+  assert.equal(args[i + 1], 'C:\\fs\\claude-mcp.json');
+  assert.match(args[i + 2], /^-/, 'jamais suivi de la demande (--mcp-config prend plusieurs valeurs)');
+  h.child.emit('exit', 0, null); await run;
+
+  h = harness({ connectorsMcp: async () => { calls++; return 'X'; } });
+  run = L.runClaude(['--fs-mcp=off', '-p', 'x'], h.io);
+  await h.spawned.promise;
+  assert.ok(!h.rec.spawns[0].args.includes('--mcp-config'));
+  h.child.emit('exit', 0, null); await run;
+
+  h = harness({ connectorsMcp: async () => { calls++; return 'X'; } });
+  run = L.runClaude(['--mcp-config', 'perso.json', '-p', 'x'], h.io);
+  await h.spawned.promise;
+  args = h.rec.spawns[0].args;
+  assert.equal(args.filter(a => a === '--mcp-config').length, 1);
+  assert.ok(!args.includes('X'));
+  h.child.emit('exit', 0, null); await run;
+  assert.equal(calls, 1, 'appelé seulement quand il sert');
 });
 
 test('runClaude : sessions de fs claude à part (CLAUDE_CONFIG_DIR) ; --fs-historique commun : comme avant ; échec → dossier habituel, signalé', async () => {
