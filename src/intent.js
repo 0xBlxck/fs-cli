@@ -4,6 +4,7 @@
 
 import fs from 'node:fs';
 import { connectorRequest } from './connectors.js';
+import { installRequest } from './mcpcatalog.js';
 
 /** Chemins du message (entre guillemets, ou non : « C:\…\test multi agent » est prolongé mot par mot tant que le dossier existe sur le disque),
  *  remplacés par `mark(chemin)` : un nom de dossier n'est jamais lu comme une demande (« multi agent » ≠ équipe d'agents). */
@@ -92,6 +93,11 @@ export function detectIntent(raw) {
   // ── connecteur : « ajoute le connecteur https://mcp.notion.com/mcp » (même phrase que dans l'app Claude, src/connectors.js)
   const con = connectorRequest(text);
   if (con) return { cmd: '/connecteur', arg: `ajouter ${con.name} ${con.url}`, label: `ajouter le connecteur « ${con.name} » (terminal, VS Code et app Claude)` };
+  // ── MCP par son nom : « installe le MCP de Roblox Studio » (src/mcpcatalog.js, même phrase que dans l'app Claude)
+  const ins = installRequest(text);
+  if (ins?.kind === 'local') return { cmd: '/connecteur', arg: `installer ${ins.entry.id}`, label: `installer ${ins.entry.label} (terminal, VS Code, app Claude et Claude Code)` };
+  if (ins?.kind === 'remote') return { cmd: '/connecteur', arg: `ajouter ${ins.name} ${ins.url}`, label: `ajouter le connecteur « ${ins.label} » (connexion à ton compte si besoin)` };
+  if (ins?.kind === 'inconnu') return { cmd: '/connecteur', arg: 'catalogue', label: 'MCP installables par une phrase' };
 
   // ── mémoire : « retiens que… », « souviens-toi que… », « n'oublie pas que… »
   const mem = head.match(/^(?:s['’]il te pla[iî]t,?\s*)?(?:retiens|m[ée]morise|souviens[- ]toi|rappelle[- ]toi|n['’]oublie\s+pas|note\s+bien)\s*(?:bien\s*)?(?:que|qu['’]|:|de|d['’])?\s*([\s\S]+)/i);

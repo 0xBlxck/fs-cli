@@ -12,6 +12,7 @@ function fakeRM({ exposable = ['blender', 'Roblox_Studio'], flag = true } = {}) 
     readState: () => structuredClone(state),
     writeState: (_h, s) => { state = structuredClone(s); },
     exposableServers: () => exposable,
+    hostAlive: st => { try { return !!st.pid && st.pid !== process.pid && Date.now() - (st.beat || 0) < 45000 && process.kill(st.pid, 0); } catch { return false; } },
     async runConnecteursGpt() {
       if (!flag) throw Object.assign(new Error('les serveurs MCP ne sont pas activés'), { code: 'NO_MCP_FLAG' });
       calls.runs++;
@@ -85,15 +86,28 @@ test('enableFor : l’attente du branchement garde Node en vie (fs-cli -p, rien 
   const mod = new URL('../src/gptconnect.js', import.meta.url).href;
   const script = `
     const G = await import(${JSON.stringify(mod)});
-    let state = { enabled: true, ids: {}, only: ['blender'], failed: [], pid: process.ppid, userOff: false }, reads = 0;
+    let state = { enabled: true, ids: {}, only: ['blender'], failed: [], pid: process.ppid, beat: Date.now(), userOff: false }, reads = 0;
     const RM = {
       readState: () => { if (++reads > 4) state.ids = { ...state.ids, deepwiki: 'srv_1' }; return structuredClone(state); },
       writeState: (_h, s) => { state = structuredClone(s); },
       exposableServers: () => ['blender', 'deepwiki'],
+      hostAlive: st => { try { return !!st.pid && st.pid !== process.pid && Date.now() - (st.beat || 0) < 45000 && process.kill(st.pid, 0); } catch { return false; } },
     };
     const r = await G.enableFor(['deepwiki'], { home: '.', request: async () => ({}), pollMs: 30, timeoutMs: 5000, deps: { RM } });
     console.log(JSON.stringify(r));`;
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', timeout: 20000 });
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout.trim()), { ok: true, servers: ['deepwiki'] });
+});
+
+test('(14/12, vu chez un membre) état laissé avec le numéro d\'un programme sans rapport : le tunnel est ouvert ici, plus de « pas encore joignable » sans fin', async () => {
+  await G.stopHost();
+  const f = fakeRM();
+  f.set({ enabled: true, ids: { blender: 'srv_blender' }, only: ['blender'], pid: process.ppid, beat: 0 });   // vivant, mais aucun signe de vie
+  const steps = [];
+  const r = await G.enableFor(['Roblox_Studio'], opts(f, { step: t => steps.push(t) }));
+  assert.equal(r.ok, true);
+  assert.equal(f.calls.runs, 1, 'hébergé par ce processus');
+  assert.doesNotMatch(steps.join(''), /déjà en marche/);
+  await G.stopHost();
 });

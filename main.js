@@ -152,9 +152,9 @@ if (sub === 'connecteurs-gpt') {
   const action = String(process.argv[3] || 'on').toLowerCase();
   const st = R.readState(HOME_DIR);
   const say = t => process.stdout.write(t + '\n');
-  const alive = pid => { try { return !!pid && pid !== process.pid && process.kill(pid, 0); } catch { return false; } };
+  const alive = () => R.hostAlive(st);
   if (['statut', 'status', 'etat', 'état'].includes(action)) {
-    say(st.enabled ? `Activé${alive(st.pid) ? ' et en marche' : ' (rien en marche : relance « fs-cli connecteurs-gpt »)'}${st.url ? ` · adresse ${st.url}` : ''}` : 'Désactivé.');
+    say(st.enabled ? `Activé${alive() ? ' et en marche' : ' (rien en marche : relance « fs-cli connecteurs-gpt »)'}${st.url ? ` · adresse ${st.url}` : ''}` : 'Désactivé.');
     for (const [n, id] of Object.entries(st.ids || {})) say(`  ${n} · ${(st.failed || []).includes(n) ? 'inscription refusée au dernier essai (adresse pas encore joignable) : nouvel essai chaque minute' : `inscrit sur France Student (${id})`}`);
     process.exit(0);
   }
@@ -168,7 +168,7 @@ if (sub === 'connecteurs-gpt') {
   if (action !== 'on') { process.stderr.write('Usage : fs-cli connecteurs-gpt [on [connecteur…] [--sans-confirmation] | off | statut]\n'); process.exit(1); }
   const noConfirm = process.argv.includes('--sans-confirmation');
   const only = process.argv.slice(4).filter(a => !a.startsWith('--'));   // connecteurs choisis ; rien = tous les actifs et approuvés
-  if (alive(st.pid)) { say(`Déjà en marche (processus ${st.pid})${st.url ? ` · ${st.url}` : ''}. « fs-cli connecteurs-gpt statut » pour le détail.`); process.exit(0); }
+  if (alive()) { say(`Déjà en marche (processus ${st.pid})${st.url ? ` · ${st.url}` : ''}. « fs-cli connecteurs-gpt statut » pour le détail.`); process.exit(0); }
   R.writeState(HOME_DIR, { ...st, enabled: true, noConfirm, only: only.length ? only : null, userOff: false });   // jeton : neuf à chaque démarrage (runConnecteursGpt)
   const { McpManager } = await import('./src/mcp.js');
   const os = await import('node:os');
@@ -177,7 +177,7 @@ if (sub === 'connecteurs-gpt') {
   if (noConfirm) say('⚠ Sans confirmation : un modèle pourra exécuter du code par tes connecteurs sans te demander.');
   try {
     const run = await R.runConnecteursGpt({ home: HOME_DIR, cwd: os.homedir(), request: api.requestJson, manager: () => mgr, log: () => {} });
-    R.writeState(HOME_DIR, { ...R.readState(HOME_DIR), pid: process.pid });
+    R.writeState(HOME_DIR, { ...R.readState(HOME_DIR), pid: process.pid, beat: Date.now() });
     const s = run.sync;
     say(`Adresse du tunnel : ${run.url}`);
     say(run.servers.length ? `Connecteurs exposés : ${run.servers.join(', ')}` : 'Aucun connecteur actif et approuvé (/mcp dans le terminal pour en ajouter ou en approuver).');
@@ -1662,7 +1662,7 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
         const r = await G.enableFor(named, { home: HOME_DIR, request: api.requestJson }).catch(e => ({ ok: false, reason: 'erreur', error: e.message }));
         ui.spinner.stop();
         if (r.ok) println(c.dim(`  ＋ connecteur ${r.servers.join(', ')} branché pour GPT (tunnel sécurisé ; fs-cli connecteurs-gpt off pour couper)`));
-        else println(c.yellow(`  ${({ off: 'connecteurs coupés pour GPT (fs-cli connecteurs-gpt on pour les rebrancher)', absent: `${named.join(', ')} : connecteur que FS-CLI ne peut pas ouvrir à GPT`, compte: 'serveurs MCP fermés sur ton compte France Student', attente: 'connecteur pas encore joignable par France Student, réessaie dans une minute' })[r.reason] || `branchement impossible : ${r.error || 'erreur'}`} · un modèle Claude (/model) s'en sert directement`));
+        else println(c.yellow(`  ${({ off: 'connecteurs coupés pour GPT (fs-cli connecteurs-gpt on pour les rebrancher)', absent: `${named.join(', ')} : connecteur que FS-CLI ne peut pas ouvrir à GPT`, compte: 'serveurs MCP fermés sur ton compte France Student', attente: `connecteur pas encore joignable par France Student${r.error ? ` (${String(r.error).slice(0, 120)})` : ''}, réessaie dans une minute` })[r.reason] || `branchement impossible : ${r.error || 'erreur'}`} · un modèle Claude (/model) s'en sert directement`));
       }
     }
     if (cfg.engine === 'native' && !S.bareChat) {                                     // MCP et skills du PC : annoncés à toute conversation qui ne les a pas encore vus (y compris après /resume)

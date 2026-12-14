@@ -121,7 +121,12 @@ export function parseFsMcp(command) {
 const mcpServerOf = name => (/^mcp__(.+?)__/.exec(name) || [])[1] || null;
 /** serveurs MCP de l'app elle-même (Cowork, plugins, tâches planifiées…) : jamais présentés comme des connecteurs de l'utilisateur
  *  (vu le 12/12 : « Le connecteur cowork est bien activé, mais les modèles GPT… » parce que « cowork » figurait dans un chemin) */
-export const APP_MCP_SERVERS = ['cowork', 'plugins', 'skills', 'session_info', 'workspace', 'scheduled-tasks'];
+export const APP_MCP_SERVERS = ['cowork', 'plugins', 'skills', 'session_info', 'workspace', 'scheduled-tasks',
+  // onglet Code de l'app (liste de tâches, sessions, vues, navigateur intégré, terminal…) : vu le 14/12, l'aiguillage proposait
+  // « ccd_turn » par fs-mcp pour une demande Roblox Studio → refus « ne peut pas servir de moteur à un outil externe »
+  'mcp-registry', 'visualize', 'terminal', 'Claude_Browser', 'Claude_Preview'];
+/** serveur de l'app elle-même (liste ci-dessus, ou ccd_… de l'onglet Code) */
+export const isAppServer = s => APP_MCP_SERVERS.includes(s) || /^ccd_/i.test(String(s || ''));
 const normServer = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
 /** serveurs MCP présents dans les outils de Claude Code → Map(nom → [outils]) */
 export function mcpServers(tools) {
@@ -202,7 +207,7 @@ export function mcpNamed(text, tools) {
   const sub = s => [...new Set((map.get(s) || []).map(x => /^([a-z0-9][a-z0-9-]{1,39})__/i.exec(x.name.slice(`mcp__${s}__`.length))?.[1]).filter(Boolean))];
   const hit = name => { const w = String(name).toLowerCase().split(/[^a-z0-9]+/).filter(x => x.length >= 3); return w.length > 0 && (low.includes(` ${w.join(' ')} `) || low.includes(` ${w.join('')} `)); };
   return [...map.keys()].filter(s => {
-    if (APP_MCP_SERVERS.includes(s)) return false;
+    if (isAppServer(s)) return false;
     if (sub(s).some(hit)) return true;
     const words = s.toLowerCase().replace(/^claude_ai_/, '').split(/[^a-z0-9]+/).filter(w => w.length >= 3);
     const joined = words.join(' ');

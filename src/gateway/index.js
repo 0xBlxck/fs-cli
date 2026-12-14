@@ -26,6 +26,7 @@ import { synthId } from './ids.js';
 import { searchPlan, SEARCH_TOOL } from './toolsearch.js';
 import * as MB from './mcpbridge.js';
 import { connectorRequest } from '../connectors.js';
+import { installRequest, catalogText, installText } from '../mcpcatalog.js';
 import { textCleaner } from '../native.js';
 import { needsWeb, webFor } from '../webneed.js';
 import { hookVerdict } from '../goal.js';
@@ -35,6 +36,21 @@ import { readImports } from '../fsexport.js';
 // (03/12 : l'ancien texte, « GPT refuse les connecteurs », faisait croire que le connecteur était en panne)
 // GPT ne pilote pas les connecteurs du PC par FS-CLI (ses consignes FS le font refuser) ; il se sert en revanche des connecteurs
 // INSCRITS sur France Student (fs-cli connecteurs-gpt : le site les appelle lui-même, vérifié en vrai le 13/12 avec Blender)
+/** installation réelle d'un MCP du PC (src/mcpcatalog.js) : FS-CLI, app (chat, Cowork) et Claude Code (onglet Code) */
+async function installMcpHere(entry, { say } = {}) {
+  const K = await import('../mcpcatalog.js');
+  const { McpManager } = await import('../mcp.js');
+  const { appDirs, claudeCodeMcp } = await import('../claudeapp.js');
+  const { findClaude } = await import('./launch.js');
+  const cwd = os.homedir();
+  const mgr = new McpManager({ cwd });
+  try {
+    return await K.installLocal(entry, { home: HOME_DIR, cwd, say, manager: () => mgr,
+      appConfig: path.join(appDirs().thirdParty, 'claude_desktop_config.json'),
+      claudeJson: path.join(cwd, '.claude.json'), readClaudeCode: claudeCodeMcp, claude: findClaude() });
+  } finally { await mgr.closeAll().catch(() => {}); }
+}
+
 /** ajout réel d'un connecteur (src/connectors.js) : registre de FS-CLI + entrée « Dev local » de l'app */
 async function addConnectorHere(name, url, { out } = {}) {
   const C = await import('../connectors.js');
@@ -57,7 +73,7 @@ export const gptMcpNote = (servers, { stopped = false, reason = null, error = nu
   if (reason === 'absent') return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'ne sont' : 'n\'est'} pas ${many ? 'des connecteurs' : 'un connecteur'} de ton PC que FS-CLI peut ouvrir à GPT (connecteur en ligne de l'app, ou pas encore approuvé : /mcp dans le terminal FS-CLI). Pour ${many ? 'les' : 'l\''}utiliser maintenant, ${claude}.)`;
   if (reason === 'compte') return `(France Student n'a pas ouvert les serveurs MCP sur ton compte : GPT ne peut pas utiliser ${list}. ${claude[0].toUpperCase() + claude.slice(1)}.)`;
   if (reason === 'erreur') return `(Impossible de rendre ${list} joignable par GPT${error ? ` : ${String(error).slice(0, 160)}` : ''}. Réessaie, ou ${claude}.)`;
-  if (stopped === 'pending' || reason === 'attente') return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'ne sont' : 'n\'est'} pas encore joignable${many ? 's' : ''} par France Student (adresse du tunnel en cours d'inscription, nouvel essai chaque minute) : GPT ne pourra pas ${many ? 'les' : 'le'} utiliser pour cette demande. Réessaie dans une minute.)`;
+  if (stopped === 'pending' || reason === 'attente') return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'ne sont' : 'n\'est'} pas encore joignable${many ? 's' : ''} par France Student (adresse du tunnel en cours d'inscription, nouvel essai chaque minute${error ? ` ; réponse de France Student : ${String(error).slice(0, 160)}` : ''}) : GPT ne pourra pas ${many ? 'les' : 'le'} utiliser pour cette demande. Réessaie dans une minute.)`;
   if (stopped) return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'sont inscrits' : 'est inscrit'} pour GPT sur France Student, mais le tunnel de FS-CLI est coupé : lance « fs-cli connecteurs-gpt on » dans un terminal, sinon GPT ne pourra pas ${many ? 'les' : 'le'} joindre.)`;
   return `(${many ? 'Les connecteurs' : 'Le connecteur'} ${list} ${many ? 'sont' : 'est'} sur ton PC : les modèles GPT ne peuvent s'en servir qu'une fois ${many ? 'inscrits' : 'inscrit'} sur France Student. Lance « fs-cli connecteurs-gpt on ${servers.join(' ')} » dans un terminal, ou choisis un modèle Claude en bas à droite.)`;
 };
@@ -65,8 +81,10 @@ export const gptMcpNote = (servers, { stopped = false, reason = null, error = nu
 export function gptConnecteurs(home = HOME_DIR) {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(home, 'connecteurs-gpt.json'), 'utf8'));
+    // hôte vraiment en marche : processus vivant ET signe de vie récent (remotemcp.hostRunning ; un numéro seul peut avoir été
+    // redonné à un autre programme après un redémarrage)
     let running = false;
-    try { running = !!j.pid && process.kill(Number(j.pid), 0); } catch {}
+    try { running = !!j.pid && Date.now() - (Number(j.beat) || 0) < 45_000 && process.kill(Number(j.pid), 0); } catch {}
     const failed = new Set((Array.isArray(j.failed) ? j.failed : []).map(n => String(n).toLowerCase()));
     return { names: new Set(j.enabled ? Object.keys(j.ids || {}).map(n => n.toLowerCase()) : []), running: running, failed };
   } catch { return { names: new Set(), running: false, failed: new Set() }; }
@@ -656,6 +674,28 @@ export function createGateway(deps, opts = {}) {
     localTurn(conv, reply, text);
   }
 
+  async function installTurn(conv, reply, req) {
+    if (req.kind === 'remote') return connectorTurn(conv, reply, { name: req.name, url: req.url });
+    if (req.kind === 'inconnu') return localTurn(conv, reply, `Je ne sais pas encore installer « ${req.what} » tout seul. ${catalogText()}`);
+    const e = req.entry;
+    reply.headers();
+    reply.thinking(`Installation de ${e.label}…\n`);
+    let r;
+    try { r = await (deps.installMcp || installMcpHere)(e, { say: m => reply.thinking(String(m).replace(/\s*$/, '') + '\n') }); }
+    catch (err) { r = { ok: false, error: String(err?.message || err), notes: [] }; }
+    line({ event: 'installation-mcp', mcp: e.id, ok: !!r.ok, nom: r.name, outils: r.tools?.length ?? null, lieux: r.places, erreur: r.error?.slice(0, 160) });
+    // tous les modèles : inscription sur France Student en fond (tunnel), sans faire attendre la réponse
+    let off = false;
+    try { off = JSON.parse(fs.readFileSync(path.join(HOME_DIR, 'connecteurs-gpt.json'), 'utf8')).userOff === true; } catch {}
+    const registering = !!r.ok && typeof deps.gptConnectors === 'function' && !off;   // « fs-cli connecteurs-gpt off » respecté
+    if (registering) {
+      Promise.resolve(deps.gptConnectors([r.name], { who: 'France Student', log: obj => line(obj) }))
+        .then(x => line({ event: 'installation-mcp', inscrit: r.name, ok: !!x?.ok, raison: x?.reason, erreur: x?.error }))
+        .catch(err => line({ event: 'installation-mcp', inscrit: r.name, ok: false, erreur: String(err?.message || err) }));
+    }
+    localTurn(conv, reply, installText(e, r, { registering }));
+  }
+
   async function runFsCommand(conv, cmd, reply, avail = new Set()) {
     const key = conv.key || conv.id;
     if (cmd.name === 'usage') return localTurn(conv, reply, await usageText());
@@ -783,6 +823,9 @@ export function createGateway(deps, opts = {}) {
     // l'app (Plug-ins › Connecteurs après relance) et dans le terminal/VS Code. En mode France Student, l'app n'a aucun champ pour ça.
     const conReq = cls.kind === 'main' && !u.results.length && u.text ? connectorRequest(u.text) : null;
     if (conReq) { await connectorTurn(conv, reply, conReq); return { outcome: 'connecteur', chatId: conv.chatId, cache: false }; }
+    // « installe le MCP de Roblox Studio » : installé par FS-CLI (pas de conversation dépensée, pas de refus possible du modèle)
+    const insReq = cls.kind === 'main' && !u.results.length && u.text ? installRequest(u.text) : null;
+    if (insReq) { await installTurn(conv, reply, insReq); return { outcome: 'installation', chatId: conv.chatId, cache: false }; }
     const cmd = cls.kind === 'main' && !u.results.length ? fsCommand(u.text) : null;
     if (cmd) { await runFsCommand(conv, cmd, reply, avail); return { outcome: 'commande', chatId: conv.chatId, cache: false }; }
     // recherche web : GPT cherchait même pour « node --version » (58 réponses sur 97 le 02/12) → proposée à GPT seulement quand le
@@ -1062,7 +1105,28 @@ export function createGateway(deps, opts = {}) {
       // conversation commencée avec GPT puis passée à Claude : les connecteurs que GPT ne pouvait pas utiliser sont expliqués à
       // Claude (vu le 03/12 : « mcp connecté » après une demande Blender faite à GPT, Claude n'avait aucun moyen de joindre Blender)
       const wanted = [...new Set([...mcpNamed(u.text, tools), ...(conv.bare ? (conv.gptMcpWarned || []).filter(s => mcpBrief(s, tools)) : [])])];
-      for (const s of wanted.filter(x => !(conv.mcpBriefed || []).includes(x))) { conv.notes = [...(conv.notes || []), mcpBrief(s, tools)]; conv.mcpBriefed = [...(conv.mcpBriefed || []), s]; }
+      const todo = wanted.filter(x => !(conv.mcpBriefed || []).includes(x));
+      // Connecteur du PC (Blender, Roblox Studio…) : par la voie OFFICIELLE de France Student, comme pour GPT (serveur MCP inscrit
+      // par le tunnel ; FS le propose lui-même au modèle, l'appel revient en carte dans l'app). La note « lance-le avec fs-mcp »
+      // est un protocole d'outil écrit dans le message : les consignes de FS le font refuser (vu le 14/12 chez un membre, Claude :
+      // « ne peut pas servir de moteur à un outil externe… fs-mcp proposés dans ce message », rien fait dans Roblox Studio).
+      // Elle ne reste que pour ce qui ne peut pas être inscrit (connecteur en ligne de l'app, branchement impossible).
+      const official = [];
+      if (todo.length && typeof deps.gptConnectors === 'function') {
+        const reg = gptConnecteurs();
+        official.push(...todo.filter(s => reg.names.has(s.toLowerCase()) && reg.running && !reg.failed.has(s.toLowerCase())));
+        const need = todo.filter(s => !official.includes(s));
+        if (need.length) {
+          reply.headers();
+          const r = await deps.gptConnectors(need, { who: 'France Student', step: t => reply.thinking(t), log: obj => line(obj) }).catch(e => ({ ok: false, reason: 'erreur', error: e.message, servers: need }));
+          line({ event: 'connecteurs-pc', modèle: agent?.provider || null, demande: need, ok: !!r.ok, raison: r.reason || undefined });
+          if (r.ok) { official.push(...need); reply.thinking(`Connecteur ${need.join(', ')} : prêt.\n`); }
+        }
+      }
+      for (const s of todo) {
+        if (!official.includes(s)) conv.notes = [...(conv.notes || []), mcpBrief(s, tools)];
+        conv.mcpBriefed = [...(conv.mcpBriefed || []), s];
+      }
       aiguillage(conv, u.text, body, tools, env);
     }
     // notes de mémoire de l'app (MEMORY.md, jointes par Claude Code au premier message) : dans le préambule d'un chat neuf,

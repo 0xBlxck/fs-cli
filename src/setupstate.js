@@ -80,8 +80,7 @@ async function defaultGpt() {
   const RM = await import('./remotemcp.js');
   const { HOME_DIR } = await import('./config.js');
   const st = RM.readState(HOME_DIR);
-  let running = false;
-  try { running = !!st.pid && process.kill(st.pid, 0); } catch {}
+  const running = RM.hostRunning(st);
   const bin = path.join(HOME_DIR, 'bin', process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared');
   return { enabled: st.enabled, userOff: st.userOff, running, inscrits: Object.keys(st.ids || {}).length, cloudflared: fs.existsSync(bin) || !!st.url };
 }

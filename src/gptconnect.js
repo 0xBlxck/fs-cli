@@ -13,7 +13,6 @@ const sleep = ms => new Promise(r => { const t = setTimeout(r, ms); t.unref?.();
 // attente qui garde Node en vie : dans `fs-cli -p`, rien d'autre ne tient la boucle pendant que la passerelle inscrit le connecteur,
 // et une attente unref() faisait sortir le terminal en plein branchement (code 13 « unsettled top-level await », vu le 13/12)
 const wait = ms => new Promise(r => setTimeout(r, ms));
-const alive = pid => { try { return !!pid && pid !== process.pid && process.kill(Number(pid), 0); } catch { return false; } };
 
 /**
  * Hébergement dans ce processus (au démarrage de la passerelle si activé, ou à la première demande) → poignée de
@@ -33,7 +32,7 @@ export async function startHost({ home, request, log = () => {}, cwd = os.homedi
     try {
       const dir = (await import('node:path')).join(home, 'gateway', 'ponts');          // annuaire des passerelles (mcpbridge.js)
       const r = await RM.runConnecteursGpt({ home, cwd, request, manager, log, bridge: (s, t, a) => MB.relay(s, t, a, { dir, log }), ...(deps.run || {}) });
-      RM.writeState(home, { ...RM.readState(home), pid: process.pid });
+      RM.writeState(home, { ...RM.readState(home), pid: process.pid, beat: Date.now() });
       host = {
         get url() { return r.url; }, get stopped() { return r.stopped; }, refresh: () => r.refresh(),
         stop: async () => { await r.stop().catch(() => {}); await mgr?.closeAll?.().catch(() => {}); if (host?.inner === r) host = null; },
@@ -66,7 +65,7 @@ export async function release(home, { timeoutMs = 2000 } = {}) {
  *   compte : serveurs MCP fermés sur le compte ; attente : pas encore inscrit au bout du délai.
  * step(texte) : où on en est (réflexion de l'app). deps (tests) : { RM, exposable(cwd), manager(), run }
  */
-export async function enableFor(names, { home, request, log = () => {}, cwd = os.homedir(), step = () => {}, timeoutMs = 90_000, pollMs = 1000, deps = {} }) {
+export async function enableFor(names, { home, request, log = () => {}, cwd = os.homedir(), step = () => {}, who = 'GPT', timeoutMs = 90_000, pollMs = 1000, deps = {} }) {
   const RM = deps.RM || await import('./remotemcp.js');
   const st = RM.readState(home);
   const want0 = [...new Set((names || []).map(String))];
@@ -75,15 +74,16 @@ export async function enableFor(names, { home, request, log = () => {}, cwd = os
   const want = [...new Set(want0.map(n => exposable.find(e => e.toLowerCase() === n.toLowerCase())).filter(Boolean))];
   if (!want.length) return { ok: false, reason: 'absent', servers: want0 };
   const ready = () => { const s = RM.readState(home); return s.enabled && want.every(n => s.ids?.[n] && !(s.failed || []).includes(n)); };
-  if (ready() && ((host && !host.stopped) || alive(st.pid))) return { ok: true, servers: want };
+  const other = () => RM.hostAlive(RM.readState(home));
+  if (ready() && ((host && !host.stopped) || other())) return { ok: true, servers: want };
   // ces connecteurs-là s'ajoutent à ceux déjà choisis (« tous » reste « tous »)
   const only = st.enabled && !st.only?.length ? null : [...new Set([...(st.only || []), ...want])];
   RM.writeState(home, { ...st, enabled: true, only });
   try {
-    if (host && !host.stopped) { step(`Connecteur ${want.join(', ')} : branchement pour GPT…\n`); await host.refresh(); }
-    else if (alive(st.pid)) step(`Connecteur ${want.join(', ')} : branchement pour GPT par FS-CLI déjà en marche…\n`);   // il l'inscrit dans la minute
+    if (host && !host.stopped) { step(`Connecteur ${want.join(', ')} : branchement pour ${who}…\n`); await host.refresh(); }
+    else if (other()) step(`Connecteur ${want.join(', ')} : branchement pour ${who} par FS-CLI déjà en marche…\n`);   // il l'inscrit dans la minute
     else {
-      step(`Connecteur ${want.join(', ')} : je le rends joignable par GPT (tunnel sécurisé, la première fois peut prendre une minute)…\n`);
+      step(`Connecteur ${want.join(', ')} : je le rends joignable par ${who} (tunnel sécurisé, la première fois peut prendre une minute)…\n`);
       await startHost({ home, request, log, cwd, deps });
     }
   } catch (e) {
@@ -92,7 +92,11 @@ export async function enableFor(names, { home, request, log = () => {}, cwd = os
   }
   const t0 = Date.now();
   while (!ready() && Date.now() - t0 < timeoutMs) await wait(pollMs);
-  if (!ready()) return { ok: false, reason: 'attente', servers: want };
+  if (!ready()) {
+    // pourquoi (refus de France Student au dernier essai), pour que le message le dise au lieu d'un simple « réessaie »
+    const why = (RM.readState(home).why || []).filter(w => want.includes(w.name)).map(w => `${w.status || 'réseau'}${w.message ? ' ' + w.message : ''}`)[0];
+    return { ok: false, reason: 'attente', servers: want, ...(why ? { error: why } : {}) };
+  }
   log({ event: 'connecteurs-gpt', branchés_pour_gpt: want });
   return { ok: true, servers: want };
 }

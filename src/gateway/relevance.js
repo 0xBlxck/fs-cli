@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { mcpToolsText, APP_MCP_SERVERS } from './toolmap.js';
+import { mcpToolsText, isAppServer } from './toolmap.js';
 
 const STOP = new Set(('les des une est pas que qui pour dans sur avec mon mes ton tes son ses nos vos leur leurs fait faire fais moi toi lui elle '
   + 'nous vous ils elles mais donc car ceci cela cette ces aux par plus tout tous toute toutes bien comme quoi peux peut veux vais etre avoir '
@@ -114,7 +114,7 @@ export function mcpDocs(tools) {
   const by = new Map();
   for (const t of tools || []) {
     const m = /^mcp__(.+?)__(.+)$/.exec(String(t?.name || ''));
-    if (!m || APP_MCP_SERVERS.includes(m[1])) continue;   // outils de l'app elle-même
+    if (!m || isAppServer(m[1])) continue;   // outils de l'app elle-même
     if (!by.has(m[1])) by.set(m[1], []);
     by.get(m[1]).push(t);
   }

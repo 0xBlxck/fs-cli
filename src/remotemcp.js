@@ -399,9 +399,25 @@ export function readState(home) {
   // pid : l'hôte en marche (terminal ou passerelle de l'app). Il manquait (13/12) : « déjà en marche ? » ne voyait jamais rien et deux
   // hôtes inscrivaient chacun leur adresse pour le même connecteur
   // userOff : « fs-cli connecteurs-gpt off » tapé par l'utilisateur ; rien ne les rallume alors tout seul (gptconnect.js)
-  try { const j = JSON.parse(fs.readFileSync(stateFile(home), 'utf8')); return { enabled: !!j.enabled, token: String(j.token || ''), ids: j.ids || {}, url: j.url || null, noConfirm: j.noConfirm === true, only: Array.isArray(j.only) ? j.only : null, pid: Number(j.pid) || null, tunnelPid: Number(j.tunnelPid) || null, failed: Array.isArray(j.failed) ? j.failed : [], userOff: j.userOff === true }; }
-  catch { return { enabled: false, token: '', ids: {}, url: null, noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [], userOff: false }; }
+  try { const j = JSON.parse(fs.readFileSync(stateFile(home), 'utf8')); return { enabled: !!j.enabled, token: String(j.token || ''), ids: j.ids || {}, url: j.url || null, noConfirm: j.noConfirm === true, only: Array.isArray(j.only) ? j.only : null, pid: Number(j.pid) || null, tunnelPid: Number(j.tunnelPid) || null, failed: Array.isArray(j.failed) ? j.failed : [], userOff: j.userOff === true, beat: Number(j.beat) || 0, why: Array.isArray(j.why) ? j.why : [] }; }
+  catch { return { enabled: false, token: '', ids: {}, url: null, noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [], userOff: false, beat: 0, why: [] }; }
 }
+/**
+ * L'hôte noté dans l'état (pid) tient-il vraiment le tunnel ? Un numéro de processus ne suffit pas : terminal fermé ou PC
+ * redémarré, Windows redonne le numéro à un autre programme et FS-CLI croyait « déjà en marche » pour toujours (vu le 14/12 chez un
+ * membre : « connecteur pas encore joignable par France Student » à chaque demande, aucun tunnel ; la passerelle de l'app ne
+ * rouvrait pas non plus le tunnel à son démarrage). L'hôte écrit donc un signe de vie (beat) toutes les 10 s : sans signe récent,
+ * personne n'héberge. Un hôte d'une version d'avant (sans signe de vie) est remplacé : il s'arrête de lui-même en voyant le nouveau.
+ */
+export const HOST_BEAT_MS = 10_000, HOST_FRESH_MS = 45_000;
+export function hostRunning(st, { now = Date.now(), kill = (p, sig) => process.kill(p, sig) } = {}) {
+  const pid = Number(st?.pid) || 0;
+  if (!pid || now - (Number(st?.beat) || 0) >= HOST_FRESH_MS) return false;
+  try { kill(pid, 0); return true; } catch { return false; }
+}
+/** un AUTRE processus héberge (pas celui-ci) */
+export const hostAlive = (st, o = {}) => Number(st?.pid) !== (o.self ?? process.pid) && hostRunning(st, o);
+
 export function writeState(home, st) {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   fs.writeFileSync(stateFile(home), JSON.stringify(st, null, 2), { mode: 0o600 });
@@ -489,17 +505,31 @@ export function confirmOnPc({ server, tool, args }, { platform = process.platfor
  * deps : { home, cwd, request, manager, log, confirm?, tunnel?, everyMs? } → Promise<{ url, servers, sync, stop() }>
  */
 export async function runConnecteursGpt(d) {
+  const ctl = { beat: null };
+  try { return await runHost(d, ctl); }
+  catch (e) {
+    clearInterval(ctl.beat);
+    try { const c = readState(d.home); if (c.pid === process.pid) writeState(d.home, { ...c, pid: null, beat: 0 }); } catch {}
+    throw e;
+  }
+}
+async function runHost(d, ctl) {
   // fonction en test chez France Student (drapeau 2026_07_mcp) : sans elle, rien ne servirait d'ouvrir un tunnel (vu le 12/12 :
   // GET /mcp/servers → 403 sur un compte qui y avait accès le 03/12)
   const probe = await d.request('GET', '/mcp/servers').catch(() => ({ status: 0 }));
   if (probe.status === 403) throw Object.assign(new Error('les serveurs MCP ne sont pas activés sur ton compte France Student'), { code: 'NO_MCP_FLAG' });
   if (probe.status === 401) throw Object.assign(new Error('session France Student expirée : fs-cli --login'), { code: 'NO_SESSION' });
   const st = readState(d.home);
-  let hostAlive = false; try { hostAlive = !!st.pid && st.pid !== process.pid && process.kill(st.pid, 0); } catch {}
-  if (!hostAlive && st.tunnelPid && !d.tunnel) { if (stopStaleTunnel(st.tunnelPid)) (d.log || (() => {}))({ event: 'connecteurs-gpt', ancien_tunnel_arrêté: st.tunnelPid }); }
+  const otherHost = hostAlive(st);
+  if (!otherHost && st.tunnelPid && !d.tunnel) { if (stopStaleTunnel(st.tunnelPid)) (d.log || (() => {}))({ event: 'connecteurs-gpt', ancien_tunnel_arrêté: st.tunnelPid }); }
   // jeton NEUF à chaque démarrage (France Student reçoit le nouveau à l'inscription) : un jeton qui aurait fuité ne sert plus
   const token = d.keepToken && st.token ? st.token : newToken();
+  // place d'hôte prise tout de suite (les autres FS-CLI attendent celui-ci pendant l'ouverture du tunnel), puis signe de vie
+  const claim = () => { try { const c = readState(d.home); if (!hostAlive(c)) writeState(d.home, { ...c, pid: process.pid, beat: Date.now() }); } catch {} };
   writeState(d.home, { ...readState(d.home), token });
+  if (!otherHost) claim();
+  ctl.beat = setInterval(claim, d.beatMs || HOST_BEAT_MS);
+  ctl.beat.unref?.();
   // « fs-cli connecteurs-gpt on blender robloxstudio » : ceux-là seulement (sinon tous les connecteurs actifs et approuvés).
   // Liste relue à chaque fois : un connecteur demandé à GPT en cours de route s'y ajoute (gptconnect.js)
   const pick = () => { const only = readState(d.home).only; return exposableServers(d.cwd).filter(n => !only?.length || only.some(o => o.toLowerCase() === n.toLowerCase())); };
@@ -511,7 +541,7 @@ export async function runConnecteursGpt(d) {
   const sync = async () => {
     const r = await syncFsServers({ request: d.request, baseUrl: url, token, servers, state: { ids } });
     ids = r.state.ids;
-    writeState(d.home, { ...readState(d.home), enabled: true, token, ids, url, failed: r.failed.map(f => f.name) });
+    writeState(d.home, { ...readState(d.home), enabled: true, token, ids, url, failed: r.failed.map(f => f.name), why: r.failed.map(f => ({ name: f.name, status: f.status, message: f.message })) });
     lastFailed = r.failed.length;
     log({ event: 'connecteurs-gpt', url, ajoutés: r.added, mis_à_jour: r.updated, coupés: r.disabled, échecs: r.failed });
     return r;
@@ -540,11 +570,10 @@ export async function runConnecteursGpt(d) {
   // « fs-cli connecteurs-gpt off » (ou un autre hôte : la passerelle de l'app, le terminal) : celui-ci s'arrête de lui-même.
   // Vu le 13/12 : « off » désactivait l'inscription, puis le tunnel de la passerelle la réinscrivait ; deux hôtes en même temps
   // inscrivaient chacun leur adresse pour le même connecteur.
-  const alive = pid => { try { return !!pid && pid !== process.pid && process.kill(Number(pid), 0); } catch { return false; } };
   const watch = setInterval(() => {
     if (stopped) return;
     const cur = readState(d.home);
-    if (!cur.enabled || alive(cur.pid)) {
+    if (!cur.enabled || hostAlive(cur)) {
       log({ event: 'connecteurs-gpt', arrêt: !cur.enabled ? 'coupés (off)' : `hébergés par le processus ${cur.pid}` });
       stopAll().catch(() => {});
       return;
@@ -560,7 +589,7 @@ export async function runConnecteursGpt(d) {
     if (now.join('\n') !== servers.join('\n') || lastFailed) { servers = now; sync().catch(() => {}); }
   }, d.everyMs || 60000);
   timer.unref?.();
-  async function stopAll() { stopped = true; clearInterval(timer); clearInterval(watch); try { child?.kill?.(); } catch {} await srv.close(); }
+  async function stopAll() { stopped = true; clearInterval(timer); clearInterval(watch); clearInterval(ctl.beat); try { child?.kill?.(); } catch {} await srv.close(); }
   return {
     url, servers, sync: first,
     stop: stopAll,

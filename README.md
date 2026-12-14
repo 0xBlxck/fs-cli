@@ -302,6 +302,10 @@ Ce que tu obtiens :
 
 8. **Connecteurs de l'app** : ceux de l'annuaire officiel que l'app sait connecter sans compte claude.ai, prêts à brancher dans Plug-ins › Connecteurs : Notion, Linear, Sentry, Canva, Atlassian, Figma, Vercel, PayPal, Wix, Intercom, Hugging Face, Netlify, Cloudflare, ClickUp. La page de l'annuaire elle-même (« Les plus utilisés », « En vogue »…) n'est montrée par l'app qu'avec un compte claude.ai ; Slack, Supabase, HubSpot, Stripe ou les comptes Google n'acceptent pas la connexion automatique.
 
+### Installer un MCP par une phrase
+
+Écris **« installe le MCP de Roblox Studio »** (ou « …de Blender », « …du navigateur »), dans l'app Claude, Claude Code ou le terminal. FS-CLI l'installe lui-même, sans passer par le modèle : il vérifie ce qu'il faut sur ton PC, installe ce qui manque (le serveur officiel de Blender, par exemple), l'ajoute à l'app, à Claude Code et à FS-CLI sans jamais remplacer un MCP que tu as déjà, puis le rend utilisable par tous les modèles (Claude, GPT et le site France Student). Pour un service en ligne connu (« installe le MCP notion »), la page de connexion à ton compte s'ouvre toute seule. Ce que le programme doit autoriser de son côté reste à toi : Roblox Studio ouvert avec son option MCP, l'extension MCP de Blender (Préférences › Extensions, dépôt https://lab.blender.org/).
+
 ### Tes propres connecteurs
 
 Le plus simple : écris **« ajoute le connecteur https://mcp.notion.com/mcp »**, dans l'app Claude, Claude Code, le terminal ou le panneau VS Code. FS-CLI teste le service, ouvre la connexion à ton compte dans le navigateur si besoin, et l'ajoute partout. Dans l'app, il apparaît dans **Plug-ins › Connecteurs** après la relance (Ctrl+Alt+R). En mode France Student, l'app n'a pas de champ pour ajouter un connecteur : c'est voulu par l'app, pas une limite de FS-CLI.

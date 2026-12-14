@@ -47,6 +47,19 @@ test('où lire le skill : dans Cowork le dossier monté (cat dans le Linux isol�
   assert.equal(R.skillFile('inconnu', {}, { exists: () => false }), null);
 });
 
+test('onglet Code de l\'app : ccd_turn et compagnie ne sont jamais proposés comme connecteurs (refus vu le 14/12)', () => {
+  const tools = [
+    { name: 'mcp__ccd_turn__update_plan', description: 'Keep the task list: plan, steps, map out the work, in_progress, pending' },
+    { name: 'mcp__ccd_session__start_session', description: 'Start a session for a task of its own' },
+    { name: 'mcp__Claude_Browser__navigate', description: 'Navigate the Browser pane to a URL' },
+    { name: 'mcp__visualize__show_widget', description: 'Show a diagram or map' },
+    { name: 'mcp__robloxstudio__execute_luau', description: 'Run Luau code in Roblox Studio to edit the map and parts' },
+  ];
+  const d = R.mcpDocs(tools);
+  assert.deepEqual(d.map(x => x.server), ['robloxstudio']);
+  assert.deepEqual(R.bestMatches('ajoute un plan de travail et une tour sur ma map', d, { max: 1, min: 0 }).map(h => h.server), ['robloxstudio']);
+});
+
 test('connecteurs : outils de l\'app elle-même exclus ; le serveur pertinent avec ses outils utiles seulement', () => {
   const tools = [
     { name: 'mcp__cowork__create_artifact', description: 'artifact' },

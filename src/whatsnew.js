@@ -1,6 +1,12 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.65.0', items: [
+    'Un MCP s’installe par une phrase : « installe le MCP de Roblox Studio » (ou de Blender, ou du navigateur), dans l’app Claude, Claude Code ou le terminal. FS-CLI vérifie ce qu’il faut sur ton PC, installe ce qui manque, l’ajoute à l’app, à Claude Code et à FS-CLI sans rien remplacer, puis le rend utilisable par tous les modèles. Aucune conversation France Student n’est utilisée. Un service en ligne connu (« installe le MCP notion ») ouvre la connexion à ton compte. Vérifié en vrai : Roblox Studio 11 s, navigateur 2 s, Blender environ 2 min (serveur officiel de Blender Lab)',
+    'Modèles Claude et connecteurs du PC : fini le refus « ne peut pas servir de moteur à un outil externe… fs-mcp ». Claude passe maintenant par la même voie officielle que GPT (connecteur inscrit sur France Student), au lieu d’un mode d’emploi écrit dans le message que France Student refusait',
+    '« Connecteur pas encore joignable par France Student » à chaque demande, sans fin : corrigé. Après un redémarrage du PC, FS-CLI pouvait croire qu’un autre FS-CLI tenait déjà le tunnel (Windows avait redonné son numéro de processus à un autre programme) et n’ouvrait jamais le sien. Le message dit aussi la raison quand France Student refuse',
+    'Onglet Code de l’app Claude : ses outils internes ne sont plus pris pour des connecteurs de ton PC',
+  ] },
   { version: '3.64.11', items: [
     'App Claude sous Linux et macOS : `fs-cli app-diagnostic` ne dit plus à tort « l’app tourne depuis avant l’écriture des réglages » quand `app-install` vient de la lancer (l’heure de départ n’y est connue qu’à la seconde près). Vérifié en vrai avec l’app Claude officielle pour Linux : réglages, passerelle en service systemd, mode France Student, diagnostic tout vert',
   ] },

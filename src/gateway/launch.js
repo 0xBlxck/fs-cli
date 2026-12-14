@@ -556,7 +556,7 @@ export async function realDeps() {
       return true;
     },
     /** connecteurs du PC demandés à un modèle GPT : branchés tout seuls (tunnel, inscription ; gptconnect.js) → { ok, reason?… } */
-    gptConnectors: async (names, { step, log } = {}) => (await import('../gptconnect.js')).enableFor(names, { home: HOME_DIR, request: api.requestJson, step, log }),
+    gptConnectors: async (names, { step, log, who } = {}) => (await import('../gptconnect.js')).enableFor(names, { home: HOME_DIR, request: api.requestJson, step, log, who }),
   };
   d.quota = () => quotaState(d);
   return d;
@@ -861,7 +861,7 @@ export async function runGatewayCmd(argv, io = {}) {
         try {
           const RM = await import('../remotemcp.js');
           const rst = RM.readState(HOME_DIR);
-          let other = false; try { other = !!rst.pid && rst.pid !== process.pid && process.kill(rst.pid, 0); } catch {}
+          const other = RM.hostAlive(rst);
           // hébergement unique du processus (gptconnect.js) : aussi celui qu'utilise un connecteur demandé à GPT en cours de route
           const G = await import('../gptconnect.js');
           stopRemote = () => { G.stopHost().catch(() => {}); };

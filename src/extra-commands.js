@@ -951,6 +951,30 @@ export async function extraCommand(cmd, arg, env) {
         println(list.length ? list.map(x => `  ${x.name} · ${x.url}${x.disabled ? ' (désactivé)' : ''}`).join('\n') : c.dim('  aucun connecteur ajouté — ex. « ajoute le connecteur https://mcp.notion.com/mcp »'));
         return true;
       }
+      if (/^(catalogue|catalog)$/i.test(action)) { println(c.dim('  ' + (await import('./mcpcatalog.js')).catalogText())); return true; }
+      if (/^(installer|install)$/i.test(action) && name) {
+        const K = await import('./mcpcatalog.js');
+        const e = K.LOCAL_MCP.find(x => x.id === name.toLowerCase());
+        if (!e) { println(c.red(`  « ${name} » inconnu. `) + c.dim(K.catalogText())); return true; }
+        const { McpManager } = await import('./mcp.js');
+        const { claudeCodeMcp } = await import('./claudeapp.js');
+        const { findClaude } = await import('./gateway/launch.js');
+        const { HOME_DIR } = await import('./config.js');
+        const mgr = new McpManager({ cwd: home });
+        println(c.dim(`  installation de ${e.label}…`));
+        let r;
+        try { r = await K.installLocal(e, { home: HOME_DIR, cwd: home, say: m => println(c.dim('  ' + m)), manager: () => mgr, appConfig, claudeJson: path.join(home, '.claude.json'), readClaudeCode: claudeCodeMcp, claude: findClaude() }); }
+        finally { await mgr.closeAll().catch(() => {}); }
+        if (!r.ok) { println(c.red(`  ✗ ${K.installText(e, r)}`)); return true; }
+        const G = await import('./gptconnect.js');
+        const api = await import('./api.js');
+        println(c.green(`  ✓ ${K.installText(e, r).split('\n')[0]}`));
+        for (const l of K.installText(e, r).split('\n').slice(1)) println(c.dim('  ' + l));
+        println(c.dim('  rendu joignable par tous les modèles (France Student)…'));
+        const g = await G.enableFor([r.name], { home: HOME_DIR, request: api.requestJson, who: 'France Student' }).catch(err => ({ ok: false, error: err.message }));
+        println(g.ok ? c.green(`  ✓ ${r.name} prêt pour tous les modèles`) : c.yellow(`  inscription sur France Student pas encore faite (${g.reason || ''}${g.error ? ' : ' + g.error : ''}) : nouvel essai à la prochaine demande`));
+        return true;
+      }
       if (/^(retirer|remove|rm|supprimer)$/i.test(action) && name) {
         const r = C.removeConnector(name, { home, appConfig });
         println(r.removed || r.app ? c.green(`  ✓ « ${name} » retiré`) : c.dim(`  aucun connecteur « ${name} »`));

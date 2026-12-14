@@ -92,7 +92,7 @@ test('inscriptions : créées, mises à jour (nouvelle adresse), coupées quand 
 test('état : jeton gardé en 0600 ; confirmation sur le PC : Windows Oui → oui, Linux → refus', async () => {
   const home = process.env.FS_CLI_HOME;
   R.writeState(home, { enabled: true, token: TOKEN, ids: { a: 'b' }, url: 'u', noConfirm: false });
-  assert.deepEqual(R.readState(home), { enabled: true, token: TOKEN, ids: { a: 'b' }, url: 'u', noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [], userOff: false });
+  assert.deepEqual(R.readState(home), { enabled: true, token: TOKEN, ids: { a: 'b' }, url: 'u', noConfirm: false, only: null, pid: null, tunnelPid: null, failed: [], userOff: false, beat: 0, why: [] });
   if (process.platform !== 'win32') assert.equal(fs.statSync(R.stateFile(home)).mode & 0o777, 0o600);
   assert.ok(R.newToken().length >= 40);
   const yes = (cmd, args, opts) => { const c = new EventEmitter(); assert.match(opts.env.FSCLI_TEXTE, /execute_luau/); setImmediate(() => c.emit('exit', 6)); return c; };
@@ -180,7 +180,7 @@ test('(13/12, vu en vrai) hôte des connecteurs : « off » ou un autre hôte en
   await new Promise(r => setTimeout(r, 80));
   assert.equal(a.killed(), 1, 'tunnel coupé par l\'hôte lui-même');
   b = await start();
-  R3.writeState(home, { ...R3.readState(home), pid: process.ppid });      // un autre processus (vivant) héberge déjà
+  R3.writeState(home, { ...R3.readState(home), pid: process.ppid, beat: Date.now() });      // un autre processus (vivant) héberge déjà
   await new Promise(r => setTimeout(r, 80));
   assert.equal(b.killed(), 1, 'deux hôtes jamais en même temps');
   assert.equal(R3.readState(home).pid, process.ppid, 'readState rend l\'hôte en marche');
@@ -294,4 +294,15 @@ test('cloudflared sur macOS : signé par Cloudflare → gardé ; signé par un a
   assert.deepEqual(fs.readdirSync(path.join(home1, 'bin')), [], 'signé par un autre : rien gardé');
   const home2 = fs.mkdtempSync(path.join(os.tmpdir(), 'fscli-cfmac-'));
   assert.equal(await R.ensureCloudflared({ home: home2, platform: 'darwin', arch: 'arm64', fetchImpl, run: runMac(cf) }), path.join(home2, 'bin', 'cloudflared'));
+});
+
+test('(14/12) hôte du tunnel : un numéro de processus vivant ne suffit pas (redonné à un autre programme après un redémarrage) ; il faut un signe de vie récent', async () => {
+  const R5 = await import('../src/remotemcp.js');
+  const now = 1_000_000, live = () => true, dead = () => { throw new Error('ESRCH'); };
+  assert.equal(R5.hostAlive({ pid: 4242, beat: 0 }, { now, kill: live, self: 1 }), false, 'programme sans rapport qui a repris le numéro');
+  assert.equal(R5.hostAlive({ pid: 4242, beat: now - 60_000 }, { now, kill: live, self: 1 }), false, 'hôte figé ou d\'une version sans signe de vie');
+  assert.equal(R5.hostAlive({ pid: 4242, beat: now - 5_000 }, { now, kill: live, self: 1 }), true);
+  assert.equal(R5.hostAlive({ pid: 4242, beat: now - 5_000 }, { now, kill: dead, self: 1 }), false);
+  assert.equal(R5.hostAlive({ pid: 1, beat: now - 5_000 }, { now, kill: live, self: 1 }), false, 'soi-même n\'est pas « un autre »');
+  assert.equal(R5.hostRunning({ pid: 1, beat: now - 5_000 }, { now, kill: live }), true, 'mais il héberge bien');
 });

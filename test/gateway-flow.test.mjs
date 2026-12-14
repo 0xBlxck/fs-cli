@@ -2301,7 +2301,7 @@ test('(13/12, vérifié en vrai) GPT dans l\'app et connecteur INSCRIT sur Franc
   t.after(() => { fsm.rmSync(f, { force: true }); fsm.rmSync(st, { force: true }); });
   const tools = [...structuredClone(BASE.body.tools || []),
     { name: 'mcp__blender__get_objects_summary', description: 'Liste les objets de la scène Blender.', input_schema: { type: 'object', properties: {} } }];
-  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { blender: 'mcp_srv_1' }, pid: process.pid }));
+  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { blender: 'mcp_srv_1' }, pid: process.pid, beat: Date.now() }));
   const a = await setup(t, { turns: ['Camera, Cube, Light.'] });
   const r1 = await call(a.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools } }));
   assert.equal(r1.sse.text, 'Camera, Cube, Light.', 'aucun avertissement : France Student branche Blender pour GPT');
@@ -2310,7 +2310,7 @@ test('(13/12, vérifié en vrai) GPT dans l\'app et connecteur INSCRIT sur Franc
   const r2 = await call(b.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools }, session: 'sess-b' }));
   assert.match(r2.sse.text, /^\(Le connecteur blender est inscrit pour GPT sur France Student, mais le tunnel de FS-CLI est coupé : lance « fs-cli connecteurs-gpt on »/);
   // tunnel en marche mais adresse pas encore acceptée par France Student (il garde l'ancienne, morte : GPT attendait 2 min, vu le 13/12)
-  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { blender: 'mcp_srv_1' }, pid: process.pid, failed: ['blender'] }));
+  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { blender: 'mcp_srv_1' }, pid: process.pid, beat: Date.now(), failed: ['blender'] }));
   const c = await setup(t, { turns: ['…'] });
   const r3 = await call(c.gw, ccReq([user('avec blender, liste les objets de la scène')], { model: 'claude-fs-sol-6-2', body: { tools }, session: 'sess-c' }));
   assert.match(r3.sse.text, /^\(Le connecteur blender n'est pas encore joignable par France Student \(adresse du tunnel en cours d'inscription, nouvel essai chaque minute\)/);
@@ -2342,6 +2342,58 @@ test('(13/12) GPT + connecteur du PC pas encore branché : branché tout seul (p
     assert.match(r.sse.text, re);
     assert.doesNotMatch(r.sse.text, /lance « fs-cli connecteurs-gpt on blender »/);
   }
+});
+
+test('(14/12) Claude + connecteur du PC nommé : voie officielle (inscrit sur France Student), JAMAIS la note fs-mcp qui le faisait refuser ; note seulement si impossible à inscrire', async t => {
+  const fsm = await import('node:fs');
+  const st = path.join(process.env.FS_CLI_HOME, 'connecteurs-gpt.json');
+  t.after(() => fsm.rmSync(st, { force: true }));
+  const tools = [...structuredClone(BASE.body.tools || []),
+    { name: 'mcp__Roblox_Studio__execute_luau', description: 'Run Luau in Roblox Studio.', input_schema: { type: 'object', properties: { code: { type: 'string' } } } }];
+  const ask = 'Dans Roblox Studio, ajoute une tour rouge au centre de ma map.';
+  // déjà inscrit, tunnel en marche : rien à joindre, rien à brancher
+  fsm.writeFileSync(st, JSON.stringify({ enabled: true, token: 'x', ids: { roblox_studio: 'mcp_srv_1' }, pid: process.pid, beat: Date.now() }));
+  const a = await setup(t, { turns: ['Tour ajoutée.'] });
+  let asked = 0;
+  a.fake.deps.gptConnectors = async () => { asked++; return { ok: true, servers: [] }; };
+  const r1 = await call(a.gw, ccReq([user(ask)], { body: { tools } }));
+  assert.equal(r1.sse.text, 'Tour ajoutée.');
+  assert.equal(asked, 0);
+  assert.doesNotMatch(a.fake.sent[0].content, /fs-mcp|serveur MCP/, 'aucun protocole d\'outil écrit dans le message');
+  // pas encore inscrit : branché tout seul (comme pour GPT), puis la demande part SANS note
+  fsm.rmSync(st, { force: true });
+  const b = await setup(t, { turns: ['Tour ajoutée.'] });
+  const calls = [];
+  b.fake.deps.gptConnectors = async (names, { who, step }) => { calls.push([names, who]); step('Connecteur Roblox_Studio : je le rends joignable par France Student…\n'); return { ok: true, servers: names }; };
+  const r2 = await call(b.gw, ccReq([user(ask)], { body: { tools }, session: 'sess-b' }));
+  assert.deepEqual(calls, [[['Roblox_Studio'], 'France Student']]);
+  assert.match(r2.sse.thinking, /joignable par France Student[\s\S]*Connecteur Roblox_Studio : prêt/);
+  assert.doesNotMatch(b.fake.sent[0].content, /fs-mcp|serveur MCP/);
+  // impossible à inscrire (connecteur en ligne de l'app) : l'ancienne note reste le repli
+  const c = await setup(t, { turns: ['…'] });
+  c.fake.deps.gptConnectors = async names => ({ ok: false, reason: 'absent', servers: names });
+  await call(c.gw, ccReq([user(ask)], { body: { tools }, session: 'sess-c' }));
+  assert.match(c.fake.sent[0].content, /serveur MCP « Roblox_Studio »[\s\S]*fs-mcp/);
+});
+
+test('(14/12) « installe le MCP de Roblox Studio » : installé par la passerelle (aucun envoi à France Student), inscrit en fond pour tous les modèles ; nom inconnu → liste', async t => {
+  const fsm = await import('node:fs');
+  const st = path.join(process.env.FS_CLI_HOME, 'connecteurs-gpt.json');
+  fsm.rmSync(st, { force: true });
+  const { fake, gw } = await setup(t, { turns: [] });
+  const asked = [], registered = [];
+  fake.deps.installMcp = async (e, { say }) => { asked.push(e.id); say('Lanceur de Studio trouvé.'); return { ok: true, name: 'Roblox_Studio', tools: [{ name: 'run_code' }], notes: ['Ouvre Roblox Studio.'], places: { app: 'ajouté' } }; };
+  fake.deps.gptConnectors = async (names, { who }) => { registered.push([names, who]); return { ok: true, servers: names }; };
+  const r = await call(gw, ccReq([user('installe le MCP de Roblox Studio')]));
+  assert.deepEqual(asked, ['roblox-studio']);
+  assert.match(r.sse.text, /^Roblox Studio est installé \(1 outil\)\.\nIl sera utilisable par tous les modèles/);
+  assert.match(r.sse.thinking, /Installation de Roblox Studio…[\s\S]*Lanceur de Studio trouvé/);
+  await new Promise(res => setTimeout(res, 20));
+  assert.deepEqual(registered, [[['Roblox_Studio'], 'France Student']]);
+  assert.equal(fake.sent.length, 0, 'rien envoyé à France Student, aucune conversation dépensée');
+  const r2 = await call(gw, ccReq([user('installe le mcp spotify')], { session: 'sess-x' }));
+  assert.match(r2.sse.text, /Je ne sais pas encore installer « spotify »[\s\S]*Roblox Studio[\s\S]*ajoute le connecteur https/);
+  assert.equal(fake.sent.length, 0);
 });
 
 test('(13/12) pont : GPT appelle Blender par le tunnel → VRAIE carte d\'outil dans l\'app (autorisation et exécution par l\'app), résultat rendu à GPT, suite de la réponse ; aucun nouvel envoi (I2)', async t => {
