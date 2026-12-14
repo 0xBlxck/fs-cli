@@ -1651,18 +1651,33 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
     // (tunnel sécurisé + inscription, gptconnect.js), tout seuls, sans commande à taper ni texte ajouté au message. Donc AUSSI pour la
     // première demande d'une conversation neuve, qui part seule (S.bareChat, 3.64.5) : avant, ce cas-là (le plus courant) sautait
     // le branchement et GPT répondait de mémoire (vu en vrai le 13/12 avec deepwiki, 3.64.8)
+    // Modèles Claude aussi (3.65.1) : la note « lance-le avec fs-mcp » jointe au message les faisait refuser dans le terminal
+    // (vu le 14/12 chez un membre, Claude + navigateur : « ne peut pas servir de moteur d'un outil externe »), comme dans la
+    // passerelle avant la 3.65.0. Tous les modèles passent donc par la voie officielle ; la note ne reste qu'en repli quand le
+    // connecteur ne peut pas être inscrit du tout (absent, coupé par toi, MCP fermés sur le compte).
     const gptConnect = cfg.engine === 'native' && isOpenAiModel(S);
-    if (gptConnect) {
+    const official = new Set(), noBrief = new Set();
+    if (cfg.engine === 'native') {
       const named = mentionedServers(S.cwd, own);
       if (named.length) {
         const G = await import('./src/gptconnect.js');
         const { HOME_DIR } = await import('./src/config.js');
         const api = await import('./src/api.js');
-        ui.spinner.start(`connecteur ${named.join(', ')} : branchement pour GPT…`);
-        const r = await G.enableFor(named, { home: HOME_DIR, request: api.requestJson }).catch(e => ({ ok: false, reason: 'erreur', error: e.message }));
+        const who = gptConnect ? 'GPT' : 'France Student';
+        ui.spinner.start(`connecteur ${named.join(', ')} : branchement pour ${who}…`);
+        const r = await G.enableFor(named, { home: HOME_DIR, request: api.requestJson, who }).catch(e => ({ ok: false, reason: 'erreur', error: e.message }));
         ui.spinner.stop();
-        if (r.ok) println(c.dim(`  ＋ connecteur ${r.servers.join(', ')} branché pour GPT (tunnel sécurisé ; fs-cli connecteurs-gpt off pour couper)`));
-        else println(c.yellow(`  ${({ off: 'connecteurs coupés pour GPT (fs-cli connecteurs-gpt on pour les rebrancher)', absent: `${named.join(', ')} : connecteur que FS-CLI ne peut pas ouvrir à GPT`, compte: 'serveurs MCP fermés sur ton compte France Student', attente: `connecteur pas encore joignable par France Student${r.error ? ` (${String(r.error).slice(0, 120)})` : ''}, réessaie dans une minute` })[r.reason] || `branchement impossible : ${r.error || 'erreur'}`} · un modèle Claude (/model) s'en sert directement`));
+        // Claude ne reçoit pas les connecteurs de France Student d'office : il les CHERCHE (recherche d'outils), par mots. « Le navigateur »
+        // ne lui fait pas trouver « fscli-playwright » (vu le 14/12 : « je n'ai pas de navigateur ») ; le nom du connecteur, si (vérifié en
+        // vrai avec Claude et GPT, aucun refus). GPT reçoit la liste entière : rien à ajouter pour lui.
+        if (r.ok && !gptConnect) { const { fsLabel } = await import('./src/remotemcp.js'); message += `\n\n(Connecteur : ${r.servers.map(fsLabel).join(', ')})`; }
+        if (r.ok) { for (const n of r.servers) official.add(n.toLowerCase()); println(c.dim(`  ＋ connecteur ${r.servers.join(', ')} branché par France Student (tunnel sécurisé ; fs-cli connecteurs-gpt off pour couper)`)); }
+        else if (!gptConnect && !['absent', 'off', 'compte'].includes(r.reason)) {
+          // passager (tunnel en cours d'ouverture, refus réseau) : pas de note fs-mcp (elle ferait refuser), la raison est dite
+          for (const n of named) noBrief.add(n.toLowerCase());
+          println(c.yellow(`  connecteur ${named.join(', ')} pas encore joignable par France Student${r.error ? ` (${String(r.error).slice(0, 120)})` : ''} : réessaie dans une minute`));
+        }
+        else if (gptConnect) println(c.yellow(`  ${({ off: 'connecteurs coupés pour GPT (fs-cli connecteurs-gpt on pour les rebrancher)', absent: `${named.join(', ')} : connecteur que FS-CLI ne peut pas ouvrir à GPT`, compte: 'serveurs MCP fermés sur ton compte France Student', attente: `connecteur pas encore joignable par France Student${r.error ? ` (${String(r.error).slice(0, 120)})` : ''}, réessaie dans une minute` })[r.reason] || `branchement impossible : ${r.error || 'erreur'}`} · un modèle Claude (/model) s'en sert directement`));
       }
     }
     if (cfg.engine === 'native' && !S.bareChat) {                                     // MCP et skills du PC : annoncés à toute conversation qui ne les a pas encore vus (y compris après /resume)
@@ -1677,6 +1692,7 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
       if (cat && cat.sig !== S.skillsCatSig) { message += '\n\n' + cat.text; S.skillsCatSig = cat.sig; println(c.dim(`  ＋ ${cat.count} skills disponibles (liste ouverte par le modèle si besoin)`)); }
       // Claude : « à l'aide du mcp leboncoin » → ses outils sont joints à la demande (GPT : branché plus haut, rien de joint)
       if (!gptConnect) for (const name of mentionedServers(S.cwd, own)) {
+        if (official.has(name.toLowerCase()) || noBrief.has(name.toLowerCase())) continue;   // voie officielle (plus haut)
         const brief = await serverBrief(S, name, { signal: turnAbort.signal, ask });
         if (brief && !alreadySent('mcp', name + '|' + hashOf(brief))) { message = `${brief}\n\n${message}`; println(c.dim(`  ＋ outils MCP joints : ${name}`)); }   // avant la demande : plus visible
       }

@@ -50,6 +50,19 @@ const sameToken = (given, token) => {
  * (connecteurs-gpt, avec confirmation sur le PC) et le relais stdio de l'app (fs-cli mcp-relais : l'app demande elle-même).
  * d : { name, manager() → McpManager, confirm?({ server, tool, args }) → Promise<bool>, log? }
  */
+/**
+ * Schéma d'outil tel que les modèles Claude de France Student l'acceptent : sans « $schema » ni « propertyNames » (mots-clés que
+ * des serveurs comme Playwright mettent partout). Vu le 14/12 : avec eux, France Student ne proposait PAS le connecteur
+ * navigateur à Claude (aucune erreur, « je n'ai pas de navigateur »), alors que GPT, Blender et DeepWiki marchaient.
+ */
+export function cleanSchema(v) {
+  if (Array.isArray(v)) return v.map(cleanSchema);
+  if (!v || typeof v !== 'object') return v;
+  const out = {};
+  for (const [k, x] of Object.entries(v)) if (k !== '$schema' && k !== 'propertyNames') out[k] = cleanSchema(x);
+  return out;
+}
+
 export async function handleMcp(msg, d) {
   if (msg?.id === undefined || msg.id === null) return null;
   const ok = result => ({ jsonrpc: '2.0', id: msg.id, result });
@@ -61,7 +74,7 @@ export async function handleMcp(msg, d) {
     }
     if (msg.method === 'ping') return ok({});
     if (msg.method === 'tools/list') {
-      const tools = (await d.manager().listTools(name)).map(t => ({ name: t.name, description: t.description || '', inputSchema: t.inputSchema || { type: 'object', properties: {} }, ...(t.annotations ? { annotations: t.annotations } : {}) }));
+      const tools = (await d.manager().listTools(name)).map(t => ({ name: t.name, description: t.description || '', inputSchema: cleanSchema(t.inputSchema || { type: 'object', properties: {} }), ...(t.annotations ? { annotations: t.annotations } : {}) }));
       return ok({ tools });
     }
     if (msg.method === 'tools/call') {

@@ -2360,6 +2360,7 @@ test('(14/12) Claude + connecteur du PC nommé : voie officielle (inscrit sur Fr
   assert.equal(r1.sse.text, 'Tour ajoutée.');
   assert.equal(asked, 0);
   assert.doesNotMatch(a.fake.sent[0].content, /fs-mcp|serveur MCP/, 'aucun protocole d\'outil écrit dans le message');
+  assert.match(a.fake.sent[0].content, /\(Connecteur : fscli-Roblox_Studio\)/, 'son nom, pour que Claude le trouve par la recherche d\'outils');
   // pas encore inscrit : branché tout seul (comme pour GPT), puis la demande part SANS note
   fsm.rmSync(st, { force: true });
   const b = await setup(t, { turns: ['Tour ajoutée.'] });

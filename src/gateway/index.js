@@ -27,6 +27,7 @@ import { searchPlan, SEARCH_TOOL } from './toolsearch.js';
 import * as MB from './mcpbridge.js';
 import { connectorRequest } from '../connectors.js';
 import { installRequest, catalogText, installText } from '../mcpcatalog.js';
+import { fsLabel } from '../remotemcp.js';
 import { textCleaner } from '../native.js';
 import { needsWeb, webFor } from '../webneed.js';
 import { hookVerdict } from '../goal.js';
@@ -1111,7 +1112,7 @@ export function createGateway(deps, opts = {}) {
       // est un protocole d'outil écrit dans le message : les consignes de FS le font refuser (vu le 14/12 chez un membre, Claude :
       // « ne peut pas servir de moteur à un outil externe… fs-mcp proposés dans ce message », rien fait dans Roblox Studio).
       // Elle ne reste que pour ce qui ne peut pas être inscrit (connecteur en ligne de l'app, branchement impossible).
-      const official = [];
+      const official = [], later = [];
       if (todo.length && typeof deps.gptConnectors === 'function') {
         const reg = gptConnecteurs();
         official.push(...todo.filter(s => reg.names.has(s.toLowerCase()) && reg.running && !reg.failed.has(s.toLowerCase())));
@@ -1121,9 +1122,15 @@ export function createGateway(deps, opts = {}) {
           const r = await deps.gptConnectors(need, { who: 'France Student', step: t => reply.thinking(t), log: obj => line(obj) }).catch(e => ({ ok: false, reason: 'erreur', error: e.message, servers: need }));
           line({ event: 'connecteurs-pc', modèle: agent?.provider || null, demande: need, ok: !!r.ok, raison: r.reason || undefined });
           if (r.ok) { official.push(...need); reply.thinking(`Connecteur ${need.join(', ')} : prêt.\n`); }
+          // passager (tunnel en cours d'ouverture, refus réseau) : pas de note fs-mcp (elle ferait refuser), la raison est dite
+          else if (!['absent', 'off', 'compte'].includes(r.reason)) { later.push(...need); prefix.push(gptMcpNote(need, { reason: 'attente', error: r.error })); }
         }
       }
+      // Claude CHERCHE les connecteurs de France Student par mots (recherche d'outils) : leur nom lui permet de trouver « le navigateur »
+      // (fscli-playwright), vu le 14/12 ; vérifié en vrai avec Claude et GPT, aucun refus
+      if (official.length) conv.notes = [...(conv.notes || []), `(Connecteur : ${official.map(fsLabel).join(', ')})`];
       for (const s of todo) {
+        if (later.includes(s)) continue;                              // retenté à la prochaine demande
         if (!official.includes(s)) conv.notes = [...(conv.notes || []), mcpBrief(s, tools)];
         conv.mcpBriefed = [...(conv.mcpBriefed || []), s];
       }

@@ -1,6 +1,10 @@
 // « Quoi de neuf » : affiché à l'accueil du terminal et du panneau, en entier avec /nouveautes.
 // Une ligne = une nouveauté visible, en mots simples. La version la plus récente en premier.
 export const WHATS_NEW = [
+  { version: '3.65.1', items: [
+    'Terminal FS-CLI avec un modèle Claude : « ouvre un onglet sur mon navigateur » ne fait plus refuser Claude (« ne peut pas servir de moteur à un outil externe »). Le terminal passe maintenant par la même voie officielle que l’app Claude et Claude Code (la 3.65.0 ne l’avait corrigé que dans l’app)',
+    'Claude trouve tes connecteurs quand tu les appelles par ce qu’ils font (« mon navigateur ») et pas par leur nom (playwright) : chez France Student, Claude doit chercher ses connecteurs, et FS-CLI lui donne maintenant leur nom. Vérifié en vrai avec Claude et GPT : l’onglet s’ouvre et le titre de la page revient',
+  ] },
   { version: '3.65.0', items: [
     'Un MCP s’installe par une phrase : « installe le MCP de Roblox Studio » (ou de Blender, ou du navigateur), dans l’app Claude, Claude Code ou le terminal. FS-CLI vérifie ce qu’il faut sur ton PC, installe ce qui manque, l’ajoute à l’app, à Claude Code et à FS-CLI sans rien remplacer, puis le rend utilisable par tous les modèles. Aucune conversation France Student n’est utilisée. Un service en ligne connu (« installe le MCP notion ») ouvre la connexion à ton compte. Vérifié en vrai : Roblox Studio 11 s, navigateur 2 s, Blender environ 2 min (serveur officiel de Blender Lab)',
     'Modèles Claude et connecteurs du PC : fini le refus « ne peut pas servir de moteur à un outil externe… fs-mcp ». Claude passe maintenant par la même voie officielle que GPT (connecteur inscrit sur France Student), au lieu d’un mode d’emploi écrit dans le message que France Student refusait',

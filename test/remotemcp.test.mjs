@@ -306,3 +306,15 @@ test('(14/12) hôte du tunnel : un numéro de processus vivant ne suffit pas (re
   assert.equal(R5.hostAlive({ pid: 1, beat: now - 5_000 }, { now, kill: live, self: 1 }), false, 'soi-même n\'est pas « un autre »');
   assert.equal(R5.hostRunning({ pid: 1, beat: now - 5_000 }, { now, kill: live }), true, 'mais il héberge bien');
 });
+
+test('(14/12) schémas d\'outils pour Claude : sans « $schema » ni « propertyNames », le reste intact (navigateur Playwright ignoré par Claude sinon)', async () => {
+  const R6 = await import('../src/remotemcp.js');
+  const s = { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', additionalProperties: false, required: ['url'],
+    properties: { url: { type: 'string', format: 'uri' }, headers: { type: 'object', propertyNames: { pattern: '^x-' }, additionalProperties: { type: 'string' } },
+      list: { type: 'array', items: { $schema: 'x', anyOf: [{ type: 'string' }, { type: 'number' }] } } } };
+  assert.deepEqual(R6.cleanSchema(s), { type: 'object', additionalProperties: false, required: ['url'],
+    properties: { url: { type: 'string', format: 'uri' }, headers: { type: 'object', additionalProperties: { type: 'string' } },
+      list: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] } } } });
+  const r = await R6.handleMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { name: 'nav', manager: () => ({ listTools: async () => [{ name: 'go', description: 'd', inputSchema: s }] }) });
+  assert.equal(JSON.stringify(r.result.tools[0].inputSchema).includes('$schema'), false);
+});
