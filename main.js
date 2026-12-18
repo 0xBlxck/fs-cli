@@ -451,7 +451,7 @@ function saveSession() {
 /** conversation quittée (nouvelle, reprise, supprimée, verrouillée, illisible) : rien de l'ancienne ne passe dans la suivante */
 function resetChatState() {
   S.chatId = null; S.ctxSent = false; S.ctxPercent = null; S.lastPromptTokens = 0; S.needCtxCheck = false;
-  S.pendingSummary = null; S.compactedFrom = null; S.toolsHintSig = ''; S.skillsCatSig = ''; S.bareChat = false; S.skillsSent = null;
+  S.pendingSummary = null; S.compactedFrom = null; S.compactedTitle = null; S.renameAfterCompact = false; S.toolsHintSig = ''; S.skillsCatSig = ''; S.bareChat = false; S.skillsSent = null;
   S.notes = []; S.blocks = []; S.pendingResults = [];
 }
 
@@ -1739,7 +1739,14 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
         notifyWebhook({ event: 'turn_done', title: S.title || '', chatId: S.chatId || null, model: modelName(), folder: path.basename(S.cwd), seconds: Math.round((Date.now() - turnT0) / 1000), files_changed: files, summary: String(S.lastResponse || '').slice(0, 2000) }).catch(() => {});
       }
       if (S.agentId !== agentBefore) { saveSession(); refreshPrompt(); }   // refus d'outils : la demande est repartie avec Sonnet → modèle affiché à jour
-      if (S.chatId && S.pendingSummary) { S.pendingSummary = null; S.compactedFrom = null; }   // nouvelle conversation ouverte avec le résumé
+      if (S.chatId && S.pendingSummary) { S.pendingSummary = null; S.compactedFrom = null; S.compactedTitle = null; }   // nouvelle conversation ouverte avec le résumé
+      if (S.chatId && S.renameAfterCompact) {     // compactage : la nouvelle conversation prend le titre « ancien nom (N) » sur le site aussi
+        const want = String(S.renameAfterCompact); S.renameAfterCompact = false;   // titre figé au compactage (S.title peut avoir été resynchronisé depuis)
+        S.title = want; refreshPrompt();
+        renameChat(S.chatId, want)
+          .then(ok => { if (ok) saveSession(); else println(c.yellow('  renommage refusé par France Student')); })
+          .catch(e => println(c.yellow(`  renommage impossible : ${e.message}`)));
+      }
       if (!cfg.showThinking && ui.thinkingLength() > 40) println(c.dim('  ✻ le modèle a réfléchi avant de répondre (ctrl+o pour voir)'));
       if (!opts.stdio && ui.tasks.blocks > 1 && ui.tasks.list.length) {               // liste mise à jour pendant le travail : état final écrit une seule fois
         const L = ui.tasks.list, done = L.filter(t => t.state === 'done').length;
@@ -1792,6 +1799,8 @@ async function chatTurn(text, { keepLast = false, retry = false } = {}) {
     }
     if (e.code === 'DAILY_CHAT_LIMIT' && S.compactedFrom && !S.chatId) {   // impossible d'ouvrir la conversation légère : on reste dans l'actuelle, rien n'est perdu
       S.chatId = S.compactedFrom; S.compactedFrom = null; S.pendingSummary = null; S.ctxSent = true;
+      if (S.compactedTitle != null) S.title = S.compactedTitle;   // on reste dans l'ancienne : elle garde son nom
+      S.compactedTitle = null; S.renameAfterCompact = false;
       println(c.yellow('  limite des 50 conversations atteinte : on continue dans la conversation actuelle'));
       return again();
     }
