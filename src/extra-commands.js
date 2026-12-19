@@ -46,6 +46,12 @@ async function tooFullToReuse(env, chatId, agentId, { pctMax = 20, tokensMax = 4
 const FRESH_QUESTION = '(Question indépendante des précédentes.)\n';
 /** titre du site sans l'étiquette de session « [7f3a] » / « [7f3a·w0] » */
 export const cleanTitle = t => String(t || '').replace(/^\[[0-9a-f]{4}(?:·[^\]]*)?\]\s*/i, '').trim();
+/** titre de la conversation qui suit un compactage : « Nom » → « Nom (2) », « Nom (2) » → « Nom (3) »… */
+export function nextCompactTitle(title) {
+  const t = cleanTitle(title) || 'Conversation';
+  const m = t.match(/^(.*\S)\s*\((\d+)\)$/);
+  return m ? `${m[1]} (${Number(m[2]) + 1})` : `${t} (2)`;
+}
 
 // ── Compactage de la conversation ─────────────────────────────────────────────
 const compactPrompt = (extra = '') =>
@@ -82,6 +88,8 @@ export async function compactSession(S, { instruction = '', signal, stream = str
     if (!summary) throw new Error('résumé vide : la session n\'a pas été compactée');
     // comme Claude Code : pas de requête « Compris. » ; le résumé part avec le prochain vrai message, qui ouvre la nouvelle conversation
     S.compactedFrom = prev; S.pendingSummary = summary;
+    S.compactedTitle = S.title || ''; S.title = nextCompactTitle(S.title);   // la nouvelle conversation s'appellera « ancien nom (N) »
+    S.renameAfterCompact = S.title;   // titre voulu, figé ici : S.title peut être resynchronisé (liste du panneau) pendant la demande
     S.chatId = null; S.ctxSent = false; S.toolsHintSig = ''; S.skillsCatSig = ''; S.bareChat = false; S.skillsSent = null; S.blocks = []; S.pendingResults = [];
     S.ctxPercent = null; S.lastPromptTokens = 0; S.needCompact = null;
     return { chars: summary.length, previous: prev, chatId: null, percent: null };
