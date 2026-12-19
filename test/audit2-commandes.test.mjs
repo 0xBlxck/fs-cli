@@ -423,6 +423,36 @@ test('compactage : celui de France Student d\'abord (même conversation, aucune 
   assert.match(sent[0].content, /garde les chemins/);
 });
 
+test('compactage : titre de la conversation suivante « Nom (2) », « Nom (3) »…', async () => {
+  const { nextCompactTitle: n } = await import('../src/extra-commands.js');
+  assert.equal(n('Corrige le login'), 'Corrige le login (2)');
+  assert.equal(n('Corrige le login (2)'), 'Corrige le login (3)');
+  assert.equal(n('Corrige le login (9)'), 'Corrige le login (10)');
+  assert.equal(n('[7f3a] Corrige le login'), 'Corrige le login (2)', 'étiquette de session retirée');
+  assert.equal(n(''), 'Conversation (2)');
+  assert.equal(n(null), 'Conversation (2)');
+});
+
+test('compactage maison : le titre voulu est figé dans renameAfterCompact (S.title peut être resynchronisé ensuite)', async () => {
+  const { compactSession } = await import('../src/extra-commands.js');
+  const stream = async () => ({ text: 'Résumé : on corrigeait le login.' });
+  const S = { chatId: 'chat-1', agentId: -1004, title: 'Corrige le login', notes: [] };
+  await compactSession(S, { instruction: 'garde les chemins', stream, official: null });
+  assert.equal(S.title, 'Corrige le login (2)');
+  assert.equal(S.renameAfterCompact, 'Corrige le login (2)', 'titre figé, pas un booléen');
+  assert.equal(S.compactedTitle, 'Corrige le login');
+  S.title = '[Reprise : résumé de la conversation précédente…';   // ce que fait la synchro des titres du panneau
+  assert.equal(S.renameAfterCompact, 'Corrige le login (2)', 'la synchro ne touche pas le titre voulu');
+});
+
+test('renommage après compactage : envoie le titre figé, jamais S.title', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync(new URL('../main.js', import.meta.url), 'utf8');
+  assert.match(src, /const want = String\(S\.renameAfterCompact\)/);
+  assert.match(src, /renameChat\(S\.chatId, want\)/);
+  assert.doesNotMatch(src, /renameChat\(S\.chatId, S\.title\)/, 'S.title peut valoir « [Reprise… » à ce moment-là');
+});
+
 test('/importer : conversations .md de FS-CLI, ChatGPT, Claude ; titres et blocs de code ne coupent pas un message', async () => {
   const { parseMarkdownConversation: p, exportMarkdown } = await import('../src/extra-commands.js');
   const ours = exportMarkdown('T', 'm', [{ role: 'user', text: 'salut' }, { role: 'assistant', text: 'Bonjour.\n\n## Assistant de recherche\n\n```\n## Toi\n```' }]);
